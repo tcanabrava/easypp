@@ -104,6 +104,7 @@ pub struct Options {
     pub sanitize: bool,
     pub shared: bool,
     pub cross: Option<crate::cross::Target>,
+    pub kernel_build: Option<PathBuf>,
 }
 
 impl Options {
@@ -355,6 +356,27 @@ impl<'a> BuildPlan<'a> {
 
 /// Builds every library plus the given executables.
 pub fn build(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(), String> {
+    build_targets(project, opts, targets, None)
+}
+
+pub(crate) fn build_guest_program(
+    project: &Project,
+    opts: &Options,
+    target: &Target,
+    output: &Path,
+) -> Result<(), String> {
+    if opts.shared {
+        return Err("kernel-test --program requires --linkage static".into());
+    }
+    build_targets(project, opts, &[target], Some(output))
+}
+
+fn build_targets(
+    project: &Project,
+    opts: &Options,
+    targets: &[&Target],
+    guest_exe: Option<&Path>,
+) -> Result<(), String> {
     if let Some(cuda) = &project.cuda
         && crate::cuda::contains_sources(
             project
@@ -445,7 +467,7 @@ pub fn build(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(
     // 4. Link executables against the libraries they (transitively) include,
     //    plus the Qt resources of those libraries.
     for (target, own) in &programs {
-        let exe = exe_path(opts, target);
+        let exe = guest_exe.map_or_else(|| exe_path(opts, target), Path::to_path_buf);
         let used: Vec<&Component> = target.libs.iter().map(|n| &libs[n.as_str()]).collect();
         let mut objects: Vec<PathBuf> = own
             .sources
@@ -499,6 +521,9 @@ pub fn build(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(
         let mut cmd = vec![driver(if any_cpp { Lang::Cpp } else { Lang::C }).to_string()];
         if let Some(target) = &opts.cross {
             cmd.extend(target.link_flags());
+        }
+        if guest_exe.is_some() {
+            cmd.push("-static".into());
         }
         cmd.extend(objects.iter().map(|p| path_str(p)));
         if opts.shared && !libraries.is_empty() {

@@ -10,6 +10,7 @@ mod export;
 mod hints;
 mod install;
 mod kde;
+mod kernel;
 mod modules;
 mod parallel;
 mod project;
@@ -132,6 +133,25 @@ fn run() -> Result<ExitCode, String> {
         _ => {}
     }
 
+    if let Actions::KernelTest { timeout, program } = action {
+        kernel::test(
+            &root,
+            &opts,
+            Duration::from_secs(timeout),
+            program.as_deref(),
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if matches!(action, Actions::Build) && Path::new(kernel::SOURCE_DIR).is_dir() {
+        kernel::build(&root, &opts)?;
+        if ![project::BIN_DIR, project::LIBS_DIR, project::TESTS_DIR]
+            .iter()
+            .any(|dir| Path::new(dir).is_dir())
+        {
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+
     if opts.cross.is_none()
         && matches!(
             action,
@@ -191,6 +211,9 @@ fn run() -> Result<ExitCode, String> {
 /// Discovers the project at `root` (the current directory), using the cache
 /// unless disabled. The cache is released before returning.
 pub fn load_project(root: &Path, opts: &builder::Options) -> Result<project::Project, String> {
+    if let Some(target) = &opts.cross {
+        target.check_sysroot()?;
+    }
     if opts.cross.is_none() {
         conan::require_installed(root, opts)?;
     } else if root.join("conanfile.txt").is_file() {

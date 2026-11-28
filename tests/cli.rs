@@ -538,6 +538,18 @@ fn examples_build_and_pass_their_tests() {
         let name = example.file_name().unwrap().to_string_lossy();
         eprintln!("Checking example {name}");
         let project = Project::copy_example(&example);
+        if project.exists("src/kernel-module") {
+            let release = Command::new("uname").arg("-r").output().unwrap();
+            let headers = Path::new("/lib/modules")
+                .join(String::from_utf8_lossy(&release.stdout).trim())
+                .join("build/Makefile");
+            if !have("make") || !headers.is_file() {
+                eprintln!(
+                    "Checking only the user-space targets in {name}; kernel build tools or headers are missing"
+                );
+                project.remove("src/kernel-module");
+            }
+        }
         let mut commands = vec![vec!["build", "-j4"], vec!["test", "-j4"]];
         if project.exists("conanfile.txt") {
             for args in &mut commands {

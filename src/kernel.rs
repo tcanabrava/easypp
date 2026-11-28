@@ -1,0 +1,456 @@
+//! Generates Kbuild inputs for out-of-tree Linux kernel modules.
+use crate::{builder::Options, ui};
+use std::fmt::Write;
+use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const SOURCE_DIR: &str = "src/kernel-module";
+
+fn is_entry(text: &str) -> bool {
+    let text = crate::modules::mask_comments_and_literals(text);
+    let mut markers = [false; 3];
+    for (index, _) in text.match_indices('(') {
+        let before = text[..index].trim_end();
+        if before
+            .rsplit('\n')
+            .next()
+            .unwrap()
+            .trim_start()
+            .starts_with('#')
+        {
+            continue;
+        }
+        let name = before
+            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .next();
+        match name {
+            Some("module_init") => markers[0] = true,
+            Some("module_exit") => markers[1] = true,
+            Some("MODULE_LICENSE") => markers[2] = true,
+            _ => {}
+        }
+    }
+    markers.into_iter().all(|found| found)
+}
+
+fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut entries = fs::read_dir(dir)
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|e| e.path()))
+                .collect::<std::io::Result<Vec<_>>>()
+        })
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    entries.retain(|path| !path.file_name().unwrap().to_string_lossy().starts_with('.'));
+    entries.sort();
+    Ok(entries)
+}
+
+fn name(path: &Path) -> Result<&str, String> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| {
+            name.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+        })
+        .ok_or_else(|| format!("Kbuild cannot use this filename: {}", path.display()))
+}
+
+fn is_c(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "c")
+}
+
+fn marked(path: &Path) -> Result<bool, String> {
+    fs::read_to_string(path)
+        .map(|text| is_entry(&text))
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
+pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
+    let source = root.join(SOURCE_DIR);
+    let mut kbuild = String::new();
+    let mut modules = Vec::new();
+    let mut files = Vec::new();
+    for path in entries(&source)? {
+        let file = name(&path)?;
+        let module = if path.is_dir() {
+            let mut objects = Vec::new();
+            let mut marked_count = 0;
+            for input in entries(&path)?.into_iter().filter(|p| p.is_file()) {
+                let filename = name(&input)?;
+                if is_c(&input) {
+                    marked_count += usize::from(marked(&input)?);
+                    objects.push(format!(
+                        "sources/{file}/{}.o",
+                        filename.strip_suffix(".c").unwrap()
+                    ));
+                }
+                files.push((PathBuf::from("sources").join(file).join(filename), input));
+            }
+            if marked_count != 1 {
+                return Err(format!(
+                    "{} needs exactly one C file with module_init, module_exit and MODULE_LICENSE",
+                    path.display()
+                ));
+            }
+            writeln!(kbuild, "{file}-y := {}", objects.join(" ")).unwrap();
+            file.to_owned()
+        } else if path.is_file() {
+            if !is_c(&path) {
+                files.push((PathBuf::from("sources").join(file), path));
+                continue;
+            }
+            if !marked(&path)? {
+                continue;
+            }
+            let module = file.strip_suffix(".c").unwrap().to_owned();
+            writeln!(kbuild, "{module}-y := sources/{module}.o").unwrap();
+            files.push((PathBuf::from("sources").join(file), path));
+            module
+        } else {
+            continue;
+        };
+        if modules.contains(&module) {
+            return Err(format!("duplicate kernel module name '{module}'"));
+        }
+        writeln!(kbuild, "obj-m += {module}.o").unwrap();
+        modules.push(module);
+    }
+    if modules.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (kernel, release, flags) = toolchain(opts)?;
+    let mut output = root
+        .join(opts.cache_dir())
+        .join("kernel-module")
+        .join(release);
+    if opts.cross.is_some() {
+        let mut hash = DefaultHasher::new();
+        kernel.hash(&mut hash);
+        output = output.join(format!("{:016x}", hash.finish()));
+    }
+    let io_error = |e| format!("cannot prepare {}: {e}", output.display());
+    let mut hash = DefaultHasher::new();
+    kbuild.hash(&mut hash);
+    let files: Vec<_> = files
+        .into_iter()
+        .map(|(dest, source)| {
+            let contents =
+                fs::read(&source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+            dest.hash(&mut hash);
+            contents.hash(&mut hash);
+            Ok((dest, contents))
+        })
+        .collect::<Result<_, String>>()?;
+    let fingerprint = hash.finish().to_string();
+    let stamp = output.join(".easypp-inputs");
+    if fs::read_to_string(&stamp).ok().as_deref() != Some(&fingerprint) {
+        if output.is_dir() {
+            fs::remove_dir_all(&output).map_err(io_error)?;
+        }
+        fs::create_dir_all(&output).map_err(io_error)?;
+        for (dest, contents) in files {
+            let dest = output.join(dest);
+            fs::create_dir_all(dest.parent().unwrap()).map_err(io_error)?;
+            fs::write(dest, contents).map_err(io_error)?;
+        }
+        fs::write(output.join("Kbuild"), kbuild).map_err(io_error)?;
+        fs::write(stamp, fingerprint).map_err(io_error)?;
+    }
+
+    let mut external = std::ffi::OsString::from("M=");
+    external.push(&output);
+    let status = Command::new("make")
+        .args(["-C"])
+        .arg(&kernel)
+        .arg(external)
+        .args(flags)
+        .args(opts.verbose.then_some("V=1"))
+        .arg(format!("-j{}", opts.jobs))
+        .arg("modules")
+        .status()
+        .map_err(|e| format!("cannot run make for kernel modules: {e}"))?;
+    if !status.success() {
+        return Err(format!("Kbuild failed ({status})"));
+    }
+    let outputs: Vec<_> = modules
+        .iter()
+        .map(|name| output.join(format!("{name}.ko")))
+        .collect();
+    for output in &outputs {
+        if !output.is_file() {
+            return Err(format!("Kbuild did not produce {}", output.display()));
+        }
+        ui::status("Built", &output.display().to_string());
+    }
+    Ok(outputs)
+}
+
+fn target_kernel(opts: &Options) -> Result<&Path, String> {
+    opts.kernel_build.as_deref().ok_or_else(|| {
+        "ARM64 kernel modules need --target aarch64-linux-gnu and --kernel-build DIR".into()
+    })
+}
+
+fn toolchain(opts: &Options) -> Result<(PathBuf, String, Vec<String>), String> {
+    if opts.cross.is_some() {
+        let kernel = target_kernel(opts)?;
+        let config = fs::read_to_string(kernel.join("include/config/auto.conf")).map_err(|e| {
+            format!(
+                "cannot read the generated kernel configuration in {}: {e}",
+                kernel.display()
+            )
+        })?;
+        if !config.lines().any(|line| line == "CONFIG_ARM64=y") {
+            return Err(format!("{} is not configured for ARM64", kernel.display()));
+        }
+        let release =
+            fs::read_to_string(kernel.join("include/config/kernel.release")).map_err(|e| {
+                format!(
+                    "cannot read the kernel release in {}: {e}",
+                    kernel.display()
+                )
+            })?;
+        let release = release.trim();
+        if release.is_empty() || release.starts_with('.') || release.contains(['/', '\\']) {
+            return Err("invalid target kernel release".into());
+        }
+        let compiler = if config.lines().any(|line| line == "CONFIG_CC_IS_CLANG=y") {
+            "LLVM=1"
+        } else {
+            "CROSS_COMPILE=aarch64-linux-gnu-"
+        };
+        return Ok((
+            kernel.to_path_buf(),
+            release.into(),
+            vec!["ARCH=arm64".into(), compiler.into()],
+        ));
+    }
+
+    let uname = Command::new("uname")
+        .arg("-r")
+        .output()
+        .map_err(|e| format!("cannot run uname: {e}"))?;
+    let release = String::from_utf8_lossy(&uname.stdout);
+    let release = release.trim();
+    if !uname.status.success() || release.is_empty() {
+        return Err("cannot determine the running Linux kernel release".into());
+    }
+    let kernel = Path::new("/lib/modules").join(release).join("build");
+    if !kernel.join("Makefile").is_file() {
+        return Err(format!(
+            "kernel build files missing at {}; install the Linux headers for {release}",
+            kernel.display()
+        ));
+    }
+    Ok((kernel, release.into(), Vec::new()))
+}
+
+pub fn test(
+    root: &Path,
+    opts: &Options,
+    timeout: Duration,
+    program: Option<&str>,
+) -> Result<(), String> {
+    let kernel = target_kernel(opts)?;
+    opts.cross
+        .as_ref()
+        .ok_or("kernel-test needs --target")?
+        .check_sysroot()?;
+    let image = kernel.join("arch/arm64/boot/Image");
+    if !image.is_file() {
+        return Err(format!(
+            "kernel image missing at {}; build the target kernel's Image first",
+            image.display()
+        ));
+    }
+    if !root.join(SOURCE_DIR).is_dir() {
+        return Err(format!("no kernel modules found in {SOURCE_DIR}"));
+    }
+    let modules = build(root, opts)?;
+    let first = modules.first().ok_or("no kernel modules found to test")?;
+    let output = first.parent().unwrap();
+    let client = if let Some(name) = program {
+        let project = crate::load_project(root, opts)?;
+        let target = project
+            .bins
+            .iter()
+            .find(|target| target.name == name)
+            .ok_or_else(|| format!("no program named '{name}' in src/bin"))?;
+        let executable = output.join("guest-client");
+        crate::builder::build_guest_program(&project, opts, target, &executable)?;
+        Some(executable)
+    } else {
+        None
+    };
+    let archive = make_initramfs(output, &modules, opts, client.as_deref())?;
+    boot(&image, &archive, output, timeout)
+}
+
+fn make_initramfs(
+    output: &Path,
+    modules: &[PathBuf],
+    opts: &Options,
+    client: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let guest = output.join("guest");
+    let prepare = |e| format!("cannot prepare guest initramfs in {}: {e}", guest.display());
+    fs::create_dir_all(guest.join("dev")).map_err(prepare)?;
+    fs::create_dir_all(guest.join("modules")).map_err(prepare)?;
+    let source = output.join("guest-init.c");
+    fs::write(&source, include_str!("kernel_guest.c")).map_err(prepare)?;
+    let sysroot = &opts
+        .cross
+        .as_ref()
+        .ok_or("kernel-test needs --target")?
+        .sysroot;
+    let mut arg = std::ffi::OsString::from("--sysroot=");
+    arg.push(sysroot);
+    let status = Command::new("aarch64-linux-gnu-gcc")
+        .args(["-static", "-O2", "-Wall", "-Wextra", "-Werror"])
+        .arg(arg)
+        .arg(source)
+        .arg("-o")
+        .arg(guest.join("init"))
+        .status()
+        .map_err(|e| format!("cannot run aarch64-linux-gnu-gcc for the guest init: {e}"))?;
+    if !status.success() {
+        return Err(format!("guest init compilation failed ({status})"));
+    }
+
+    let mut entries = String::from("dev\ninit\nmodules\nmodules.list\n");
+    if let Some(client) = client {
+        fs::copy(client, guest.join("client")).map_err(prepare)?;
+        entries.push_str("client\n");
+    }
+    let mut list = String::new();
+    for path in modules {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        fs::copy(path, guest.join("modules").join(name)).map_err(prepare)?;
+        writeln!(entries, "modules/{name}").unwrap();
+        writeln!(list, "/modules/{name}").unwrap();
+    }
+    fs::write(guest.join("modules.list"), list).map_err(prepare)?;
+    let archive = output.join("initramfs.cpio");
+    let mut cpio = Command::new("cpio")
+        .args(["--quiet", "-o", "-H", "newc"])
+        .current_dir(&guest)
+        .stdin(Stdio::piped())
+        .stdout(fs::File::create(&archive).map_err(prepare)?)
+        .spawn()
+        .map_err(|e| format!("cannot run cpio for the guest initramfs: {e}"))?;
+    let written = cpio.stdin.take().unwrap().write_all(entries.as_bytes());
+    let status = cpio.wait().map_err(prepare)?;
+    if !status.success() {
+        return Err(format!("cpio failed ({status})"));
+    }
+    written.map_err(prepare)?;
+    Ok(archive)
+}
+
+fn boot(image: &Path, archive: &Path, output: &Path, timeout: Duration) -> Result<(), String> {
+    let log = output.join("qemu.log");
+    let log_error = |e| format!("cannot open {}: {e}", log.display());
+    let console = fs::File::create(&log).map_err(log_error)?;
+    ui::status(
+        "Booting",
+        &format!("{} in QEMU (log: {})", image.display(), log.display()),
+    );
+    let mut qemu = Command::new("qemu-system-aarch64")
+        .args([
+            "-machine",
+            "virt",
+            "-cpu",
+            "max",
+            "-m",
+            "512M",
+            "-display",
+            "none",
+            "-serial",
+            "stdio",
+            "-monitor",
+            "none",
+            "-no-reboot",
+        ])
+        .arg("-kernel")
+        .arg(image)
+        .arg("-initrd")
+        .arg(archive)
+        .args(["-append", "console=ttyAMA0 rdinit=/init panic=1"])
+        .stdin(Stdio::null())
+        .stdout(console.try_clone().map_err(log_error)?)
+        .stderr(console)
+        .spawn()
+        .map_err(|e| format!("cannot start qemu-system-aarch64: {e}"))?;
+    let start = Instant::now();
+    let status = loop {
+        match qemu.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(50)),
+            result => {
+                let _ = qemu.kill();
+                let _ = qemu.wait();
+                return Err(match result {
+                    Err(e) => format!("cannot wait for QEMU: {e} (see {})", log.display()),
+                    _ => format!(
+                        "QEMU timed out after {}s (see {})",
+                        timeout.as_secs(),
+                        log.display()
+                    ),
+                });
+            }
+        }
+    };
+    let bytes = fs::read(&log).map_err(log_error)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut in_client = false;
+    for line in text.lines() {
+        match line {
+            "easypp guest program: BEGIN" => in_client = true,
+            "easypp guest program: END" => in_client = false,
+            _ if in_client || line.starts_with("Loaded ") || line.starts_with("Unloaded ") => {
+                eprintln!("{line}");
+            }
+            _ => {}
+        }
+    }
+    if !status.success() {
+        return Err(format!("QEMU exited with {status}; see {}", log.display()));
+    }
+    if !text
+        .lines()
+        .any(|line| line == "easypp kernel smoke test: PASS")
+    {
+        return Err(format!(
+            "kernel smoke test failed in the guest; see {}",
+            log.display()
+        ));
+    }
+    ui::status("Passed", "kernel module load and unload in QEMU");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_entry;
+
+    #[test]
+    fn requires_all_three_module_markers_in_code() {
+        assert!(is_entry(
+            "module_init(start); module_exit /* comment */ (stop); MODULE_LICENSE(\"GPL\");"
+        ));
+        assert!(!is_entry(
+            "module_init(start); module_exit(stop); /* MODULE_LICENSE(\"GPL\"); */"
+        ));
+        assert!(!is_entry(
+            "other_module_init(start); module_exit(stop); MODULE_LICENSE(\"GPL\");"
+        ));
+        assert!(!is_entry(
+            "module_init(start); const char *s = \"module_exit(stop)\"; MODULE_LICENSE(\"GPL\");"
+        ));
+    }
+}

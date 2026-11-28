@@ -21,16 +21,30 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn new(path: Option<PathBuf>) -> Result<Self, String> {
+    pub fn new(path: Option<PathBuf>, kernel_build: bool) -> Result<Self, String> {
+        let allow_missing = kernel_build && path.is_none();
         let requested = path.unwrap_or_else(|| DEFAULT_SYSROOT.into());
-        let sysroot = requested.canonicalize().ok().filter(|path| path.is_dir())
-            .ok_or_else(|| format!("ARM64 sysroot {} is unavailable. Install the ARM64 Linux SDK or pass --sysroot DIR.", requested.display()))?;
+        let sysroot = requested.canonicalize().unwrap_or(requested);
         if sysroot == Path::new("/") {
             return Err(
                 "The ARM64 sysroot must be a separate target directory. Pass --sysroot DIR.".into(),
             );
         }
-        Ok(Self { sysroot })
+        let target = Self { sysroot };
+        if !allow_missing {
+            target.check_sysroot()?;
+        }
+        Ok(target)
+    }
+
+    pub fn check_sysroot(&self) -> Result<(), String> {
+        if !self.sysroot.is_dir() {
+            return Err(format!(
+                "ARM64 sysroot {} is unavailable. Install the ARM64 Linux SDK or pass --sysroot DIR.",
+                self.sysroot.display()
+            ));
+        }
+        Ok(())
     }
 
     pub fn flags(&self) -> [String; 2] {

@@ -198,6 +198,45 @@ Release profile.
   pkg-config folder changes. `--no-cache` ignores the cache, and `easypp clean`
   deletes it.
 
+## Linux kernel modules
+
+Put a standalone module in `src/kernel-module/<name>.c`. For a module with
+helper source files, put its C files and headers together in
+`src/kernel-module/<name>/`. Exactly one C file in that folder must contain
+`module_init`, `module_exit`, and `MODULE_LICENSE` calls. At the top level,
+C files without all three calls are ignored. The folder or file stem
+determines the module name.
+
+Run `easypp build` with `make` and the development headers for your running
+kernel installed. easypp generates Kbuild inputs and delegates compilation to
+the kernel build system. The output is
+`build/kernel-module/<kernel-release>/<name>.ko`. User-space programs in the
+same project still follow the usual layout.
+
+To build for ARM64, pass the configured target kernel's build directory:
+
+```sh
+easypp build --target aarch64-linux-gnu --kernel-build /path/to/kernel-build
+easypp kernel-test --target aarch64-linux-gnu --kernel-build /path/to/kernel-build
+```
+
+The kernel build tree must match the kernel you want to run, including its
+generated configuration and symbol metadata. For `kernel-test`, build
+`arch/arm64/boot/Image` from that same tree. The kernel needs module loading
+and unloading, initramfs support, and the PL011 serial console for QEMU's
+`virt` machine. Any kernel drivers the modules need during the test must be
+built into the image or supplied by another project module.
+
+`kernel-test` uses `qemu-system-aarch64`, `cpio`, and an ARM64 GCC sysroot
+with static libc to make a small guest initramfs. It loads the project's
+modules, unloads them in reverse order, and shuts the guest down. Use
+`--timeout SECONDS` to override the default 120-second boot and test limit.
+The command prints the location of the guest console log.
+Pass `--program NAME` to build a statically linked `src/bin` program and run
+it in the guest after loading the modules. Its exit status contributes to the
+test result. See the [kernel dice example](examples/kernel-dice/README.md)
+for a project with a kernel module, a C++ library, and a client.
+
 ## Installing a project
 
 Run `easypp install` to build and install the project's programs, library

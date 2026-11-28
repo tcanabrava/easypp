@@ -160,14 +160,14 @@ const THIRDPARTY_DIR: &str = "src/thirdparty";
 pub fn find_root(start: &Path) -> Result<PathBuf, String> {
     for dir in start.ancestors() {
         let src = dir.join("src");
-        if ["libs", "bin", "tests"]
+        if ["libs", "bin", "tests", "kernel-module"]
             .iter()
             .any(|d| src.join(d).is_dir())
         {
             return Ok(dir.to_path_buf());
         }
     }
-    Err("no project found here or in any parent folder (expected src/bin, src/libs or src/tests).\n       \
+    Err("no project found here or in any parent folder (expected src/bin, src/libs, src/tests or src/kernel-module).\n       \
          Create one with `easypp new <name>`."
         .into())
 }

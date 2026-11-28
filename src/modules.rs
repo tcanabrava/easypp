@@ -571,7 +571,7 @@ fn in_number(prefix: &str) -> bool {
 }
 
 /// Preserve newlines and quoted import operands while masking other literals.
-fn mask_comments_and_literals(mut text: &str) -> String {
+pub(crate) fn mask_comments_and_literals(mut text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     while !text.is_empty() {
         let comment = text.starts_with("//") || text.starts_with("/*");

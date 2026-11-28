@@ -45,6 +45,9 @@ pub struct BuildArgs {
     /// ARM64 Linux SDK and QEMU runtime root (default: /usr/aarch64-linux-gnu).
     #[arg(long, global = true, requires = "target", value_name = "DIR")]
     sysroot: Option<PathBuf>,
+    /// Configured build tree for the target Linux kernel.
+    #[arg(long, global = true, requires = "target", value_name = "DIR")]
+    kernel_build: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -59,7 +62,7 @@ impl TryFrom<BuildArgs> for builder::Options {
     fn try_from(args: BuildArgs) -> Result<Self, String> {
         let cross = args
             .target
-            .map(|_| crate::cross::Target::new(args.sysroot))
+            .map(|_| crate::cross::Target::new(args.sysroot, args.kernel_build.is_some()))
             .transpose()?;
         Ok(Self {
             release: args.release,
@@ -72,6 +75,14 @@ impl TryFrom<BuildArgs> for builder::Options {
             sanitize: !args.no_sanitize,
             shared: matches!(args.linkage, Linkage::Shared),
             cross,
+            kernel_build: args
+                .kernel_build
+                .map(|path| {
+                    path.canonicalize().map_err(|e| {
+                        format!("cannot open kernel build tree {}: {e}", path.display())
+                    })
+                })
+                .transpose()?,
         })
     }
 }
@@ -105,6 +116,15 @@ pub enum Actions {
     /// Build and run tests from src/tests.
     #[command(after_help = "Example: easypp test zipjson -- --gtest_filter=ZipJson.*")]
     Test(TestArgs),
+    /// Boot the ARM64 kernel in QEMU and load and unload the project modules.
+    KernelTest {
+        /// Run this src/bin executable in the guest while the modules are loaded.
+        #[arg(long, value_name = "NAME")]
+        program: Option<String>,
+        /// Time limit for the guest in seconds.
+        #[arg(long, default_value_t = 120, value_parser = value_parser!(u64).range(1..))]
+        timeout: u64,
+    },
     /// Manage Conan dependencies recorded in conanfile.txt.
     #[command(
         after_help = "Find more help with `easypp help deps add` or `easypp help deps install`."
