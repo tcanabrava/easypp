@@ -198,6 +198,37 @@ Release profile.
   pkg-config folder changes. `--no-cache` ignores the cache, and `easypp clean`
   deletes it.
 
+## Bare-metal firmware
+
+Put each firmware image in `src/firmware/<board>/`. easypp currently supports
+QEMU's Cortex-M3 `mps2-an385` board with the Arm bare-metal GCC toolchain
+(`arm-none-eabi-gcc` and `arm-none-eabi-g++`). Firmware targets are
+freestanding and use the compiler runtime with C++ exceptions and RTTI disabled.
+
+```sh
+easypp build --board mps2-an385
+easypp run --board mps2-an385
+```
+
+Without `--board`, `build` builds the discovered board folders. `run` infers
+the board for a firmware project with one board folder. In a mixed project,
+use `--board` to select firmware for `run`. Libraries included from
+`src/libs` are compiled for the board and can also have host-side tests.
+
+By default the board profile provides the linker script, vector table, and
+reset handler. Startup initializes `.data` and `.bss`, calls the functions in
+the preinitialization and initialization arrays, then calls `main()`.
+
+To own the reset sequence, put C, C++, or assembly files in
+`src/firmware/<board>/startup/`. This replaces the profile startup for that
+board. With the default linker script, define `Reset_Handler` and place the
+vector table in `.isr_vector` or `.vectors`. If you also need a different
+memory layout, put `link.ld` in the same folder. Custom startup is responsible
+for initializing any RAM and C++ constructors its application uses.
+
+See [the firmware ticker example](examples/firmware-ticker/README.md) for
+direct UART register access and a timer interrupt.
+
 ## Linux kernel modules
 
 Put a standalone module in `src/kernel-module/<name>.c`. For a module with

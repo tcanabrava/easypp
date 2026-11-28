@@ -48,6 +48,9 @@ pub struct BuildArgs {
     /// Configured build tree for the target Linux kernel.
     #[arg(long, global = true, requires = "target", value_name = "DIR")]
     kernel_build: Option<PathBuf>,
+    /// Select a bare-metal firmware board.
+    #[arg(long, global = true, conflicts_with = "target", value_parser = [crate::firmware::BOARD])]
+    board: Option<String>,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -75,6 +78,7 @@ impl TryFrom<BuildArgs> for builder::Options {
             sanitize: !args.no_sanitize,
             shared: matches!(args.linkage, Linkage::Shared),
             cross,
+            board: args.board,
             kernel_build: args
                 .kernel_build
                 .map(|path| {

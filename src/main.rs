@@ -7,6 +7,7 @@ mod cross;
 mod cuda;
 mod doctor;
 mod export;
+mod firmware;
 mod hints;
 mod install;
 mod kde;
@@ -133,6 +134,27 @@ fn run() -> Result<ExitCode, String> {
         _ => {}
     }
 
+    if opts.board.is_some() && !matches!(action, Actions::Build | Actions::Run(_)) {
+        return Err("--board selects firmware for easypp build or easypp run".into());
+    }
+    if opts.cross.is_none() && (opts.board.is_some() || Path::new(firmware::SOURCE_DIR).is_dir()) {
+        match &action {
+            Actions::Build => {
+                firmware::build(&opts)?;
+                if opts.board.is_some()
+                    || (!Path::new(project::BIN_DIR).is_dir()
+                        && !Path::new(project::TESTS_DIR).is_dir()
+                        && !Path::new(kernel::SOURCE_DIR).is_dir())
+                {
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
+            Actions::Run(args) if opts.board.is_some() || !Path::new(project::BIN_DIR).is_dir() => {
+                return firmware::run(&opts, args);
+            }
+            _ => {}
+        }
+    }
     if let Actions::KernelTest { timeout, program } = action {
         kernel::test(
             &root,
@@ -144,10 +166,7 @@ fn run() -> Result<ExitCode, String> {
     }
     if matches!(action, Actions::Build) && Path::new(kernel::SOURCE_DIR).is_dir() {
         kernel::build(&root, &opts)?;
-        if ![project::BIN_DIR, project::LIBS_DIR, project::TESTS_DIR]
-            .iter()
-            .any(|dir| Path::new(dir).is_dir())
-        {
+        if !has_userspace() {
             return Ok(ExitCode::SUCCESS);
         }
     }
@@ -206,6 +225,12 @@ fn run() -> Result<ExitCode, String> {
         }
         _ => unreachable!(),
     }
+}
+
+fn has_userspace() -> bool {
+    [project::BIN_DIR, project::LIBS_DIR, project::TESTS_DIR]
+        .iter()
+        .any(|dir| Path::new(dir).is_dir())
 }
 
 /// Discovers the project at `root` (the current directory), using the cache

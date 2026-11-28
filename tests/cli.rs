@@ -524,6 +524,70 @@ fn export_cmake_builds() {
 }
 
 #[test]
+fn firmware_runs_cpp_constructors_and_allows_custom_startup() {
+    if ![
+        "arm-none-eabi-gcc",
+        "arm-none-eabi-g++",
+        "qemu-system-arm",
+        "timeout",
+    ]
+    .into_iter()
+    .all(have)
+    {
+        return;
+    }
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/firmware-ticker");
+    let project = Project::copy_example(&example);
+    let run_qemu = || {
+        let out = Command::new("timeout")
+            .args(["5s", easypp(), "run", "--board", "mps2-an385"])
+            .current_dir(&project.dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(124), "{}", text(&out));
+        text(&out)
+    };
+    project.ok(&["build", "--board", "mps2-an385"]);
+    let first = run_qemu();
+    assert!(
+        first.contains("startup checks passed") && first.contains("tick\r\n"),
+        "{first}"
+    );
+
+    project.write(
+        "src/firmware/mps2-an385/startup/reset.s",
+        r#"
+        .syntax unified
+        .thumb
+        .section .isr_vector,"a",%progbits
+        .word __stack_top, Reset_Handler
+        .text
+        .global Reset_Handler
+        .thumb_func
+    Reset_Handler:
+        movs r0, #42
+        bl main
+    1:  wfi
+        b 1b
+    "#,
+    );
+    project.write(
+        "src/firmware/mps2-an385/main.cpp",
+        r#"
+        #include "registers.hpp"
+        int main(unsigned marker) {
+            register_at(uart0::baud_divider) = 217;
+            register_at(uart0::control) = uart0::tx_enable;
+            register_at(uart0::data) = marker == 42 ? 'Y' : 'N';
+            return 0;
+        }
+    "#,
+    );
+    project.ok(&["build"]);
+    assert!(run_qemu().starts_with('Y'));
+}
+
+#[test]
 fn examples_build_and_pass_their_tests() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let mut examples: Vec<_> = fs::read_dir(examples)
@@ -549,6 +613,14 @@ fn examples_build_and_pass_their_tests() {
                 );
                 project.remove("src/kernel-module");
             }
+        }
+        if project.exists("src/firmware")
+            && !(have("arm-none-eabi-gcc") && have("arm-none-eabi-g++"))
+        {
+            eprintln!(
+                "Checking only the host targets in {name}; the bare-metal toolchain is missing"
+            );
+            project.remove("src/firmware");
         }
         let mut commands = vec![vec!["build", "-j4"], vec!["test", "-j4"]];
         if project.exists("conanfile.txt") {

@@ -105,6 +105,7 @@ pub struct Options {
     pub shared: bool,
     pub cross: Option<crate::cross::Target>,
     pub kernel_build: Option<PathBuf>,
+    pub board: Option<String>,
 }
 
 impl Options {
@@ -1059,7 +1060,7 @@ fn run_jobs(jobs: Vec<Job>, opts: &Options, project: &Project) -> Result<(), Str
 /// Runs a single archive/link step and records its stamp on success.
 /// Runs a single archive/link step. For a link (`project` given), linker
 /// errors get plain-language hints.
-fn run_step(
+pub(crate) fn run_step(
     output: &Path,
     cmd: &[String],
     verbose: bool,
@@ -1298,7 +1299,7 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-fn up_to_date(output: &Path, cmd: &[String], inputs: &[PathBuf]) -> bool {
+pub(crate) fn up_to_date(output: &Path, cmd: &[String], inputs: &[PathBuf]) -> bool {
     let Some(built) = mtime(output) else {
         return false;
     };
