@@ -17,12 +17,18 @@ pub fn write(project: &Project, force: bool, shared: bool) -> Result<(), String>
         );
     }
     let path = project.root.join("CMakeLists.txt");
-    if path.exists() && !force {
-        return Err("CMakeLists.txt already exists; use --force to replace it".into());
+    let already_exists = "CMakeLists.txt already exists; use --force to replace it";
+    if !force && path.symlink_metadata().is_ok() {
+        return Err(already_exists.into());
     }
     validate_inputs(project)?;
-    std::fs::write(&path, cmake(project, shared)?)
-        .map_err(|e| format!("cannot write CMakeLists.txt: {e}"))
+    crate::generated::publish(&path, &cmake(project, shared)?, force).map_err(|e| {
+        if !force && e.kind() == std::io::ErrorKind::AlreadyExists {
+            already_exists.into()
+        } else {
+            format!("cannot write CMakeLists.txt: {e}")
+        }
+    })
 }
 
 /// What a system dependency is called in CMake.

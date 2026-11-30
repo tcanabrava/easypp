@@ -8,6 +8,7 @@ mod cuda;
 mod doctor;
 mod export;
 mod firmware;
+mod generated;
 mod hints;
 mod install;
 mod kde;

@@ -651,6 +651,30 @@ fn fmt_check_reports_and_fmt_fixes() {
 }
 
 #[test]
+fn generated_project_files_replace_links_without_overwriting_their_targets() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::new("generated-links");
+    p.write("notes.txt", "keep these notes");
+    for name in ["compile_commands.json", "CMakeLists.txt"] {
+        symlink("notes.txt", p.dir.join(name)).unwrap();
+    }
+    p.ok(&["build"]);
+    assert!(
+        p.fails(&["export-cmake"])
+            .contains("CMakeLists.txt already exists")
+    );
+    p.ok(&["export-cmake", "--force"]);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("notes.txt")).unwrap(),
+        "keep these notes"
+    );
+    for name in ["compile_commands.json", "CMakeLists.txt"] {
+        assert!(fs::symlink_metadata(p.dir.join(name)).unwrap().is_file());
+    }
+}
+
+#[test]
 fn export_cmake_builds() {
     if !have("cmake") || !have("ninja") {
         return;

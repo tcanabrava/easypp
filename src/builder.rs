@@ -346,12 +346,15 @@ impl<'a> BuildPlan<'a> {
         content.push('\n');
 
         // Older versions wrote it under build/, where a stale copy can confuse editors.
-        let _ = fs::remove_file(Path::new(BUILD_DIR).join(COMPILE_DB));
+        if let Ok(dir) = open_prune_root(Path::new(BUILD_DIR)) {
+            let _ = rustix::fs::unlinkat(&dir, COMPILE_DB, rustix::fs::AtFlags::empty());
+        }
         let path = Path::new(COMPILE_DB);
         if fs::read_to_string(path).ok().as_deref() == Some(content.as_str()) {
             return Ok(None);
         }
-        fs::write(path, content).map_err(|e| format!("cannot write {COMPILE_DB}: {e}"))?;
+        crate::generated::publish(path, &content, true)
+            .map_err(|e| format!("cannot write {COMPILE_DB}: {e}"))?;
         Ok(Some(entries.len()))
     }
 }
