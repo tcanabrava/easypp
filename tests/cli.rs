@@ -429,6 +429,29 @@ fn removes_stale_outputs() {
 }
 
 #[test]
+fn executable_names_cannot_collide_with_command_stamps() {
+    let p = Project::new("executable-stamp");
+    p.remove("src");
+    p.write(
+        "src/bin/hello.c",
+        "#include <stdio.h>\nint main(void) { puts(\"one\"); }\n",
+    )
+    .write(
+        "src/bin/hello.cmd.c",
+        "#include <stdio.h>\nint main(void) { puts(\"two\"); }\n",
+    )
+    .write("src/bin/hello.d.c", "int main(void) { return 0; }\n");
+    p.ok(&["build"]);
+    assert!(p.ok(&["run", "hello"]).contains("one\n"));
+    assert!(p.ok(&["run", "hello.cmd"]).contains("two\n"));
+    p.remove("src/bin/hello.cmd.c");
+    p.remove("src/bin/hello.d.c");
+    let output = p.ok(&["build"]);
+    assert!(!output.contains("Linking"), "{output}");
+    assert!(!p.exists("build/debug/bin/hello.cmd") && !p.exists("build/debug/bin/hello.d"));
+}
+
+#[test]
 fn clean_waits_for_the_project_writer_lock() {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;

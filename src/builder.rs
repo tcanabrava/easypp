@@ -1,6 +1,6 @@
 //! Compiling, archiving and linking, with incremental rebuilds.
 //!
-//! Every output (object, archive, executable) gets a `.cmd` stamp holding the
+//! Every output (object, archive, executable) gets a stamp holding the
 //! exact command that produced it. An output is rebuilt when it is missing,
 //! when its command changed, or when any input is newer than it. For objects
 //! the inputs come from the depfile clang writes (`-MMD`), so editing a
@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime};
 
 pub const BUILD_DIR: &str = "build";
+const STAMPS_DIR: &str = ".easypp-stamps";
 
 /// Written at the project root, where every LSP looks for it.
 pub const COMPILE_DB: &str = "compile_commands.json";
@@ -707,18 +708,18 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
     let (project, opts) = (plan.project, plan.opts);
     let mut expected: HashSet<PathBuf> = HashSet::new();
     for (src, _) in project.modules.standard_sources() {
-        expected.insert(object_path(opts, src));
+        expect_compiled(&mut expected, object_path(opts, src));
         expected.insert(bmi_path(opts, src));
     }
     for c in plan.components() {
         for src in c.sources.iter().chain(&c.resources) {
-            expected.insert(object_path(opts, src));
-            expected.extend(
-                project
-                    .modules
-                    .headers(src)
-                    .map(|header| header_unit(project, opts, src, &c.cflags, header).0),
-            );
+            expect_compiled(&mut expected, object_path(opts, src));
+            for header in project.modules.headers(src) {
+                expect_compiled(
+                    &mut expected,
+                    header_unit(project, opts, src, &c.cflags, header).0,
+                );
+            }
             if project.modules.provides(src) {
                 expected.insert(bmi_path(opts, src));
             }
@@ -747,7 +748,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
     }
     if opts.sanitizers() {
         let src = sanitizer_defaults_source(opts);
-        expected.insert(object_path(opts, &src));
+        expect_compiled(&mut expected, object_path(opts, &src));
         expected.insert(src);
     }
 
@@ -763,6 +764,11 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             Some(prune_dir(&fd, &dir.join(sub), &expected))
         })
         .sum()
+}
+
+fn expect_compiled(expected: &mut HashSet<PathBuf>, output: PathBuf) {
+    expected.insert(depfile_path(&output));
+    expected.insert(output);
 }
 
 const PRUNE_DIR_FLAGS: rustix::fs::OFlags = rustix::fs::OFlags::RDONLY
@@ -798,7 +804,8 @@ fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, expected: &HashSet<PathBuf>)
         if matches!(name.to_bytes(), b"." | b"..") {
             continue;
         }
-        let path = dir.join(OsStr::from_bytes(name.to_bytes()));
+        let filename = OsStr::from_bytes(name.to_bytes());
+        let path = dir.join(filename);
         let kind = match entry.file_type() {
             FileType::Unknown => {
                 let Ok(info) = statat(fd, name, AtFlags::SYMLINK_NOFOLLOW) else {
@@ -815,16 +822,11 @@ fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, expected: &HashSet<PathBuf>)
             }
             continue;
         }
-        // `x.o.d` and `x.o.cmd` belong to `x.o`.
-        let owner = ["cmd", "d"]
-            .iter()
-            .find_map(|ext| {
-                path.to_str()
-                    .and_then(|p| p.strip_suffix(&format!(".{ext}")))
-                    .map(PathBuf::from)
-            })
-            .filter(|base| expected.contains(base))
-            .unwrap_or_else(|| path.clone());
+        let owner = if dir.ends_with(STAMPS_DIR) {
+            dir.parent().unwrap().join(filename)
+        } else {
+            path
+        };
         if !expected.contains(&owner) && unlinkat(fd, name, AtFlags::empty()).is_ok() {
             removed += 1;
         }
@@ -1322,7 +1324,9 @@ fn depfile_path(obj: &Path) -> PathBuf {
 }
 
 fn stamp_path(output: &Path) -> PathBuf {
-    with_suffix(output, ".cmd")
+    output
+        .with_file_name(STAMPS_DIR)
+        .join(output.file_name().unwrap())
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -1336,7 +1340,9 @@ fn path_str(p: &Path) -> String {
 }
 
 fn write_stamp(output: &Path, cmd: &[String]) {
-    let _ = fs::write(stamp_path(output), cmd.join("\n"));
+    let stamp = stamp_path(output);
+    let _ =
+        fs::create_dir_all(stamp.parent().unwrap()).and_then(|_| fs::write(stamp, cmd.join("\n")));
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
