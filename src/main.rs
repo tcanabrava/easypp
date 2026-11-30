@@ -43,6 +43,12 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode, String> {
+    if ["SUDO_UID", "SUDO_USER", "SUDO_COMMAND"]
+        .into_iter()
+        .any(|name| std::env::var_os(name).is_some())
+    {
+        return Err("easypp does not run through sudo. Run it directly as your normal user or inside your build sandbox.".into());
+    }
     let Cli {
         command,
         build,
@@ -98,7 +104,7 @@ fn run() -> Result<ExitCode, String> {
         match action {
             Actions::Debug(_) => return Err("Cross-target debugging needs QEMU's remote debugger. Use easypp run or test with this target.".into()),
             Actions::ExportCmake { .. } => return Err("CMake export for cross targets requires a target toolchain file. Build this target with easypp.".into()),
-            Actions::Install => return Err("Build ARM64 programs with easypp build. Installing them into the host environment is unavailable.".into()),
+            Actions::Install { .. } => return Err("Build ARM64 programs with easypp build. Installing them into the host environment is unavailable.".into()),
             Actions::CudaArch { .. } | Actions::Deps { .. } => return Err("This command is unavailable for the ARM64 Linux target.".into()),
             _ => {}
         }
@@ -176,11 +182,14 @@ fn run() -> Result<ExitCode, String> {
         }
     }
 
+    if matches!(action, Actions::Install { .. }) {
+        install::recover_pending()?;
+    }
     if opts.cross.is_none()
         && matches!(
             action,
             Actions::Build
-                | Actions::Install
+                | Actions::Install { .. }
                 | Actions::Run(_)
                 | Actions::Debug(_)
                 | Actions::Test(_)
@@ -196,8 +205,8 @@ fn run() -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Actions::Run(args) => run_bin(&project, &opts, &args, &invoked_from, build_lock),
-        Actions::Install => {
-            install::run(&project, &opts)?;
+        Actions::Install { overwrite } => {
+            install::run(&project, &opts, overwrite)?;
             Ok(ExitCode::SUCCESS)
         }
         Actions::Debug(args) => debug_bin(&project, &opts, &args, &invoked_from, build_lock),

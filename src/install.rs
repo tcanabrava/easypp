@@ -1,32 +1,36 @@
 //! Installs build artifacts and shared data into a local prefix.
 use crate::{builder, project::Project, ui};
-use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, mkdirat, open, openat, renameat, statat, unlinkat,
-};
-use rustix::io::Errno;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::{self, Write};
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Component, Path, PathBuf};
-use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+mod transaction;
+use transaction::{Payload, install_into, permission_blocked};
 
 const LAUNCHER: &str = include_str!("launch.sh");
-const DIRECTORY_FLAGS: OFlags = OFlags::PATH
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
+const SYSTEM_PREFIX: &str = "/usr/local";
 
-#[derive(Clone, Copy)]
-enum Payload<'a> {
-    File(&'a Path),
-    Launcher,
+fn home_prefix() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join("easypp"))
 }
 
-pub fn run(project: &Project, opts: &builder::Options) -> Result<(), String> {
+pub(crate) fn recover_pending() -> Result<(), String> {
+    for prefix in [Some(PathBuf::from(SYSTEM_PREFIX)), home_prefix()]
+        .into_iter()
+        .flatten()
+    {
+        transaction::recover_pending(&prefix)
+            .map_err(|e| format!("cannot recover installation in {}: {e}", prefix.display()))?;
+    }
+    Ok(())
+}
+
+pub fn run(project: &Project, opts: &builder::Options, overwrite: bool) -> Result<(), String> {
     let programs: Vec<_> = project.bins.iter().collect();
     builder::build(project, opts, &programs)?;
 
@@ -64,35 +68,33 @@ pub fn run(project: &Project, opts: &builder::Options) -> Result<(), String> {
         return Err("there are no programs, libraries, or data files to install".into());
     }
 
-    let system = Path::new("/usr/local");
+    let owner = rustix::process::getuid().as_raw();
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&interrupted);
+    ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
+        .map_err(|e| format!("cannot handle installation interruption: {e}"))?;
+    let cancelled = || interrupted.load(Ordering::Relaxed);
+
+    let system = Path::new(SYSTEM_PREFIX);
     let payloads = || {
         files
             .iter()
             .map(|(dest, src)| (dest.as_path(), Payload::File(src)))
     };
-    let prefix = match stage(system, payloads()) {
-        Ok(staged) => {
-            commit(staged)?;
-            system.to_path_buf()
-        }
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
-            ) =>
-        {
+    let prefix = match install_into(system, payloads(), owner, overwrite, &cancelled) {
+        Ok(()) => system.to_path_buf(),
+        Err(e) if permission_blocked(&e) => {
             ui::warn(&format!("{e}; installing in ~/easypp"));
-            let home = std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .ok_or("set HOME to an absolute path to install in ~/easypp")?;
-            let prefix = home.join("easypp");
-            let staged = stage(
+            let prefix =
+                home_prefix().ok_or("set HOME to an absolute path to install in ~/easypp")?;
+            install_into(
                 &prefix,
                 payloads().chain([(Path::new("launch.sh"), Payload::Launcher)]),
+                owner,
+                overwrite,
+                &cancelled,
             )
             .map_err(|e| e.to_string())?;
-            commit(staged)?;
             if !project.bins.is_empty() {
                 ui::help(
                     "run ~/easypp/launch.sh (pass a program name if you have installed several)",
@@ -138,7 +140,9 @@ fn data_destination(path: &Path) -> PathBuf {
 fn walk(dir: &Path, visit: &mut impl FnMut(&Path) -> Result<(), String>) -> Result<(), String> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound && dir == Path::new("data") => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir == Path::new("data") => {
+            return Ok(());
+        }
         Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
     };
     for entry in entries {
@@ -157,160 +161,6 @@ fn walk(dir: &Path, visit: &mut impl FnMut(&Path) -> Result<(), String>) -> Resu
                 path.display()
             ));
         }
-    }
-    Ok(())
-}
-
-struct StagedFile {
-    directory: Rc<OwnedFd>,
-    temporary: OsString,
-    destination: PathBuf,
-}
-
-impl Drop for StagedFile {
-    fn drop(&mut self) {
-        let _ = unlinkat(&*self.directory, &self.temporary, AtFlags::empty());
-    }
-}
-
-/// Prepare every file before replacing any installed files. A failed permission
-/// check leaves the existing installation intact.
-fn stage<'a>(
-    prefix: &Path,
-    files: impl Iterator<Item = (&'a Path, Payload<'a>)>,
-) -> io::Result<Vec<StagedFile>> {
-    let prefix_error = |e: io::Error| {
-        io::Error::new(
-            e.kind(),
-            format!("cannot open installation prefix {}: {e}", prefix.display()),
-        )
-    };
-    fs::create_dir_all(prefix).map_err(&prefix_error)?;
-    let root = open(prefix, DIRECTORY_FLAGS, Mode::empty()).map_err(|e| prefix_error(e.into()))?;
-    let mut directories = BTreeMap::new();
-    files
-        .map(|(relative, payload)| {
-            let destination = prefix.join(relative);
-            let parent = relative
-                .parent()
-                .ok_or_else(|| io::Error::other("missing installation directory"))?;
-            let directory = match directories.entry(parent.to_path_buf()) {
-                std::collections::btree_map::Entry::Occupied(entry) => Rc::clone(entry.get()),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    let dir = open_destination_dir(&root, parent)
-                        .map_err(|e| install_error(&destination, e.into()))?;
-                    Rc::clone(entry.insert(Rc::new(dir)))
-                }
-            };
-            stage_file(directory, destination, relative.starts_with("bin"), payload)
-        })
-        .collect()
-}
-
-fn open_destination_dir(root: &OwnedFd, relative: &Path) -> rustix::io::Result<OwnedFd> {
-    let mut fd = openat(root, ".", DIRECTORY_FLAGS, Mode::empty())?;
-    for component in relative.components() {
-        let Component::Normal(name) = component else {
-            return Err(Errno::INVAL);
-        };
-        fd = match openat(&fd, name, DIRECTORY_FLAGS, Mode::empty()) {
-            Err(Errno::NOENT) => {
-                match mkdirat(&fd, name, Mode::from_raw_mode(0o777)) {
-                    Ok(()) | Err(Errno::EXIST) => {}
-                    Err(e) => return Err(e),
-                }
-                openat(&fd, name, DIRECTORY_FLAGS, Mode::empty())?
-            }
-            dir => dir?,
-        };
-    }
-    Ok(fd)
-}
-
-fn install_error(destination: &Path, error: io::Error) -> io::Error {
-    io::Error::new(
-        error.kind(),
-        format!("cannot install {}: {error}", destination.display()),
-    )
-}
-
-fn stage_file(
-    directory: Rc<OwnedFd>,
-    destination: PathBuf,
-    executable: bool,
-    payload: Payload<'_>,
-) -> io::Result<StagedFile> {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let name = destination
-        .file_name()
-        .ok_or_else(|| io::Error::other("missing installation filename"))?;
-    let context = |e: io::Error| install_error(&destination, e);
-    match statat(&*directory, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(meta) if FileType::from_raw_mode(meta.st_mode) == FileType::Directory => {
-            return Err(io::Error::other(format!(
-                "{} is a directory",
-                destination.display()
-            )));
-        }
-        Ok(_) => {}
-        Err(Errno::NOENT) => {}
-        Err(e) => return Err(context(e.into())),
-    }
-
-    let (temporary, mut file) = loop {
-        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = OsString::from(format!(".easypp-install-{}-{serial}", std::process::id()));
-        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
-        match openat(&*directory, &name, flags, Mode::from_raw_mode(0o600)) {
-            Ok(file) => break (name, File::from(file)),
-            Err(Errno::EXIST) => continue,
-            Err(e) => return Err(context(e.into())),
-        }
-    };
-    let staged = StagedFile {
-        directory,
-        temporary,
-        destination: destination.clone(),
-    };
-    match payload {
-        Payload::File(src) => {
-            let mut source = File::open(src)
-                .map_err(|e| io::Error::other(format!("cannot read {}: {e}", src.display())))?;
-            io::copy(&mut source, &mut file).map_err(&context)?;
-        }
-        Payload::Launcher => file.write_all(LAUNCHER.as_bytes()).map_err(&context)?,
-    }
-    let mode = if executable || matches!(payload, Payload::Launcher) {
-        0o755
-    } else {
-        0o644
-    };
-    file.set_permissions(fs::Permissions::from_mode(mode))
-        .map_err(&context)?;
-    Ok(staged)
-}
-
-fn commit(mut staged: Vec<StagedFile>) -> Result<(), String> {
-    // Publish launchers and binaries after the libraries and data they use.
-    staged.sort_by_key(|file| {
-        if file.destination.ends_with("launch.sh") {
-            2
-        } else {
-            usize::from(
-                file.destination
-                    .parent()
-                    .is_some_and(|p| p.ends_with("bin")),
-            )
-        }
-    });
-    for file in staged {
-        renameat(
-            &*file.directory,
-            &file.temporary,
-            &*file.directory,
-            file.destination.file_name().unwrap(),
-        )
-        .map_err(|e| format!("cannot replace {}: {e}", file.destination.display()))?;
     }
     Ok(())
 }
@@ -337,7 +187,14 @@ mod tests {
             (Path::new("share/demo/asset"), Payload::File(&asset)),
             (Path::new("launch.sh"), Payload::Launcher),
         ];
-        commit(stage(&prefix, files.into_iter()).unwrap()).unwrap();
+        install_into(
+            &prefix,
+            files.into_iter(),
+            rustix::process::getuid().as_raw(),
+            false,
+            &|| false,
+        )
+        .unwrap();
         let output = Command::new(prefix.join("launch.sh"))
             .args(["demo", "argument with spaces"])
             .output()
@@ -365,7 +222,16 @@ mod tests {
             (Path::new("bin/demo"), Payload::File(&source)),
             (Path::new("share/notes"), Payload::File(&source)),
         ];
-        assert!(stage(&prefix, files.into_iter()).is_err());
+        assert!(
+            install_into(
+                &prefix,
+                files.into_iter(),
+                rustix::process::getuid().as_raw(),
+                true,
+                &|| false
+            )
+            .is_err()
+        );
         assert_eq!(
             fs::read_to_string(outside.join("notes")).unwrap(),
             "keep these notes"

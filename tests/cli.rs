@@ -147,6 +147,29 @@ fn have_arm64_qemu() -> bool {
 }
 
 #[test]
+fn refuses_sudo_before_touching_the_project() {
+    let p = Project::temporary("refuse-sudo");
+    for (marker, value) in [
+        ("SUDO_UID", "1000"),
+        ("SUDO_USER", "builder"),
+        ("SUDO_COMMAND", "easypp new created"),
+    ] {
+        let output = Command::new(easypp())
+            .args(["new", "created"])
+            .current_dir(p.dir.parent().unwrap())
+            .env_remove("SUDO_UID")
+            .env_remove("SUDO_USER")
+            .env_remove("SUDO_COMMAND")
+            .env(marker, value)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(text(&output).contains("easypp does not run through sudo"));
+        assert!(!p.dir.parent().unwrap().join("created").exists());
+    }
+}
+
+#[test]
 fn arm64_linux_build_run_and_tests_use_qemu() {
     if !have_arm64_qemu() {
         return;

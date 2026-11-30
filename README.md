@@ -280,6 +280,22 @@ executables in `bin/`, libraries in `lib/`, and XDG data in `share/`.
 Use `--release` for an optimized build or `--linkage shared` to install
 shared libraries.
 
+If a destination file already exists, the install stops before publishing
+anything. Use `easypp install --override` to replace existing files in
+directories you own. A collision in another user's directory stops the
+install even when the process can write there.
+
+Run easypp directly. It rejects invocations carrying sudo's environment
+markers before starting any work. Direct root execution remains available
+for build environments that run their build steps as root.
+
+easypp backs up existing files before publishing an override. An install
+interrupted by Ctrl+C, SIGTERM, or SIGHUP rolls back new files and restores
+the backups. If an existing file is a symbolic link, only the link is
+replaced. A successful install removes its backups. If the installer is
+forcibly killed, the next install into that prefix recovers the interrupted
+transaction before proceeding.
+
 Lay out `data/` the same way as `share/`. For example, put desktop files
 in `data/applications/`, AppStream metadata in `data/metainfo/`, icons
 in `data/icons/hicolor/`, and application assets in `data/<application>/`.
@@ -290,7 +306,8 @@ If system installation is blocked by permissions, easypp uses `~/easypp`
 and writes an executable `~/easypp/launch.sh`. Run it directly when that
 prefix has one program, or pass a program name and any arguments. The
 launcher sets up the runtime environment and documents how to make the
-installation visible to your shell and desktop session.
+installation visible to your shell and desktop session. An existing
+easypp launcher with the same contents can be reused by other projects.
 Installation directories must be real directories so file copies stay within
 the selected prefix.
 

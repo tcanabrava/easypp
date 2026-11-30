@@ -110,7 +110,11 @@ pub enum Actions {
     #[command(
         after_help = "Installs into /usr/local, or into ~/easypp with a launcher if permissions prevent a system installation."
     )]
-    Install,
+    Install {
+        /// Replace existing files only in directories owned by the invoking user.
+        #[arg(long = "override")]
+        overwrite: bool,
+    },
     /// Build and run an executable from src/bin.
     #[command(after_help = "Example: easypp run hello -- --greeting Alice")]
     Run(ProgramArgs),
