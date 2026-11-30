@@ -2,7 +2,8 @@
 use crate::builder::{BUILD_DIR, Options};
 use crate::system::executable_in_path;
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,19 +39,40 @@ pub fn metadata_files() -> Vec<PathBuf> {
 const MANIFEST: &str = "conanfile.txt";
 const LOCKFILE: &str = "conan.lock";
 
-fn needs_install(root: &Path) -> bool {
-    let manifest = root.join(MANIFEST);
-    if !manifest.is_file() {
-        return false;
+fn read_input(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    let error = |e| format!("cannot read {}: {e}", path.display());
+    let mut file = match open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(error(e.into())),
+    };
+    if !file.metadata().map_err(error)?.is_file() {
+        return Err(format!("{} must be a regular file", path.display()));
     }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(error)?;
+    Ok(Some(bytes))
+}
+
+fn needs_install(root: &Path) -> Result<bool, String> {
+    let Some(manifest) = read_input(&root.join(MANIFEST))? else {
+        return Ok(false);
+    };
     let installed = package_dir().unwrap();
-    fs::read(&manifest).ok() != fs::read(installed.join(MANIFEST)).ok()
-        || fs::read(root.join(LOCKFILE)).ok() != fs::read(installed.join(LOCKFILE)).ok()
-        || metadata_files().is_empty()
+    let lockfile = read_input(&root.join(LOCKFILE))?;
+    Ok(Some(manifest) != read_input(&installed.join(MANIFEST))?
+        || lockfile != read_input(&installed.join(LOCKFILE))?
+        || metadata_files().is_empty())
 }
 
 pub fn ensure_installed(root: &Path, opts: &Options) -> Result<(), String> {
-    if needs_install(root) {
+    if needs_install(root)? {
         crate::ui::status(
             "Installing",
             &format!("Conan dependencies for {}", opts.profile()),
@@ -61,7 +83,7 @@ pub fn ensure_installed(root: &Path, opts: &Options) -> Result<(), String> {
 }
 
 pub fn require_installed(root: &Path, opts: &Options) -> Result<(), String> {
-    if needs_install(root) {
+    if needs_install(root)? {
         let release = if opts.release { " --release" } else { "" };
         return Err(format!(
             "Conan metadata is missing or out of date. Run `easypp deps install{release}`."
@@ -271,9 +293,14 @@ fn install_into(
     opts: &Options,
 ) -> Result<(), String> {
     let project_recipe = Path::new(MANIFEST);
-    let previous = match fs::read_to_string(project_recipe) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !requested.is_empty() => {
+    let project_lockfile = Path::new(LOCKFILE);
+    let previous = read_input(project_recipe)?;
+    let lockfile = read_input(project_lockfile)?;
+    let recipe = match &previous {
+        Some(bytes) => std::str::from_utf8(bytes)
+            .map_err(|e| format!("cannot read {MANIFEST}: {e}"))?
+            .to_owned(),
+        None if !requested.is_empty() => {
             // Import the selected profile's dependency list from older easypp builds.
             let legacy = dir.join("requirements.txt");
             match fs::read_to_string(&legacy) {
@@ -284,36 +311,29 @@ fn install_into(
                 Err(e) => return Err(format!("cannot read {}: {e}", legacy.display())),
             }
         }
-        Err(e) => return Err(format!("cannot read {MANIFEST}: {e}")),
+        None => return Err(format!("missing {MANIFEST}")),
     };
 
     let candidate = staging.join(MANIFEST);
-    let lockfile = match fs::read(LOCKFILE) {
-        Ok(bytes) => Some(bytes),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("cannot read {LOCKFILE}: {e}")),
-    };
     let recipe = if requested.is_empty() {
-        previous
+        recipe
     } else {
-        update_requires(&previous, requested)
+        update_requires(&recipe, requested)
     };
-    let input = if requested.is_empty() {
-        project_recipe
-    } else {
-        fs::write(&candidate, &recipe).map_err(|e| format!("cannot stage {MANIFEST}: {e}"))?;
-        if let Some(bytes) = &lockfile {
-            fs::write(staging.join(LOCKFILE), bytes)
-                .map_err(|e| format!("cannot stage {LOCKFILE}: {e}"))?;
-        }
-        &candidate
-    };
+    fs::write(&candidate, &recipe).map_err(|e| format!("cannot stage {MANIFEST}: {e}"))?;
 
     let output = staging.join("packages");
     let build_type = if opts.release { "Release" } else { "Debug" };
     let conan = conan_program()?;
     let mut command = Command::new(&conan);
-    command.arg("install").arg(input);
+    command.arg("install").arg(&candidate);
+    if let Some(bytes) = &lockfile {
+        let staged_lockfile = staging.join(LOCKFILE);
+        fs::write(&staged_lockfile, bytes).map_err(|e| format!("cannot stage {LOCKFILE}: {e}"))?;
+        command.arg("--lockfile").arg(staged_lockfile);
+    } else {
+        command.arg("--lockfile=");
+    }
     if let Some(profile) = fallback_profile(&conan, staging)? {
         command
             .arg("--profile:host")
@@ -344,6 +364,11 @@ fn install_into(
         .map_err(|e| format!("cannot run Conan 2: {e}"))?;
     if !status.success() {
         return Err(format!("conan install failed ({status})"));
+    }
+    if read_input(project_recipe)? != previous || read_input(project_lockfile)? != lockfile {
+        return Err(format!(
+            "{MANIFEST} or {LOCKFILE} changed during installation. Retry the command."
+        ));
     }
     fs::write(output.join(MANIFEST), &recipe)
         .map_err(|e| format!("cannot record installed Conan manifest: {e}"))?;

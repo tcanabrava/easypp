@@ -348,6 +348,8 @@ its reference. Check the manifest into version control. On a fresh checkout,
 `easypp build --release` installs the recorded dependencies before compiling.
 `run`, `test`, and `debug` do the same when their dependencies are missing or
 the manifest has changed. These commands let Conan build missing binaries.
+Conan can execute package recipes and build scripts from the configured remotes,
+so use automatic dependency installation with projects and remotes you trust.
 Use `easypp deps install --release` to install explicitly, with `--build-missing`
 if needed.
 

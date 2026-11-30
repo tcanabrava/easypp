@@ -1644,10 +1644,28 @@ set -eu
 if [ "$1" = --version ]; then printf 'Conan version 2.0.0\n'; exit 0; fi
 if [ "$1" = profile ]; then exit 0; fi
 [ "$1" = install ]
-[ "$2" = conanfile.txt ]
-while [ "$1" != --output-folder ]; do shift; done
-mkdir -p "$2"
-printf 'Name: fixture\nDescription: test\nVersion: 1\n' >"$2/fixture.pc"
+case "$2" in */.install/conanfile.txt) ;; *) exit 1 ;; esac
+recipe=$2
+shift 2
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --lockfile)
+            case "$2" in */.install/conan.lock) ;; *) exit 1 ;; esac
+            cmp conan.lock "$2"
+            lock_seen=1
+            shift ;;
+        --lockfile=) [ ! -e conan.lock ]; lock_seen=1 ;;
+        --output-folder) output=$2; shift ;;
+    esac
+    shift
+done
+[ "$lock_seen" = 1 ]
+if [ -f edit-manifest ]; then
+    printf '[requires]\nfixture/4\n' >conanfile.txt
+    [ "$(cat "$recipe")" = "$(printf '[requires]\nfixture/3')" ]
+fi
+mkdir -p "$output"
+printf 'Name: fixture\nDescription: test\nVersion: 1\n' >"$output/fixture.pc"
 printf 'install\n' >>conan-calls
 "#,
     );
@@ -1696,6 +1714,28 @@ printf 'install\n' >>conan-calls
     p.remove("conan.lock");
     build();
     assert_eq!(calls(), 5);
+
+    p.write("edit-manifest", "");
+    let add = Command::new(easypp())
+        .args(["deps", "add", "fixture/3", "--release"])
+        .current_dir(&p.dir)
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(!add.status.success());
+    assert!(
+        text(&add).contains("changed during installation"),
+        "{}",
+        text(&add)
+    );
+    assert_eq!(
+        fs::read_to_string(p.dir.join("conanfile.txt")).unwrap(),
+        "[requires]\nfixture/4\n"
+    );
+    assert_eq!(
+        fs::read_to_string(p.dir.join("build/conan/release/conanfile.txt")).unwrap(),
+        "[requires]\nfixture/2\n"
+    );
 }
 
 #[test]
