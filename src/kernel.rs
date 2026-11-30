@@ -186,7 +186,8 @@ pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
         .create_new(true)
         .open(&in_progress)
         .map_err(io_error)?;
-    let status = Command::new("make")
+    let status = opts
+        .build_command("make")
         .args(["-C"])
         .arg(&kernel)
         .arg(external)
@@ -346,7 +347,8 @@ fn make_initramfs(
         .sysroot;
     let mut arg = std::ffi::OsString::from("--sysroot=");
     arg.push(sysroot);
-    let status = Command::new("aarch64-linux-gnu-gcc")
+    let status = opts
+        .build_command("aarch64-linux-gnu-gcc")
         .args(["-static", "-O2", "-Wall", "-Wextra", "-Werror"])
         .arg(arg)
         .arg(source)
@@ -372,7 +374,8 @@ fn make_initramfs(
     }
     fs::write(guest.join("modules.list"), list).map_err(prepare)?;
     let archive = output.join("initramfs.cpio");
-    let mut cpio = Command::new("cpio")
+    let mut cpio = opts
+        .build_command("cpio")
         .args(["--quiet", "-o", "-H", "newc"])
         .current_dir(&guest)
         .stdin(Stdio::piped())

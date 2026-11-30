@@ -79,6 +79,7 @@ impl TryFrom<BuildArgs> for builder::Options {
             shared: matches!(args.linkage, Linkage::Shared),
             cross,
             board: args.board,
+            project_lock: None,
             kernel_build: args
                 .kernel_build
                 .map(|path| {

@@ -11,13 +11,15 @@ use crate::project::{Kind, Lang, Project, Target};
 use crate::qt::{self, QtFiles};
 use crate::ui;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 pub const BUILD_DIR: &str = "build";
@@ -107,9 +109,36 @@ pub struct Options {
     pub cross: Option<crate::cross::Target>,
     pub kernel_build: Option<PathBuf>,
     pub board: Option<String>,
+    pub(crate) project_lock: Option<Arc<fs::File>>,
 }
 
 impl Options {
+    pub(crate) fn lock_project(&mut self, root: &Path) -> Result<(), String> {
+        self.project_lock = Some(Arc::new(crate::project::lock(root)?));
+        Ok(())
+    }
+
+    pub(crate) fn release_project(&mut self) {
+        self.project_lock = None;
+    }
+
+    /// A writer must hold the project lock until it exits, even if easypp dies.
+    pub(crate) fn build_command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
+        if let Some(lock) = &self.project_lock {
+            let lock = Arc::clone(lock);
+            // SAFETY: The child only calls fcntl on the live lock descriptor.
+            // Changing its close-on-exec flag here leaves the parent's flag intact.
+            unsafe {
+                command.pre_exec(move || {
+                    rustix::io::fcntl_setfd(&*lock, rustix::io::FdFlags::empty())
+                        .map_err(Into::into)
+                });
+            }
+        }
+        command
+    }
+
     pub fn sanitizers(&self) -> bool {
         !self.release && self.sanitize && self.cross.is_none()
     }
@@ -464,7 +493,7 @@ fn build_targets(
         cmd.extend(objects.iter().map(|o| path_str(o)));
         if !up_to_date(&archive, &cmd, &objects) {
             ui::status("Archiving", &format!("lib{name}.a"));
-            run_step(&archive, &[], &cmd, opts.verbose, None)?;
+            run_step(&archive, &[], &cmd, opts, None)?;
         }
     }
 
@@ -561,7 +590,7 @@ fn build_targets(
             .collect();
         if !up_to_date(&exe, &cmd, &inputs) {
             ui::status("Linking", &exe.display().to_string());
-            run_step(&exe, &[], &cmd, opts.verbose, Some(project))?;
+            run_step(&exe, &[], &cmd, opts, Some(project))?;
         }
     }
 
@@ -653,7 +682,7 @@ fn link_shared_library(
     let inputs: Vec<_> = objects.into_iter().chain(dependencies).collect();
     if !up_to_date(&output, &cmd, &inputs) {
         ui::status("Linking", &output.display().to_string());
-        run_step(&output, &[], &cmd, opts.verbose, Some(project))?;
+        run_step(&output, &[], &cmd, opts, Some(project))?;
     }
     Ok(())
 }
@@ -697,7 +726,7 @@ fn link_cuda_device_code(
     inputs.push(runtime.to_path_buf());
     if !up_to_date(&output, &cmd, &inputs) {
         ui::status("Device linking", &target.name);
-        run_step(&output, &[], &cmd, opts.verbose, None)?;
+        run_step(&output, &[], &cmd, opts, None)?;
     }
     Ok(output)
 }
@@ -1057,7 +1086,7 @@ fn run_jobs(jobs: Vec<Job>, opts: &Options, project: &Project) -> Result<(), Str
             }
             let execute = || {
                 prepare_outputs(&job.output, &job.additional_outputs)?;
-                let mut command = Command::new(&job.cmd[0]);
+                let mut command = opts.build_command(&job.cmd[0]);
                 command.args(&job.cmd[1..]);
                 if job.compiler && ui::color() && matches!(job.cmd[0].as_str(), "clang" | "clang++")
                 {
@@ -1114,14 +1143,15 @@ pub(crate) fn run_step(
     output: &Path,
     additional_outputs: &[PathBuf],
     cmd: &[String],
-    verbose: bool,
+    opts: &Options,
     project: Option<&Project>,
 ) -> Result<(), String> {
     prepare_outputs(output, additional_outputs)?;
-    if verbose {
+    if opts.verbose {
         eprintln!("{}", cmd.join(" "));
     }
-    let out = Command::new(&cmd[0])
+    let out = opts
+        .build_command(&cmd[0])
         .args(&cmd[1..])
         .output()
         .map_err(|e| spawn_failure(&cmd[0], &e))?;

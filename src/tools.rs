@@ -113,7 +113,7 @@ fn tool(name: &str) -> Result<(), String> {
 
 /// `easypp fmt`: formats the project's files in place, or with `check` only
 /// reports which ones are not formatted (for CI). Returns true if all is well.
-pub fn format(root: &Path, check: bool) -> Result<bool, String> {
+pub fn format(root: &Path, opts: &Options, check: bool) -> Result<bool, String> {
     tool("clang-format")?;
     let files = own_files(root, false);
     if files.is_empty() {
@@ -129,7 +129,7 @@ pub fn format(root: &Path, check: bool) -> Result<bool, String> {
         .iter()
         .map(|f| fs::read_to_string(root.join(f)).ok())
         .collect();
-    let mut command = Command::new("clang-format");
+    let mut command = opts.build_command("clang-format");
     command.current_dir(root).arg(format!("--style={style}"));
     if check {
         command.args(["--dry-run", "--Werror"]);

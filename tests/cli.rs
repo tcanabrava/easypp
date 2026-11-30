@@ -560,6 +560,75 @@ fn clean_waits_for_the_project_writer_lock() {
 }
 
 #[test]
+fn a_compiler_keeps_the_lock_when_easypp_is_killed() {
+    use std::fs::TryLockError;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let p = Project::new("interrupted-writer");
+    p.remove("src");
+    p.write("src/bin/hello.c", "int main(void) { return 0; }\n");
+    let compiler = Command::new("sh")
+        .args(["-c", "command -v clang"])
+        .output()
+        .unwrap();
+    assert!(compiler.status.success());
+    let compiler = std::str::from_utf8(&compiler.stdout).unwrap().trim();
+    p.write(
+        "tools/clang",
+        r#"#!/bin/sh
+for arg do
+    if [ "$arg" = -c ]; then
+        : >compiler-started
+        tries=0
+        while [ ! -e compiler-release ] && [ "$tries" -lt 500 ]; do
+            sleep .02
+            tries=$((tries + 1))
+        done
+        exit 1
+    fi
+done
+exec "$REAL_CLANG" "$@"
+"#,
+    );
+    fs::set_permissions(p.dir.join("tools/clang"), fs::Permissions::from_mode(0o755)).unwrap();
+    let original_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools")).chain(std::env::split_paths(&original_path)),
+    )
+    .unwrap();
+    let log = fs::File::create(p.dir.join("interrupted.log")).unwrap();
+    let mut build = Command::new(easypp())
+        .args(["build", "--release"])
+        .current_dir(&p.dir)
+        .env("PATH", path)
+        .env("REAL_CLANG", compiler)
+        .stderr(Stdio::from(log))
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !p.exists("compiler-started")
+        && build.try_wait().unwrap().is_none()
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    build.kill().unwrap();
+    build.wait().unwrap();
+    let competing_writer = fs::File::open(&p.dir).unwrap();
+    let acquired = competing_writer.try_lock();
+    p.write("compiler-release", "");
+    assert!(
+        p.exists("compiler-started"),
+        "{}",
+        fs::read_to_string(p.dir.join("interrupted.log")).unwrap()
+    );
+    assert!(matches!(acquired, Err(TryLockError::WouldBlock)));
+    p.ok(&["clean"]);
+}
+
+#[test]
 fn tests_can_invoke_easypp_after_building() {
     let p = Project::new("nested-test");
     p.write(

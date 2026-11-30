@@ -16,11 +16,7 @@ pub fn build(opts: &builder::Options) -> Result<(), String> {
     Ok(())
 }
 
-pub fn run(
-    opts: &builder::Options,
-    args: &ProgramArgs,
-    build_lock: fs::File,
-) -> Result<ExitCode, String> {
+pub fn run(opts: &mut builder::Options, args: &ProgramArgs) -> Result<ExitCode, String> {
     if args.name.is_some() || !args.args.is_empty() {
         return Err("firmware has no command-line arguments; select it with --board".into());
     }
@@ -29,7 +25,7 @@ pub fn run(
         return Err("select a firmware image with easypp run --board BOARD".into());
     };
     let image = build_board(board, opts)?;
-    drop(build_lock);
+    opts.release_project();
     ui::status("Running", &image.display().to_string());
     let status = crate::cross::system_command("qemu-system-arm")
         .args([
@@ -150,7 +146,7 @@ fn build_board(board: &str, opts: &builder::Options) -> Result<PathBuf, String> 
     objects.push(linker);
     if !builder::up_to_date(&image, &cmd, &objects) {
         ui::status("Linking", &image.display().to_string());
-        builder::run_step(&image, &[], &cmd, opts.verbose, None)?;
+        builder::run_step(&image, &[], &cmd, opts, None)?;
     }
     ui::status("Built", &image.display().to_string());
     Ok(image)
@@ -220,13 +216,7 @@ fn compile(
         return Ok(inputs);
     }
     ui::status("Compiling", &source.display().to_string());
-    builder::run_step(
-        object,
-        std::slice::from_ref(&depfile),
-        &cmd,
-        opts.verbose,
-        None,
-    )?;
+    builder::run_step(object, std::slice::from_ref(&depfile), &cmd, opts, None)?;
     dependencies().map_err(|e| format!("cannot read {}: {e}", depfile.display()))
 }
 

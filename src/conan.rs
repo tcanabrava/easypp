@@ -261,7 +261,11 @@ fn conan_program() -> Result<PathBuf, String> {
 
 /// Use the configured default profile when available. Bootstrap a project-local
 /// Clang profile on a fresh Conan installation.
-fn fallback_profile(conan: &Path, staging: &Path) -> Result<Option<PathBuf>, String> {
+fn fallback_profile(
+    conan: &Path,
+    staging: &Path,
+    opts: &Options,
+) -> Result<Option<PathBuf>, String> {
     let default = Command::new(conan)
         .args(["profile", "path", "default"])
         .output()
@@ -272,7 +276,8 @@ fn fallback_profile(conan: &Path, staging: &Path) -> Result<Option<PathBuf>, Str
 
     let profile = staging.join("easypp.profile");
     crate::ui::status("Detecting", "a Conan profile for Clang");
-    let status = Command::new(conan)
+    let status = opts
+        .build_command(conan)
         .args(["profile", "detect", "--name"])
         .arg(&profile)
         .env("CC", "clang")
@@ -325,7 +330,7 @@ fn install_into(
     let output = staging.join("packages");
     let build_type = if opts.release { "Release" } else { "Debug" };
     let conan = conan_program()?;
-    let mut command = Command::new(&conan);
+    let mut command = opts.build_command(&conan);
     command.arg("install").arg(&candidate);
     if let Some(bytes) = &lockfile {
         let staged_lockfile = staging.join(LOCKFILE);
@@ -334,7 +339,7 @@ fn install_into(
     } else {
         command.arg("--lockfile=");
     }
-    if let Some(profile) = fallback_profile(&conan, staging)? {
+    if let Some(profile) = fallback_profile(&conan, staging, opts)? {
         command
             .arg("--profile:host")
             .arg(&profile)

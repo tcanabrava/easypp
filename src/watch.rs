@@ -21,7 +21,7 @@ const INTERVAL: Duration = Duration::from_millis(500);
 type Listing = Vec<(PathBuf, Option<SystemTime>, u64)>;
 
 /// Runs until interrupted (Ctrl+C).
-pub fn run(root: &Path, opts: &Options) -> ! {
+pub fn run(root: &Path, opts: &mut Options) -> ! {
     ui::status(
         "Watching",
         &format!("{}/src (Ctrl+C to stop)", root.display()),
@@ -30,7 +30,13 @@ pub fn run(root: &Path, opts: &Options) -> ! {
     loop {
         let now = listing(Path::new("src"));
         if last.as_ref() != Some(&now) {
-            regenerate(root, opts, last.is_none());
+            match opts.lock_project(root) {
+                Ok(()) => {
+                    regenerate(root, opts, last.is_none());
+                    opts.release_project();
+                }
+                Err(e) => ui::error(&e),
+            }
             last = Some(now);
         }
         std::thread::sleep(INTERVAL);
@@ -38,10 +44,6 @@ pub fn run(root: &Path, opts: &Options) -> ! {
 }
 
 fn regenerate(root: &Path, opts: &Options, first: bool) {
-    let _lock = match crate::project::lock(root) {
-        Ok(lock) => lock,
-        Err(e) => return ui::error(&e),
-    };
     // A broken state (say, a library cycle being edited) is reported, and the
     // watch goes on; the next save will try again.
     let project = match crate::load_project(root, opts) {

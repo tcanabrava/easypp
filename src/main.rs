@@ -68,7 +68,7 @@ fn run() -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
     };
-    let opts = Options::try_from(build)?;
+    let mut opts = Options::try_from(build)?;
     if opts.board.is_some() && !matches!(action, Actions::Build | Actions::Run(_)) {
         return Err("--board selects firmware for easypp build or easypp run".into());
     }
@@ -114,9 +114,9 @@ fn run() -> Result<ExitCode, String> {
         conan::configure(&root, &opts);
     }
     if matches!(action, Actions::Watch) {
-        watch::run(&root, &opts);
+        watch::run(&root, &mut opts);
     }
-    let build_lock = project::lock(&root)?;
+    opts.lock_project(&root)?;
     match action {
         Actions::Deps { action } => {
             let (references, args) = match action {
@@ -139,7 +139,7 @@ fn run() -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
         Actions::Fmt { check } => {
-            return Ok(if tools::format(&root, check)? {
+            return Ok(if tools::format(&root, &opts, check)? {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
@@ -161,7 +161,7 @@ fn run() -> Result<ExitCode, String> {
                 }
             }
             Actions::Run(args) if opts.board.is_some() || !Path::new(project::BIN_DIR).is_dir() => {
-                return firmware::run(&opts, args, build_lock);
+                return firmware::run(&mut opts, args);
             }
             _ => {}
         }
@@ -204,12 +204,12 @@ fn run() -> Result<ExitCode, String> {
             builder::build(&project, &opts, &targets)?;
             Ok(ExitCode::SUCCESS)
         }
-        Actions::Run(args) => run_bin(&project, &opts, &args, &invoked_from, build_lock),
+        Actions::Run(args) => run_bin(&project, &mut opts, &args, &invoked_from),
         Actions::Install { overwrite } => {
             install::run(&project, &opts, overwrite)?;
             Ok(ExitCode::SUCCESS)
         }
-        Actions::Debug(args) => debug_bin(&project, &opts, &args, &invoked_from, build_lock),
+        Actions::Debug(args) => debug_bin(&project, &mut opts, &args, &invoked_from),
         Actions::ExportCmake { force } => {
             export::write(&project, force, opts.shared)?;
             ui::status("Wrote", "CMakeLists.txt");
@@ -223,7 +223,7 @@ fn run() -> Result<ExitCode, String> {
         } else {
             ExitCode::FAILURE
         }),
-        Actions::Test(args) => run_tests(&project, &opts, &args, build_lock),
+        Actions::Test(args) => run_tests(&project, &mut opts, &args),
         Actions::CudaArch { architecture } => {
             let cuda = project
                 .cuda
@@ -340,14 +340,13 @@ fn pick_target<'a>(
 /// the debugger stops right where the bug is.
 fn debug_bin(
     project: &Project,
-    opts: &Options,
+    opts: &mut Options,
     args: &ProgramArgs,
     invoked_from: &Path,
-    build_lock: std::fs::File,
 ) -> Result<ExitCode, String> {
     let target = pick_target(project, args.name.as_deref(), true)?;
     builder::build(project, opts, &[target])?;
-    drop(build_lock);
+    opts.release_project();
     let exe = project.root.join(builder::exe_path(opts, target));
 
     let mut command = if system::in_path("lldb") {
@@ -395,14 +394,13 @@ fn runtime_data(command: &mut Command, project: &Project) {
 
 fn run_bin(
     project: &Project,
-    opts: &Options,
+    opts: &mut Options,
     args: &ProgramArgs,
     invoked_from: &Path,
-    build_lock: std::fs::File,
 ) -> Result<ExitCode, String> {
     let target = pick_target(project, args.name.as_deref(), false)?;
     builder::build(project, opts, &[target])?;
-    drop(build_lock);
+    opts.release_project();
     let exe = project.root.join(builder::exe_path(opts, target));
     ui::status(
         "Running",
@@ -424,12 +422,7 @@ fn run_bin(
     Ok(exit_code(status))
 }
 
-fn run_tests(
-    project: &Project,
-    opts: &Options,
-    args: &TestArgs,
-    build_lock: std::fs::File,
-) -> Result<ExitCode, String> {
+fn run_tests(project: &Project, opts: &mut Options, args: &TestArgs) -> Result<ExitCode, String> {
     let filter = args.filter.as_deref();
     let tests: Vec<&Target> = project
         .tests
@@ -445,7 +438,7 @@ fn run_tests(
     }
 
     builder::build(project, opts, &tests)?;
-    drop(build_lock);
+    opts.release_project();
     let tests: Vec<testrun::Test> = tests
         .iter()
         .map(|t| testrun::Test {
