@@ -380,7 +380,7 @@ fn boot(image: &Path, archive: &Path, output: &Path, timeout: Duration) -> Resul
         "Booting",
         &format!("{} in QEMU (log: {})", image.display(), log.display()),
     );
-    let mut qemu = Command::new("qemu-system-aarch64")
+    let mut qemu = crate::cross::system_command("qemu-system-aarch64")
         .args([
             "-machine",
             "virt",

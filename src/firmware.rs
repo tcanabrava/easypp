@@ -3,7 +3,7 @@ use crate::{builder, cli::ProgramArgs, project, ui};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 pub const BOARD: &str = "mps2-an385";
 pub const SOURCE_DIR: &str = "src/firmware";
@@ -31,7 +31,7 @@ pub fn run(
     let image = build_board(board, opts)?;
     drop(build_lock);
     ui::status("Running", &image.display().to_string());
-    let status = Command::new("qemu-system-arm")
+    let status = crate::cross::system_command("qemu-system-arm")
         .args([
             "-machine",
             board,
