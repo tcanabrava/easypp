@@ -291,6 +291,8 @@ and writes an executable `~/easypp/launch.sh`. Run it directly when that
 prefix has one program, or pass a program name and any arguments. The
 launcher sets up the runtime environment and documents how to make the
 installation visible to your shell and desktop session.
+Installation directories must be real directories so file copies stay within
+the selected prefix.
 
 ## Shared libraries
 
