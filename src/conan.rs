@@ -1,6 +1,9 @@
 //! Conan installs dependencies explicitly. Discovery reads the generated .pc files.
 use crate::builder::{BUILD_DIR, Options};
+use crate::system::executable_in_path;
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -144,25 +147,61 @@ fn recover_metadata(parent: &Path, staging: &Path) -> Result<(), String> {
     })
 }
 
+pub(crate) fn check_version(program: &Path) -> Result<String, String> {
+    let output = Command::new(program)
+        .arg("--version")
+        .output()
+        .map_err(|e| {
+            format!(
+                "cannot check the Conan version at {}: {e}",
+                program.display()
+            )
+        })?;
+    let version = String::from_utf8_lossy(&output.stdout);
+    let version = version.trim();
+    if output.status.success() && version.starts_with("Conan version 2.") {
+        return Ok(version.to_owned());
+    }
+    let reported = if version.is_empty() {
+        output.status.to_string()
+    } else {
+        version.to_owned()
+    };
+    Err(format!(
+        "Conan 2 is required, but {} reported {reported}",
+        program.display()
+    ))
+}
+
 /// Find or install an isolated user-local Conan without changing PATH.
 fn conan_program() -> Result<PathBuf, String> {
-    if crate::system::in_path("conan") {
-        return Ok("conan".into());
+    if let Some(path) = executable_in_path("conan") {
+        check_version(&path)?;
+        return Ok(path);
     }
 
-    let (tool, bin_args, install_args): (&str, &[_], &[_]) = if crate::system::in_path("pipx") {
+    let (installer, bin_args, install_args): (_, &[_], &[_]) = if let Some(path) =
+        executable_in_path("pipx")
+    {
         (
-            "pipx",
+            path,
             &["environment", "--value", "PIPX_BIN_DIR"],
             &["install"],
         )
-    } else if crate::system::in_path("uv") {
-        ("uv", &["tool", "dir", "--bin"], &["tool", "install"])
+    } else if let Some(path) = executable_in_path("uv") {
+        (path, &["tool", "dir", "--bin"], &["tool", "install"])
     } else {
         return Err("Conan 2 is required. Install pipx or uv so easypp can set up Conan, or put Conan 2 on PATH.".into());
     };
+    let tool = installer.file_name().unwrap().to_string_lossy();
+    let bootstrap = || {
+        let mut command = Command::new(&installer);
+        // Provision the tool independently of the project's Python configuration.
+        command.current_dir("/");
+        command
+    };
 
-    let bin = Command::new(tool)
+    let bin = bootstrap()
         .args(bin_args)
         .output()
         .map_err(|e| format!("cannot find the {tool} executable directory: {e}"))?;
@@ -172,10 +211,17 @@ fn conan_program() -> Result<PathBuf, String> {
             String::from_utf8_lossy(&bin.stderr).trim()
         ));
     }
-    let path = Path::new(String::from_utf8_lossy(&bin.stdout).trim()).join("conan");
+    let bin_path = OsStr::from_bytes(bin.stdout.strip_suffix(b"\n").unwrap_or(&bin.stdout));
+    let directory = Path::new(bin_path);
+    if !directory.is_absolute() {
+        return Err(format!(
+            "{tool} did not report an absolute executable directory: {directory:?}"
+        ));
+    }
+    let path = directory.join("conan");
     if !path.is_file() {
         crate::ui::status("Installing", &format!("Conan 2 with {tool}"));
-        let status = Command::new(tool)
+        let status = bootstrap()
             .args(install_args)
             .arg("conan>=2,<3")
             .status()
@@ -187,6 +233,7 @@ fn conan_program() -> Result<PathBuf, String> {
             ));
         }
     }
+    check_version(&path)?;
     Ok(path)
 }
 

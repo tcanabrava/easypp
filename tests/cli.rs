@@ -1532,6 +1532,105 @@ fn discovers_conan_metadata_for_the_selected_profile() {
 }
 
 #[test]
+fn rejects_conan_1_before_resolving_dependencies() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new("conan-1");
+    p.write("conanfile.txt", "[requires]\nfixture/1\n");
+    p.write(
+        "tools/conan",
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    printf 'Conan version 1.66.0\n'
+    exit 0
+fi
+: >conan-was-used
+exit 1
+"#,
+    );
+    fs::set_permissions(p.dir.join("tools/conan"), fs::Permissions::from_mode(0o755)).unwrap();
+    let original_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools")).chain(std::env::split_paths(&original_path)),
+    )
+    .unwrap();
+    let out = Command::new(easypp())
+        .args(["deps", "install"])
+        .current_dir(&p.dir)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(!p.exists("conan-was-used"));
+    let diagnostic = text(&out);
+    assert!(diagnostic.contains("Conan 2 is required"), "{diagnostic}");
+    assert!(diagnostic.contains("Conan version 1.66.0"), "{diagnostic}");
+}
+
+#[test]
+fn bootstraps_and_validates_conan_from_an_absolute_binary_directory() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let p = Project::new("conan-bootstrap");
+    p.write("conanfile.txt", "[requires]\nfixture/1\n");
+    p.write(
+        "tools/pipx",
+        r#"#!/bin/sh
+set -eu
+[ "$PWD" = / ]
+case "$1" in
+    environment) printf '%s\n' "$PIPX_BIN_DIR" ;;
+    install)
+        [ "$2" = 'conan>=2,<3' ]
+        /bin/cp "$CONAN_FIXTURE" "$PIPX_BIN_DIR/conan"
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    p.write(
+        "conan-fixture",
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+    --version) printf 'Conan version 2.0.0\n' ;;
+    profile) exit 0 ;;
+    install)
+        while [ "$1" != --output-folder ]; do shift; done
+        /bin/mkdir -p "$2"
+        printf 'Name: fixture\nDescription: test\nVersion: 1\n' >"$2/fixture.pc"
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    for script in ["tools/pipx", "conan-fixture"] {
+        fs::set_permissions(p.dir.join(script), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    symlink("/bin/true", p.dir.join("tools/pkg-config")).unwrap();
+    let bin = p.dir.join("pipx-bin");
+    fs::create_dir(&bin).unwrap();
+    let install = |path: &Path| {
+        Command::new(easypp())
+            .args(["deps", "install"])
+            .current_dir(&p.dir)
+            .env("PATH", p.dir.join("tools"))
+            .env("PIPX_BIN_DIR", path)
+            .env("CONAN_FIXTURE", p.dir.join("conan-fixture"))
+            .output()
+            .unwrap()
+    };
+    let relative = install(Path::new("pipx-bin"));
+    assert!(!relative.status.success());
+    assert!(text(&relative).contains("did not report an absolute executable directory"));
+    assert!(!p.exists("pipx-bin/conan"));
+
+    let absolute = install(&bin);
+    assert!(absolute.status.success(), "{}", text(&absolute));
+    assert!(p.exists("pipx-bin/conan") && p.exists("build/conan/debug/fixture.pc"));
+}
+
+#[test]
 fn build_installs_missing_and_changed_conan_dependencies() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -1542,6 +1641,7 @@ fn build_installs_missing_and_changed_conan_dependencies() {
         "tools/conan",
         r#"#!/bin/sh
 set -eu
+if [ "$1" = --version ]; then printf 'Conan version 2.0.0\n'; exit 0; fi
 if [ "$1" = profile ]; then exit 0; fi
 [ "$1" = install ]
 [ "$2" = conanfile.txt ]

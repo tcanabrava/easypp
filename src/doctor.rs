@@ -221,17 +221,11 @@ fn check_conan(root: &Path, opts: &Options) -> bool {
         "pkg-config",
         "Install pkg-config or pkgconf for Conan package discovery.",
     );
-    if system::in_path("conan") {
-        let version = Command::new("conan").arg("--version").output();
-        match version {
-            Ok(output)
-                if output.status.success()
-                    && String::from_utf8_lossy(&output.stdout).starts_with("Conan version 2.") =>
-            {
-                ui::status("Found", String::from_utf8_lossy(&output.stdout).trim())
-            }
-            _ => {
-                ui::error("Conan on PATH is unusable. Install Conan 2.");
+    if let Some(program) = system::executable_in_path("conan") {
+        match conan::check_version(&program) {
+            Ok(version) => ui::status("Found", &version),
+            Err(e) => {
+                ui::error(&e);
                 ok = false;
             }
         }

@@ -828,11 +828,17 @@ pub fn in_path(program: &str) -> bool {
 }
 
 pub(crate) fn find_in_path(program: &str) -> Option<PathBuf> {
+    executable_in_path(program).map(|path| fs::canonicalize(&path).unwrap_or(path))
+}
+
+pub(crate) fn executable_in_path(program: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
         .map(|dir| dir.join(program))
-        .find(|p| p.is_file())
-        .map(|p| fs::canonicalize(&p).unwrap_or(p))
+        .find(|path| {
+            path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+        })
+        .and_then(|path| std::path::absolute(path).ok())
 }
 
 pub(crate) fn compiler_identity() -> String {
