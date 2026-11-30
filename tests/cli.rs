@@ -452,6 +452,18 @@ fn executable_names_cannot_collide_with_command_stamps() {
 }
 
 #[test]
+fn clean_rejects_board_selection_before_removing_outputs() {
+    let p = Project::new("clean-board");
+    p.write("build/debug/bin/host-program", "existing build");
+    let out = p.fails(&["clean", "--board", "mps2-an385"]);
+    assert!(
+        out.contains("--board selects firmware for easypp build or easypp run"),
+        "{out}"
+    );
+    assert!(p.exists("build/debug/bin/host-program"));
+}
+
+#[test]
 fn clean_waits_for_the_project_writer_lock() {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;

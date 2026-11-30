@@ -63,6 +63,9 @@ fn run() -> Result<ExitCode, String> {
         }
     };
     let opts = Options::try_from(build)?;
+    if opts.board.is_some() && !matches!(action, Actions::Build | Actions::Run(_)) {
+        return Err("--board selects firmware for easypp build or easypp run".into());
+    }
     match &action {
         Actions::New { name } => {
             scaffold::new_project(Path::new(name))?;
@@ -139,9 +142,6 @@ fn run() -> Result<ExitCode, String> {
         _ => {}
     }
 
-    if opts.board.is_some() && !matches!(action, Actions::Build | Actions::Run(_)) {
-        return Err("--board selects firmware for easypp build or easypp run".into());
-    }
     if opts.cross.is_none() && (opts.board.is_some() || Path::new(firmware::SOURCE_DIR).is_dir()) {
         match &action {
             Actions::Build => {
