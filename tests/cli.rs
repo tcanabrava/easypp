@@ -475,6 +475,91 @@ fn executable_names_cannot_collide_with_command_stamps() {
 }
 
 #[test]
+fn uses_compiler_caches_automatically_from_path() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let p = Project::temporary("compiler-cache");
+    p.write(
+        "src/bin/probe/answer.c",
+        "int answer(void) { return 42; }\n",
+    );
+    p.write(
+        "src/bin/probe/main.cpp",
+        "extern \"C\" int answer();\nint main() { return answer() != 42; }\n",
+    );
+    let path = p.dir.join("tools");
+    fs::create_dir(&path).unwrap();
+    for name in ["clang", "clang++", "ld"] {
+        let which = Command::new("sh")
+            .args(["-c", "command -v \"$1\"", "sh", name])
+            .output()
+            .unwrap();
+        assert!(which.status.success(), "{name} is required");
+        let tool = std::str::from_utf8(&which.stdout).unwrap().trim();
+        symlink(tool, path.join(name)).unwrap();
+    }
+
+    let run = |args: &[&str], broken: bool| {
+        let out = Command::new(easypp())
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PATH", &path)
+            .env("TEST_CACHE_BROKEN", if broken { "1" } else { "0" })
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "easypp {args:?}: {}", text(&out));
+        text(&out)
+    };
+    let message = "Missing cached build, building from scratch";
+    let build = ["run", "--release", "-j1"];
+    assert_eq!(run(&build, false).matches(message).count(), 1);
+    assert!(!run(&build, false).contains(message));
+
+    let launcher = r#"#!/bin/sh
+set -eu
+tool=${0##*/}
+case " $* " in
+    *' -c '*) ;;
+    *) exit 3 ;;
+esac
+printf '%s %s\n' "$tool" "$1" >>cache-calls
+if [ "$TEST_CACHE_BROKEN" = 1 ]; then
+    printf '%s: error: cache is offline\n' "$tool" >&2
+    exit 2
+fi
+exec "$@"
+"#;
+    let mut expected = String::new();
+    for name in ["sccache", "ccache"] {
+        let tool = format!("tools/{name}");
+        p.write(&tool, launcher);
+        fs::set_permissions(p.dir.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
+        run(&["clean"], false);
+        assert!(!run(&build, false).contains(message));
+        expected.push_str(&format!("{name} clang\n{name} clang++\n"));
+        assert_eq!(
+            fs::read_to_string(p.dir.join("cache-calls")).unwrap(),
+            expected
+        );
+    }
+
+    p.remove("tools/ccache");
+    run(&["clean"], false);
+    let fallback = run(&build, true);
+    assert_eq!(
+        fallback
+            .matches("sccache failed (cache is offline)")
+            .count(),
+        1
+    );
+    expected.push_str("sccache clang\n");
+    assert_eq!(
+        fs::read_to_string(p.dir.join("cache-calls")).unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn a_successful_compiler_must_replace_all_build_outputs() {
     use std::os::unix::fs::PermissionsExt;
 

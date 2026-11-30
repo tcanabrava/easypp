@@ -6,6 +6,7 @@
 //! the inputs come from the depfile clang writes (`-MMD`), so editing a
 //! header rebuilds everything that includes it.
 
+use crate::compiler_cache::CompilerCaches;
 use crate::hints;
 use crate::project::{Kind, Lang, Project, Target};
 use crate::qt::{self, QtFiles};
@@ -17,9 +18,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
 pub const BUILD_DIR: &str = "build";
@@ -110,6 +111,7 @@ pub struct Options {
     pub kernel_build: Option<PathBuf>,
     pub board: Option<String>,
     pub(crate) project_lock: Option<Arc<fs::File>>,
+    pub(crate) compiler_caches: OnceLock<CompilerCaches>,
 }
 
 impl Options {
@@ -493,7 +495,7 @@ fn build_targets(
         cmd.extend(objects.iter().map(|o| path_str(o)));
         if !up_to_date(&archive, &cmd, &objects) {
             ui::status("Archiving", &format!("lib{name}.a"));
-            run_step(&archive, &[], &cmd, opts, None)?;
+            run_step(&archive, &[], &cmd, opts, Step::Archive)?;
         }
     }
 
@@ -590,7 +592,7 @@ fn build_targets(
             .collect();
         if !up_to_date(&exe, &cmd, &inputs) {
             ui::status("Linking", &exe.display().to_string());
-            run_step(&exe, &[], &cmd, opts, Some(project))?;
+            run_step(&exe, &[], &cmd, opts, Step::Link(Some(project)))?;
         }
     }
 
@@ -682,7 +684,7 @@ fn link_shared_library(
     let inputs: Vec<_> = objects.into_iter().chain(dependencies).collect();
     if !up_to_date(&output, &cmd, &inputs) {
         ui::status("Linking", &output.display().to_string());
-        run_step(&output, &[], &cmd, opts, Some(project))?;
+        run_step(&output, &[], &cmd, opts, Step::Link(Some(project)))?;
     }
     Ok(())
 }
@@ -726,7 +728,7 @@ fn link_cuda_device_code(
     inputs.push(runtime.to_path_buf());
     if !up_to_date(&output, &cmd, &inputs) {
         ui::status("Device linking", &target.name);
-        run_step(&output, &[], &cmd, opts, None)?;
+        run_step(&output, &[], &cmd, opts, Step::Link(None))?;
     }
     Ok(output)
 }
@@ -1081,20 +1083,14 @@ fn run_jobs(jobs: Vec<Job>, opts: &Options, project: &Project) -> Result<(), Str
         || failures.load(Ordering::Relaxed) == 0,
         |job| {
             ui::status(job.verb, &job.label);
-            if opts.verbose {
-                eprintln!("{}", job.cmd.join(" "));
-            }
             let execute = || {
-                prepare_outputs(&job.output, &job.additional_outputs)?;
-                let mut command = opts.build_command(&job.cmd[0]);
-                command.args(&job.cmd[1..]);
-                if job.compiler && ui::color() && matches!(job.cmd[0].as_str(), "clang" | "clang++")
-                {
-                    command.arg("-fcolor-diagnostics");
-                }
-                let out = command
-                    .output()
-                    .map_err(|e| spawn_failure(&job.cmd[0], &e))?;
+                let out = run_command(
+                    &job.output,
+                    &job.additional_outputs,
+                    &job.cmd,
+                    opts,
+                    job.compiler,
+                )?;
                 let mut err = std::io::stderr().lock();
                 let _ = err.write_all(&out.stdout);
                 let _ = err.write_all(&out.stderr);
@@ -1138,29 +1134,33 @@ fn run_jobs(jobs: Vec<Job>, opts: &Options, project: &Project) -> Result<(), Str
     }
 }
 
-/// Runs one build step. Linker errors get hints when `project` is given.
+pub(crate) enum Step<'a> {
+    Compile,
+    Archive,
+    Link(Option<&'a Project>),
+}
+
+/// Runs one build step. Linker errors get hints when project information is available.
 pub(crate) fn run_step(
     output: &Path,
     additional_outputs: &[PathBuf],
     cmd: &[String],
     opts: &Options,
-    project: Option<&Project>,
+    step: Step<'_>,
 ) -> Result<(), String> {
-    prepare_outputs(output, additional_outputs)?;
-    if opts.verbose {
-        eprintln!("{}", cmd.join(" "));
-    }
-    let out = opts
-        .build_command(&cmd[0])
-        .args(&cmd[1..])
-        .output()
-        .map_err(|e| spawn_failure(&cmd[0], &e))?;
+    let out = run_command(
+        output,
+        additional_outputs,
+        cmd,
+        opts,
+        matches!(step, Step::Compile),
+    )?;
     let mut err = std::io::stderr().lock();
     let _ = err.write_all(&out.stdout);
     let _ = err.write_all(&out.stderr);
     drop(err);
     if !out.status.success() {
-        if let Some(project) = project {
+        if let Step::Link(Some(project)) = step {
             for hint in hints::link(project, &String::from_utf8_lossy(&out.stderr)) {
                 ui::help(&hint);
             }
@@ -1172,6 +1172,52 @@ pub(crate) fn run_step(
         ));
     }
     record_outputs(output, additional_outputs, cmd)
+}
+
+fn run_command(
+    output: &Path,
+    additional_outputs: &[PathBuf],
+    cmd: &[String],
+    opts: &Options,
+    compiling: bool,
+) -> Result<Output, String> {
+    let compiler = &cmd[0];
+    let run = |mut command: Command| {
+        command.args(&cmd[1..]);
+        if compiling && ui::color() && matches!(compiler.as_str(), "clang" | "clang++") {
+            command.arg("-fcolor-diagnostics");
+        }
+        if opts.verbose {
+            let program = command.get_program().to_string_lossy();
+            let args = command
+                .get_args()
+                .map(OsStr::to_string_lossy)
+                .collect::<Vec<_>>();
+            eprintln!("{program} {}", args.join(" "));
+        }
+        command.output()
+    };
+
+    prepare_outputs(output, additional_outputs)?;
+    if compiling
+        && let Some(launcher) = opts
+            .compiler_caches
+            .get_or_init(CompilerCaches::detect)
+            .launcher(cmd)
+    {
+        let mut command = opts.build_command(&launcher.path);
+        command.arg(compiler);
+        match run(command) {
+            Ok(out) if out.status.success() || !launcher.report_error(&out.stderr) => {
+                return Ok(out);
+            }
+            Ok(_) => (),
+            Err(e) => launcher.disable(&e.to_string()),
+        }
+        // A failed cache launcher may have written partial outputs.
+        prepare_outputs(output, additional_outputs)?;
+    }
+    run(opts.build_command(compiler)).map_err(|e| spawn_failure(compiler, &e))
 }
 
 fn spawn_failure(program: &str, e: &std::io::Error) -> String {

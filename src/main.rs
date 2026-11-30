@@ -1,6 +1,7 @@
 mod builder;
 mod cache;
 mod cli;
+mod compiler_cache;
 mod conan;
 mod cond;
 mod cross;

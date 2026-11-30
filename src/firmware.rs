@@ -146,7 +146,7 @@ fn build_board(board: &str, opts: &builder::Options) -> Result<PathBuf, String> 
     objects.push(linker);
     if !builder::up_to_date(&image, &cmd, &objects) {
         ui::status("Linking", &image.display().to_string());
-        builder::run_step(&image, &[], &cmd, opts, None)?;
+        builder::run_step(&image, &[], &cmd, opts, builder::Step::Link(None))?;
     }
     ui::status("Built", &image.display().to_string());
     Ok(image)
@@ -216,7 +216,13 @@ fn compile(
         return Ok(inputs);
     }
     ui::status("Compiling", &source.display().to_string());
-    builder::run_step(object, std::slice::from_ref(&depfile), &cmd, opts, None)?;
+    builder::run_step(
+        object,
+        std::slice::from_ref(&depfile),
+        &cmd,
+        opts,
+        builder::Step::Compile,
+    )?;
     dependencies().map_err(|e| format!("cannot read {}: {e}", depfile.display()))
 }
 

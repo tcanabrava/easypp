@@ -80,6 +80,7 @@ impl TryFrom<BuildArgs> for builder::Options {
             cross,
             board: args.board,
             project_lock: None,
+            compiler_caches: Default::default(),
             kernel_build: args
                 .kernel_build
                 .map(|path| {
