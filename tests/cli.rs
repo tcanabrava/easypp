@@ -478,6 +478,64 @@ fn tests_run_in_parallel_with_a_timeout() {
 }
 
 #[test]
+fn tests_reap_helpers_without_waiting_for_inherited_output_pipes() {
+    if !have("timeout") {
+        return;
+    }
+    let p = Project::new("test-helpers");
+    p.remove("src/tests");
+    let helper = "#include <sys/types.h>\n#include <unistd.h>\nint main(void) {\n\
+        pid_t child = fork();\n\
+        if (child < 0) return 1;\n\
+        if (child == 0) { sleep(12); return 0; }\n";
+    p.write("src/tests/returns.c", &format!("{helper}return 0;\n}}\n"))
+        .write(
+            "src/tests/waits.c",
+            &format!("{helper}sleep(12);\nreturn 0;\n}}\n"),
+        );
+    let out = Command::new("timeout")
+        .args([
+            "8s",
+            easypp(),
+            "test",
+            "--no-sanitize",
+            "--timeout",
+            "1",
+            "-j2",
+        ])
+        .current_dir(&p.dir)
+        .output()
+        .unwrap();
+    let output = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{output}");
+    assert!(output.contains("waits ... TIMEOUT"), "{output}");
+    assert!(output.contains("1 passed; 1 failed"), "{output}");
+}
+
+#[test]
+fn test_failure_output_is_bounded_per_stream() {
+    let p = Project::new("test-output");
+    p.write(
+        "src/tests/noisy.c",
+        r#"
+#include <stdio.h>
+int main(void) {
+    static char block[4096];
+    if (fputs("stdout prefix\n", stdout) == EOF || fputs("stderr prefix\n", stderr) == EOF) return 2;
+    for (int i = 0; i < 160; ++i) {
+        if (fwrite(block, 1, sizeof block, stdout) != sizeof block) return 2;
+    }
+    return 1;
+}
+"#,
+    );
+    let out = p.fails(&["test", "noisy", "--no-sanitize"]);
+    assert!(out.contains("stdout prefix") && out.contains("stderr prefix"));
+    assert!(out.contains("[easypp: stdout truncated"));
+    assert!(out.len() < 300 * 1024);
+}
+
+#[test]
 fn fmt_check_reports_and_fmt_fixes() {
     if !have("clang-format") {
         return;

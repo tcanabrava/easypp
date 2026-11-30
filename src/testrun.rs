@@ -2,11 +2,18 @@
 //! for the ones that fail.
 
 use crate::ui;
-use std::io::Read;
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use std::io::{self, Read};
+use std::os::fd::AsFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+const OUTPUT_LIMIT: usize = 256 * 1024;
 
 pub struct Test {
     pub name: String,
@@ -17,6 +24,7 @@ enum Outcome {
     Passed,
     Failed(ExitStatus),
     TimedOut,
+    Interrupted,
 }
 
 struct Result {
@@ -41,14 +49,22 @@ pub fn run(
     let start = Instant::now();
     let results: Mutex<Vec<Result>> = Mutex::new(Vec::new());
     let spawn_error: Mutex<Option<String>> = Mutex::new(None);
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&interrupted);
+    ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))
+        .map_err(|e| format!("cannot handle test interruption: {e}"))?;
 
-    crate::parallel::for_each(tests.iter(), jobs, |test| {
-        match run_one(test, args, root, timeout, cross) {
+    crate::parallel::for_each_while(
+        tests.iter(),
+        jobs,
+        || !interrupted.load(Ordering::Relaxed),
+        |test| match run_one(test, args, root, timeout, cross, &interrupted) {
             Ok(result) => {
                 let label = match result.outcome {
                     Outcome::Passed => ui::green("ok"),
                     Outcome::Failed(_) => ui::red("FAILED"),
                     Outcome::TimedOut => ui::red("TIMEOUT"),
+                    Outcome::Interrupted => ui::red("INTERRUPTED"),
                 };
                 eprintln!(
                     "test {} ... {label} ({:.2}s)",
@@ -58,8 +74,8 @@ pub fn run(
                 results.lock().unwrap().push(result);
             }
             Err(e) => *spawn_error.lock().unwrap() = Some(e),
-        }
-    });
+        },
+    );
     if let Some(e) = spawn_error.into_inner().unwrap() {
         return Err(e);
     }
@@ -74,13 +90,15 @@ pub fn run(
         let why = match r.outcome {
             Outcome::Failed(status) => describe(status),
             Outcome::TimedOut => format!("killed after {}s; see --timeout", timeout.as_secs()),
+            Outcome::Interrupted => "test run interrupted".into(),
             Outcome::Passed => unreachable!(),
         };
         eprintln!("\n---- {} ({why}) ----", r.name);
         eprint!("{}", String::from_utf8_lossy(&r.output));
     }
 
-    let result = if failed.is_empty() {
+    let passed = failed.is_empty() && !interrupted.load(Ordering::Relaxed);
+    let result = if passed {
         ui::green("ok")
     } else {
         ui::red("FAILED")
@@ -91,7 +109,7 @@ pub fn run(
         failed.len(),
         start.elapsed().as_secs_f64()
     );
-    Ok(failed.is_empty())
+    Ok(passed)
 }
 
 fn run_one(
@@ -100,6 +118,7 @@ fn run_one(
     root: &Path,
     timeout: Duration,
     cross: Option<&crate::cross::Target>,
+    interrupted: &AtomicBool,
 ) -> std::result::Result<Result, String> {
     let start = Instant::now();
     let mut child = crate::cross::command(cross, &test.exe)?
@@ -108,48 +127,73 @@ fn run_one(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn()
         .map_err(|e| format!("cannot run {}: {e}", test.exe.display()))?;
 
-    // Read both pipes on their own threads, so a chatty test cannot block on a
-    // full pipe while we wait for it.
-    let readers: Vec<_> = [
-        child
-            .stdout
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-        child
-            .stderr
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buffer = Vec::new();
-            let _ = pipe.read_to_end(&mut buffer);
-            buffer
-        })
-    })
-    .collect();
-
-    let outcome = loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break Outcome::Passed,
-            Ok(Some(status)) => break Outcome::Failed(status),
-            Ok(None) if start.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Outcome::TimedOut;
+    let pid = Pid::from_child(&child);
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let (mut out, mut err) = (Capture::default(), Capture::default());
+    let waited = (|| -> io::Result<Option<Outcome>> {
+        nonblocking(&stdout)?;
+        nonblocking(&stderr)?;
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        loop {
+            // Leave the child PID allocated until the process group is cleaned up.
+            match waitid(WaitId::Pid(pid), options) {
+                Ok(Some(_)) => return Ok(None),
+                Ok(None) | Err(rustix::io::Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-            Err(e) => return Err(format!("cannot wait for {}: {e}", test.name)),
+            if interrupted.load(Ordering::Relaxed) {
+                return Ok(Some(Outcome::Interrupted));
+            }
+            if start.elapsed() >= timeout {
+                return Ok(Some(Outcome::TimedOut));
+            }
+            out.drain(&mut stdout)?;
+            err.drain(&mut stderr)?;
+            std::thread::sleep(Duration::from_millis(5));
         }
+    })();
+
+    // A test helper may outlive its parent even when the test exits normally.
+    // ECHILD means the PID is no longer ours.
+    let cleanup = if waited
+        .as_ref()
+        .is_err_and(|e| e.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error()))
+    {
+        Ok(())
+    } else {
+        kill_process_group(pid, Signal::KILL)
     };
+    if cleanup.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    let supervision_error = |e: io::Error| format!("cannot supervise {}: {e}", test.name);
+    let stopped = waited.map_err(supervision_error)?;
+    let status = status.map_err(supervision_error)?;
+    if let Err(e) = cleanup
+        && e != rustix::io::Errno::SRCH
+    {
+        return Err(supervision_error(e.into()));
+    }
+
+    let outcome = stopped.unwrap_or_else(|| {
+        if status.success() {
+            Outcome::Passed
+        } else {
+            Outcome::Failed(status)
+        }
+    });
     let mut output = Vec::new();
-    for reader in readers {
-        output.extend(reader.join().unwrap_or_default());
+    if !matches!(outcome, Outcome::Passed) {
+        out.drain(&mut stdout).map_err(supervision_error)?;
+        err.drain(&mut stderr).map_err(supervision_error)?;
+        out.append_to(&mut output, "stdout");
+        err.append_to(&mut output, "stderr");
     }
     Ok(Result {
         name: test.name.clone(),
@@ -157,6 +201,47 @@ fn run_one(
         output,
         took: start.elapsed(),
     })
+}
+
+fn nonblocking(pipe: &impl AsFd) -> io::Result<()> {
+    fcntl_setfl(pipe, fcntl_getfl(pipe)? | OFlags::NONBLOCK)?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Capture {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+impl Capture {
+    fn drain(&mut self, pipe: &mut impl Read) -> io::Result<()> {
+        let mut buffer = [0; 8192];
+        // A continuously writing child must leave time for the deadline check.
+        for _ in 0..16 {
+            match pipe.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let keep = n.min(OUTPUT_LIMIT - self.bytes.len());
+                    self.bytes.extend_from_slice(&buffer[..keep]);
+                    self.truncated |= keep < n;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn append_to(self, output: &mut Vec<u8>, stream: &str) {
+        output.extend(self.bytes);
+        if self.truncated {
+            output.extend(
+                format!("\n[easypp: {stream} truncated after {OUTPUT_LIMIT} bytes]\n").bytes(),
+            );
+        }
+    }
 }
 
 pub fn describe(status: ExitStatus) -> String {
