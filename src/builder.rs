@@ -751,24 +751,68 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
         expected.insert(src);
     }
 
-    let mut removed = 0;
-    for sub in ["bin", "tests", "lib", "obj", "gen"] {
-        removed += prune_dir(&opts.dir().join(sub), &expected);
+    let dir = opts.dir();
+    let Ok(root) = open_prune_root(&dir) else {
+        return 0;
+    };
+    ["bin", "tests", "lib", "obj", "gen"]
+        .into_iter()
+        .filter_map(|sub| {
+            let fd =
+                rustix::fs::openat(&root, sub, PRUNE_DIR_FLAGS, rustix::fs::Mode::empty()).ok()?;
+            Some(prune_dir(&fd, &dir.join(sub), &expected))
+        })
+        .sum()
+}
+
+const PRUNE_DIR_FLAGS: rustix::fs::OFlags = rustix::fs::OFlags::RDONLY
+    .union(rustix::fs::OFlags::DIRECTORY)
+    .union(rustix::fs::OFlags::NOFOLLOW)
+    .union(rustix::fs::OFlags::CLOEXEC);
+
+/// Open every component separately so a redirected build directory is skipped.
+fn open_prune_root(path: &Path) -> rustix::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{Mode, open, openat};
+    let mut fd = open(".", PRUNE_DIR_FLAGS, Mode::empty())?;
+    for part in path.components() {
+        let std::path::Component::Normal(name) = part else {
+            return Err(rustix::io::Errno::INVAL);
+        };
+        fd = openat(&fd, name, PRUNE_DIR_FLAGS, Mode::empty())?;
     }
-    removed
+    Ok(fd)
 }
 
 /// Removes unexpected files under `dir` (recursively) and empty folders.
-fn prune_dir(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
-    let Ok(entries) = fs::read_dir(dir) else {
+fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, expected: &HashSet<PathBuf>) -> usize {
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, openat, statat, unlinkat};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let Ok(entries) = Dir::read_from(fd) else {
         return 0;
     };
     let mut removed = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            removed += prune_dir(&path, expected);
-            let _ = fs::remove_dir(&path); // only succeeds when empty
+    for entry in entries.map_while(Result::ok) {
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        let path = dir.join(OsStr::from_bytes(name.to_bytes()));
+        let kind = match entry.file_type() {
+            FileType::Unknown => {
+                let Ok(info) = statat(fd, name, AtFlags::SYMLINK_NOFOLLOW) else {
+                    continue;
+                };
+                FileType::from_raw_mode(info.st_mode)
+            }
+            kind => kind,
+        };
+        if kind == FileType::Directory {
+            if let Ok(subdir) = openat(fd, name, PRUNE_DIR_FLAGS, Mode::empty()) {
+                removed += prune_dir(&subdir, &path, expected);
+                let _ = unlinkat(fd, name, AtFlags::REMOVEDIR); // only succeeds when empty
+            }
             continue;
         }
         // `x.o.d` and `x.o.cmd` belong to `x.o`.
@@ -781,7 +825,7 @@ fn prune_dir(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
             })
             .filter(|base| expected.contains(base))
             .unwrap_or_else(|| path.clone());
-        if !expected.contains(&owner) && fs::remove_file(&path).is_ok() {
+        if !expected.contains(&owner) && unlinkat(fd, name, AtFlags::empty()).is_ok() {
             removed += 1;
         }
     }

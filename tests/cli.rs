@@ -429,6 +429,34 @@ fn removes_stale_outputs() {
 }
 
 #[test]
+fn pruning_leaves_files_in_linked_directories_alone() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::new("prune-links");
+    p.write("keep/notes.txt", "keep these notes");
+    p.ok(&["build"]);
+    symlink(
+        p.dir.join("keep"),
+        p.dir.join("build/debug/obj/stale-directory"),
+    )
+    .unwrap();
+    p.ok(&["build"]);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("keep/notes.txt")).unwrap(),
+        "keep these notes"
+    );
+
+    p.remove("build");
+    p.write("relocated/debug/obj/provided.txt", "keep this file");
+    symlink(p.dir.join("relocated"), p.dir.join("build")).unwrap();
+    p.ok(&["build"]);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("relocated/debug/obj/provided.txt")).unwrap(),
+        "keep this file"
+    );
+}
+
+#[test]
 fn debug_builds_catch_memory_errors() {
     let p = Project::new("asan");
     p.write(
