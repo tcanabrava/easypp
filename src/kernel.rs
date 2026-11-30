@@ -153,7 +153,13 @@ pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
         .collect::<Result<_, String>>()?;
     let fingerprint = hash.finish().to_string();
     let stamp = output.join(".easypp-inputs");
-    if fs::read_to_string(&stamp).ok().as_deref() != Some(&fingerprint) {
+    let in_progress = output.join(".easypp-kbuild-running");
+    let incomplete = match fs::symlink_metadata(&in_progress) {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(io_error(e)),
+    };
+    if incomplete || fs::read_to_string(&stamp).ok().as_deref() != Some(&fingerprint) {
         if output.is_dir() {
             fs::remove_dir_all(&output).map_err(io_error)?;
         }
@@ -173,6 +179,13 @@ pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
     check_make_path(&make_output)?;
     let mut external = std::ffi::OsString::from("M=");
     external.push(make_output);
+    // Kbuild owns its intermediate files. A failed or interrupted run can
+    // leave them on disk even when easypp's staged inputs are unchanged.
+    fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(&in_progress)
+        .map_err(io_error)?;
     let status = Command::new("make")
         .args(["-C"])
         .arg(&kernel)
@@ -194,6 +207,9 @@ pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
         if !output.is_file() {
             return Err(format!("Kbuild did not produce {}", output.display()));
         }
+    }
+    fs::remove_file(in_progress).map_err(io_error)?;
+    for output in &outputs {
         ui::status("Built", &output.display().to_string());
     }
     Ok(outputs)

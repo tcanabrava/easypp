@@ -832,6 +832,64 @@ fn kernel_build_checks_paths_before_running_make() {
 }
 
 #[test]
+fn kernel_build_replaces_incomplete_kbuild_outputs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("kernel-recovery");
+    p.write(
+        "src/kernel-module/sample.c",
+        "module_init(start); module_exit(stop); MODULE_LICENSE(\"GPL\");",
+    );
+    p.write("kernel/include/config/auto.conf", "CONFIG_ARM64=y\n");
+    p.write("kernel/include/config/kernel.release", "6.12.0\n");
+    p.write(
+        "tools/make",
+        r#"#!/bin/sh
+set -eu
+for arg do
+    case "$arg" in M=*) stage=${arg#M=} ;; esac
+done
+if [ "$FAIL_KBUILD" = 1 ]; then
+    : >"$stage/incomplete.o"
+    exit 1
+fi
+[ ! -e "$stage/incomplete.o" ]
+: >"$stage/sample.ko"
+printf 'built\n' >>"$stage/reused"
+cp "$stage/reused" kernel-build-calls
+"#,
+    );
+    fs::set_permissions(p.dir.join("tools/make"), fs::Permissions::from_mode(0o755)).unwrap();
+    let original_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools")).chain(std::env::split_paths(&original_path)),
+    )
+    .unwrap();
+    let build = |fail| {
+        Command::new(easypp())
+            .args(["build", "--target", "aarch64-linux-gnu", "--kernel-build"])
+            .arg(p.dir.join("kernel"))
+            .arg("--sysroot")
+            .arg(&p.dir)
+            .current_dir(&p.dir)
+            .env("PATH", &path)
+            .env("FAIL_KBUILD", if fail { "1" } else { "0" })
+            .output()
+            .unwrap()
+    };
+    let failed = build(true);
+    assert!(!failed.status.success() && text(&failed).contains("Kbuild failed"));
+    for _ in 0..2 {
+        let recovered = build(false);
+        assert!(recovered.status.success(), "{}", text(&recovered));
+    }
+    assert_eq!(
+        fs::read_to_string(p.dir.join("kernel-build-calls")).unwrap(),
+        "built\nbuilt\n"
+    );
+}
+
+#[test]
 fn firmware_runs_cpp_constructors_and_allows_custom_startup() {
     if ![
         "arm-none-eabi-gcc",
