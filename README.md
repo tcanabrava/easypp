@@ -252,7 +252,9 @@ easypp kernel-test --target aarch64-linux-gnu --kernel-build /path/to/kernel-bui
 ```
 
 The kernel build tree must match the kernel you want to run, including its
-generated configuration and symbol metadata. For `kernel-test`, build
+generated configuration and symbol metadata. Keep the project and kernel build
+paths to ASCII letters, digits, dots, underscores, plus signs, and hyphens so
+Kbuild can use them in its Make and shell rules. For `kernel-test`, build
 `arch/arm64/boot/Image` from that same tree. The kernel needs module loading
 and unloading, initramfs support, and the PL011 serial console for QEMU's
 `virt` machine. Any kernel drivers the modules need during the test must be

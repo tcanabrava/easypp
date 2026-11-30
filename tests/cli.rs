@@ -632,6 +632,33 @@ fn cmake_export_rejects_names_cmake_cannot_represent() {
 }
 
 #[test]
+fn kernel_build_checks_paths_before_running_make() {
+    let p = Project::temporary("kernel-paths");
+    p.write(
+        "src/kernel-module/sample.c",
+        "module_init(start); module_exit(stop); MODULE_LICENSE(\"GPL\");",
+    );
+    p.write("kernel tree/include/config/auto.conf", "CONFIG_ARM64=y\n");
+    p.write("kernel tree/include/config/kernel.release", "6.12.0\n");
+    let kernel = p.dir.join("kernel tree");
+    let sysroot = p.dir.to_str().unwrap();
+    let output = p.fails(&[
+        "build",
+        "--target",
+        "aarch64-linux-gnu",
+        "--kernel-build",
+        kernel.to_str().unwrap(),
+        "--sysroot",
+        sysroot,
+    ]);
+    assert!(
+        output.contains("Kbuild cannot safely use directory") && output.contains("kernel tree"),
+        "{output}"
+    );
+    assert!(!p.exists("build"));
+}
+
+#[test]
 fn firmware_runs_cpp_constructors_and_allows_custom_startup() {
     if ![
         "arm-none-eabi-gcc",

@@ -124,6 +124,10 @@ pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
         return Ok(Vec::new());
     }
     let (kernel, release, flags) = toolchain(opts)?;
+    let kernel = kernel
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve kernel build tree {}: {e}", kernel.display()))?;
+    check_make_path(&kernel)?;
     let mut output = root
         .join(opts.cache_dir())
         .join("kernel-module")
@@ -133,6 +137,7 @@ pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
         kernel.hash(&mut hash);
         output = output.join(format!("{:016x}", hash.finish()));
     }
+    check_make_path(&output)?;
     let io_error = |e| format!("cannot prepare {}: {e}", output.display());
     let mut hash = DefaultHasher::new();
     kbuild.hash(&mut hash);
@@ -162,8 +167,12 @@ pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
         fs::write(stamp, fingerprint).map_err(io_error)?;
     }
 
+    // Kbuild can expand paths into Make variables and shell recipes. Check the
+    // resolved staging path as well, including any user-created build/ symlink.
+    let make_output = output.canonicalize().map_err(io_error)?;
+    check_make_path(&make_output)?;
     let mut external = std::ffi::OsString::from("M=");
-    external.push(&output);
+    external.push(make_output);
     let status = Command::new("make")
         .args(["-C"])
         .arg(&kernel)
@@ -188,6 +197,17 @@ pub fn build(root: &Path, opts: &Options) -> Result<Vec<PathBuf>, String> {
         ui::status("Built", &output.display().to_string());
     }
     Ok(outputs)
+}
+
+fn check_make_path(path: &Path) -> Result<(), String> {
+    if path.as_os_str().as_encoded_bytes().iter().all(|&byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'+' | b'-')
+    }) {
+        return Ok(());
+    }
+    Err(format!(
+        "Kbuild cannot safely use directory {path:?}. Use a path containing only ASCII letters, digits, dots, underscores, plus signs, and hyphens."
+    ))
 }
 
 fn target_kernel(opts: &Options) -> Result<&Path, String> {
