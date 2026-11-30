@@ -464,8 +464,7 @@ fn build_targets(
         cmd.extend(objects.iter().map(|o| path_str(o)));
         if !up_to_date(&archive, &cmd, &objects) {
             ui::status("Archiving", &format!("lib{name}.a"));
-            let _ = fs::remove_file(&archive); // `ar r` would keep stale members.
-            run_step(&archive, &cmd, opts.verbose, None)?;
+            run_step(&archive, &[], &cmd, opts.verbose, None)?;
         }
     }
 
@@ -562,7 +561,7 @@ fn build_targets(
             .collect();
         if !up_to_date(&exe, &cmd, &inputs) {
             ui::status("Linking", &exe.display().to_string());
-            run_step(&exe, &cmd, opts.verbose, Some(project))?;
+            run_step(&exe, &[], &cmd, opts.verbose, Some(project))?;
         }
     }
 
@@ -654,7 +653,7 @@ fn link_shared_library(
     let inputs: Vec<_> = objects.into_iter().chain(dependencies).collect();
     if !up_to_date(&output, &cmd, &inputs) {
         ui::status("Linking", &output.display().to_string());
-        run_step(&output, &cmd, opts.verbose, Some(project))?;
+        run_step(&output, &[], &cmd, opts.verbose, Some(project))?;
     }
     Ok(())
 }
@@ -698,7 +697,7 @@ fn link_cuda_device_code(
     inputs.push(runtime.to_path_buf());
     if !up_to_date(&output, &cmd, &inputs) {
         ui::status("Device linking", &target.name);
-        run_step(&output, &cmd, opts.verbose, None)?;
+        run_step(&output, &[], &cmd, opts.verbose, None)?;
     }
     Ok(output)
 }
@@ -860,6 +859,7 @@ fn run_codegen(project: &Project, plans: &[&qt::Plan], opts: &Options) -> Result
                 verb: "Generating",
                 label: format!("{} {}", s.tool, s.input.display()),
                 output: s.output.clone(),
+                additional_outputs: s.additional_outputs.clone(),
                 cmd: s.cmd.clone(),
                 compiler: false,
             })
@@ -948,19 +948,19 @@ fn compile_header_units<'a>(
                 compiler = Some(module_compiler_stamp(opts)?);
             }
             let (output, cmd) = header_unit(project, opts, src, flags, header);
+            let depfile = depfile_path(&output);
             if seen.insert(output.clone())
-                && !fs::read_to_string(depfile_path(&output))
-                    .ok()
-                    .is_some_and(|text| {
-                        let mut inputs = depfile_paths(&text);
-                        inputs.extend(compiler.iter().cloned());
-                        up_to_date(&output, &cmd, &inputs)
-                    })
+                && !fs::read_to_string(&depfile).ok().is_some_and(|text| {
+                    let mut inputs = depfile_paths(&text);
+                    inputs.extend(compiler.iter().cloned());
+                    up_to_date(&output, &cmd, &inputs)
+                })
             {
                 jobs.push(Job {
                     verb: "Precompiling",
                     label: format!("header unit {} for {}", header.name, src.display()),
                     output,
+                    additional_outputs: vec![depfile],
                     cmd,
                     compiler: true,
                 });
@@ -993,9 +993,11 @@ fn compile_units<'a>(
                 .filter_map(|(src, cflags)| {
                     let obj = object_path(opts, src);
                     let cmd = compile_command(project, opts, src, &obj, cflags);
+                    let depfile = depfile_path(&obj);
+                    let bmi = project.modules.provides(src).then(|| bmi_path(opts, src));
                     let fresh =
-                        (!project.modules.provides(src) || bmi_path(opts, src).is_file())
-                            && depfile_inputs(&depfile_path(&obj)).is_some_and(|mut inputs| {
+                        bmi.as_ref().is_none_or(|path| path.is_file())
+                            && depfile_inputs(&depfile).is_some_and(|mut inputs| {
                                 if let Some(plan) = project.modules.plan(src) {
                                     inputs.extend(compiler.iter().cloned());
                                     inputs.extend(plan.imports.iter().map(|name| {
@@ -1011,6 +1013,7 @@ fn compile_units<'a>(
                         verb: "Compiling",
                         label: src.display().to_string(),
                         output: obj,
+                        additional_outputs: std::iter::once(depfile).chain(bmi).collect(),
                         cmd,
                         compiler: true,
                     })
@@ -1022,11 +1025,12 @@ fn compile_units<'a>(
     Ok(())
 }
 
-/// One command producing one file: a compilation or a code generator.
+/// A compilation or code generator with one primary output.
 struct Job {
     verb: &'static str,
     label: String,
     output: PathBuf,
+    additional_outputs: Vec<PathBuf>,
     cmd: Vec<String>,
     /// Compiler jobs get colour diagnostics.
     compiler: bool,
@@ -1039,7 +1043,7 @@ fn run_jobs(jobs: Vec<Job>, opts: &Options, project: &Project) -> Result<(), Str
     }
     let compiling = jobs[0].compiler;
     let failures = AtomicUsize::new(0);
-    let spawn_error: Mutex<Option<String>> = Mutex::new(None);
+    let job_error: Mutex<Option<String>> = Mutex::new(None);
     let failed_output: Mutex<String> = Mutex::new(String::new());
 
     crate::parallel::for_each_while(
@@ -1051,40 +1055,39 @@ fn run_jobs(jobs: Vec<Job>, opts: &Options, project: &Project) -> Result<(), Str
             if opts.verbose {
                 eprintln!("{}", job.cmd.join(" "));
             }
-            if let Some(parent) = job.output.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let _ = fs::remove_file(stamp_path(&job.output));
-
-            let mut command = Command::new(&job.cmd[0]);
-            command.args(&job.cmd[1..]);
-            if job.compiler && ui::color() && matches!(job.cmd[0].as_str(), "clang" | "clang++") {
-                command.arg("-fcolor-diagnostics");
-            }
-            match command.output() {
-                Ok(out) => {
-                    let mut err = std::io::stderr().lock();
-                    let _ = err.write_all(&out.stdout);
-                    let _ = err.write_all(&out.stderr);
-                    if out.status.success() {
-                        write_stamp(&job.output, &job.cmd);
-                    } else {
-                        failures.fetch_add(1, Ordering::Relaxed);
-                        failed_output
-                            .lock()
-                            .unwrap()
-                            .push_str(&String::from_utf8_lossy(&out.stderr));
-                    }
+            let execute = || {
+                prepare_outputs(&job.output, &job.additional_outputs)?;
+                let mut command = Command::new(&job.cmd[0]);
+                command.args(&job.cmd[1..]);
+                if job.compiler && ui::color() && matches!(job.cmd[0].as_str(), "clang" | "clang++")
+                {
+                    command.arg("-fcolor-diagnostics");
                 }
-                Err(e) => {
+                let out = command
+                    .output()
+                    .map_err(|e| spawn_failure(&job.cmd[0], &e))?;
+                let mut err = std::io::stderr().lock();
+                let _ = err.write_all(&out.stdout);
+                let _ = err.write_all(&out.stderr);
+                drop(err);
+                if !out.status.success() {
                     failures.fetch_add(1, Ordering::Relaxed);
-                    *spawn_error.lock().unwrap() = Some(spawn_failure(&job.cmd[0], &e));
+                    failed_output
+                        .lock()
+                        .unwrap()
+                        .push_str(&String::from_utf8_lossy(&out.stderr));
+                    return Ok(());
                 }
+                record_outputs(&job.output, &job.additional_outputs, &job.cmd)
+            };
+            if let Err(e) = execute() {
+                failures.fetch_add(1, Ordering::Relaxed);
+                job_error.lock().unwrap().get_or_insert(e);
             }
         },
     );
 
-    if let Some(e) = spawn_error.into_inner().unwrap() {
+    if let Some(e) = job_error.into_inner().unwrap() {
         return Err(e);
     }
     if compiling {
@@ -1106,20 +1109,15 @@ fn run_jobs(jobs: Vec<Job>, opts: &Options, project: &Project) -> Result<(), Str
     }
 }
 
-/// Runs a single archive/link step and records its stamp on success.
-/// Runs a single archive/link step. For a link (`project` given), linker
-/// errors get plain-language hints.
+/// Runs one build step. Linker errors get hints when `project` is given.
 pub(crate) fn run_step(
     output: &Path,
+    additional_outputs: &[PathBuf],
     cmd: &[String],
     verbose: bool,
     project: Option<&Project>,
 ) -> Result<(), String> {
-    if let Some(parent) = output.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    }
-    let _ = fs::remove_file(stamp_path(output));
+    prepare_outputs(output, additional_outputs)?;
     if verbose {
         eprintln!("{}", cmd.join(" "));
     }
@@ -1143,8 +1141,7 @@ pub(crate) fn run_step(
             output.display()
         ));
     }
-    write_stamp(output, cmd);
-    Ok(())
+    record_outputs(output, additional_outputs, cmd)
 }
 
 fn spawn_failure(program: &str, e: &std::io::Error) -> String {
@@ -1342,10 +1339,53 @@ fn path_str(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-fn write_stamp(output: &Path, cmd: &[String]) {
+fn prepare_outputs(output: &Path, additional_outputs: &[PathBuf]) -> Result<(), String> {
     let stamp = stamp_path(output);
-    let _ =
-        fs::create_dir_all(stamp.parent().unwrap()).and_then(|_| fs::write(stamp, cmd.join("\n")));
+    let stamp_dir = stamp.parent().unwrap();
+    fs::create_dir_all(stamp_dir)
+        .map_err(|e| format!("cannot create {}: {e}", stamp_dir.display()))?;
+    // Invalidate the stamp first. Remove old outputs so they cannot mask a missing
+    // file on success, and so `ar r` starts with an empty archive.
+    for path in std::iter::once(stamp.as_path())
+        .chain(std::iter::once(output))
+        .chain(additional_outputs.iter().map(PathBuf::as_path))
+    {
+        match fs::remove_file(path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(format!("cannot remove {}: {e}", path.display())),
+        }
+    }
+    Ok(())
+}
+
+fn record_outputs(
+    output: &Path,
+    additional_outputs: &[PathBuf],
+    cmd: &[String],
+) -> Result<(), String> {
+    for path in std::iter::once(output).chain(additional_outputs.iter().map(PathBuf::as_path)) {
+        match fs::symlink_metadata(path) {
+            Ok(info) if info.is_file() => (),
+            Ok(_) => {
+                return Err(format!(
+                    "`{}` produced an irregular file at {}",
+                    cmd[0],
+                    path.display()
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "`{}` did not produce {}: {e}",
+                    cmd[0],
+                    path.display()
+                ));
+            }
+        }
+    }
+    let stamp = stamp_path(output);
+    crate::generated::publish(&stamp, &cmd.join("\n"), true)
+        .map_err(|e| format!("cannot record command stamp {}: {e}", stamp.display()))
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {

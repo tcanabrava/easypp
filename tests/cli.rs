@@ -475,6 +475,51 @@ fn executable_names_cannot_collide_with_command_stamps() {
 }
 
 #[test]
+fn a_successful_compiler_must_replace_all_build_outputs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new("incomplete-outputs");
+    p.remove("src");
+    p.write("src/bin/hello.c", "int main(void) { return 0; }\n");
+    p.ok(&["build", "--release"]);
+    let stamp = "build/release/obj/bin/.easypp-stamps/hello.c.o";
+    let depfile = "build/release/obj/bin/hello.c.o.d";
+    assert!(p.exists(depfile));
+    p.remove(stamp);
+    p.write(
+        "tools/clang",
+        r#"#!/bin/sh
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = -o ]; then
+        : >"$2"
+        exit 0
+    fi
+    shift
+done
+exit 0
+"#,
+    );
+    fs::set_permissions(p.dir.join("tools/clang"), fs::Permissions::from_mode(0o755)).unwrap();
+    let original_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools")).chain(std::env::split_paths(&original_path)),
+    )
+    .unwrap();
+    let out = Command::new(easypp())
+        .args(["build", "--release"])
+        .current_dir(&p.dir)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains(&format!("did not produce {depfile}")));
+    assert!(!p.exists(stamp));
+
+    p.ok(&["run", "--release"]);
+    assert!(!p.ok(&["build", "--release"]).contains("Compiling"));
+}
+
+#[test]
 fn clean_rejects_board_selection_before_removing_outputs() {
     let p = Project::new("clean-board");
     p.write("build/debug/bin/host-program", "existing build");
