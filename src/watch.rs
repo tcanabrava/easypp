@@ -38,6 +38,10 @@ pub fn run(root: &Path, opts: &Options) -> ! {
 }
 
 fn regenerate(root: &Path, opts: &Options, first: bool) {
+    let _lock = match crate::project::lock(root) {
+        Ok(lock) => lock,
+        Err(e) => return ui::error(&e),
+    };
     // A broken state (say, a library cycle being edited) is reported, and the
     // watch goes on; the next save will try again.
     let project = match crate::load_project(root, opts) {

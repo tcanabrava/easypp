@@ -18,7 +18,7 @@ use crate::system::{OPENMP_PRAGMA, SysDep, System};
 use crate::ui;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -155,6 +155,22 @@ pub const LIBS_DIR: &str = "src/libs";
 pub(crate) const BIN_DIR: &str = "src/bin";
 pub(crate) const TESTS_DIR: &str = "src/tests";
 const THIRDPARTY_DIR: &str = "src/thirdparty";
+
+/// Keep generated state consistent across commands. The root directory lock
+/// survives `easypp clean` and covers the compilation database shared by profiles.
+pub(crate) fn lock(root: &Path) -> Result<File, String> {
+    let error = |e| format!("cannot lock project {}: {e}", root.display());
+    let file = File::open(root).map_err(error)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            ui::status("Waiting", "for another easypp operation in this project");
+            file.lock().map_err(error)?;
+        }
+        Err(TryLockError::Error(e)) => return Err(error(e)),
+    }
+    Ok(file)
+}
 
 /// Walks up from `start` to the first folder that looks like a project.
 pub fn find_root(start: &Path) -> Result<PathBuf, String> {

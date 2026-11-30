@@ -189,6 +189,8 @@ Release profile.
   edit: adding a file, a library or a system `#include` updates it within half
   a second, without building. In Qt projects it also runs moc, uic and rcc, so
   a new `ui_form.h` exists as soon as `form.ui` is saved.
+  Commands that update one project take turns, including builds, watch
+  refreshes, and cleanup.
 - **Discovery cache**: `build/easypp.db` (an embedded Turso database) stores the
   compiler's search paths, the parsed pkg-config index, which system library
   each header maps to, and each source file's `#include` list. The first build

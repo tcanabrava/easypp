@@ -429,6 +429,52 @@ fn removes_stale_outputs() {
 }
 
 #[test]
+fn clean_waits_for_the_project_writer_lock() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let p = Project::new("project-lock");
+    p.write("build/debug/marker", "build in progress");
+    let held = fs::File::open(&p.dir).unwrap();
+    held.lock().unwrap();
+    let mut clean = Command::new(easypp())
+        .arg("clean")
+        .current_dir(p.dir.join("src/bin"))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(clean.stderr.take().unwrap());
+    let mut message = String::new();
+    stderr.read_line(&mut message).unwrap();
+    assert!(
+        message.contains("for another easypp operation"),
+        "{message}"
+    );
+    assert!(p.exists("build/debug/marker"));
+    drop(held);
+    assert!(clean.wait().unwrap().success());
+    assert!(!p.exists("build"));
+}
+
+#[test]
+fn tests_can_invoke_easypp_after_building() {
+    let p = Project::new("nested-test");
+    p.write(
+        "src/tests/nested.c",
+        r#"
+#include <unistd.h>
+int main(int argc, char** argv) {
+    if (argc != 2) return 1;
+    execl(argv[1], argv[1], "info", (char*)0);
+    return 1;
+}
+"#,
+    );
+    let out = p.ok(&["test", "nested", "--timeout", "6", "--", easypp()]);
+    assert!(out.contains("1 passed; 0 failed"), "{out}");
+}
+
+#[test]
 fn pruning_leaves_files_in_linked_directories_alone() {
     use std::os::unix::fs::symlink;
 

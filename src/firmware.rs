@@ -16,7 +16,11 @@ pub fn build(opts: &builder::Options) -> Result<(), String> {
     Ok(())
 }
 
-pub fn run(opts: &builder::Options, args: &ProgramArgs) -> Result<ExitCode, String> {
+pub fn run(
+    opts: &builder::Options,
+    args: &ProgramArgs,
+    build_lock: fs::File,
+) -> Result<ExitCode, String> {
     if args.name.is_some() || !args.args.is_empty() {
         return Err("firmware has no command-line arguments; select it with --board".into());
     }
@@ -25,6 +29,7 @@ pub fn run(opts: &builder::Options, args: &ProgramArgs) -> Result<ExitCode, Stri
         return Err("select a firmware image with easypp run --board BOARD".into());
     };
     let image = build_board(board, opts)?;
+    drop(build_lock);
     ui::status("Running", &image.display().to_string());
     let status = Command::new("qemu-system-arm")
         .args([

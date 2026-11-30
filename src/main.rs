@@ -70,6 +70,7 @@ fn run() -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
         Actions::Init => {
+            let _lock = project::lock(Path::new("."))?;
             scaffold::init(Path::new("."))?;
             ui::status("Created", "project layout in the current folder");
             return Ok(ExitCode::SUCCESS);
@@ -102,6 +103,10 @@ fn run() -> Result<ExitCode, String> {
     if opts.cross.is_none() {
         conan::configure(&root, &opts);
     }
+    if matches!(action, Actions::Watch) {
+        watch::run(&root, &opts);
+    }
+    let build_lock = project::lock(&root)?;
     match action {
         Actions::Deps { action } => {
             let (references, args) = match action {
@@ -123,7 +128,6 @@ fn run() -> Result<ExitCode, String> {
             ui::status("Removed", &format!("{}/", build.display()));
             return Ok(ExitCode::SUCCESS);
         }
-        Actions::Watch => watch::run(&root, &opts),
         Actions::Fmt { check } => {
             return Ok(if tools::format(&root, check)? {
                 ExitCode::SUCCESS
@@ -150,7 +154,7 @@ fn run() -> Result<ExitCode, String> {
                 }
             }
             Actions::Run(args) if opts.board.is_some() || !Path::new(project::BIN_DIR).is_dir() => {
-                return firmware::run(&opts, args);
+                return firmware::run(&opts, args, build_lock);
             }
             _ => {}
         }
@@ -190,12 +194,12 @@ fn run() -> Result<ExitCode, String> {
             builder::build(&project, &opts, &targets)?;
             Ok(ExitCode::SUCCESS)
         }
-        Actions::Run(args) => run_bin(&project, &opts, &args, &invoked_from),
+        Actions::Run(args) => run_bin(&project, &opts, &args, &invoked_from, build_lock),
         Actions::Install => {
             install::run(&project, &opts)?;
             Ok(ExitCode::SUCCESS)
         }
-        Actions::Debug(args) => debug_bin(&project, &opts, &args, &invoked_from),
+        Actions::Debug(args) => debug_bin(&project, &opts, &args, &invoked_from, build_lock),
         Actions::ExportCmake { force } => {
             export::write(&project, force, opts.shared)?;
             ui::status("Wrote", "CMakeLists.txt");
@@ -209,7 +213,7 @@ fn run() -> Result<ExitCode, String> {
         } else {
             ExitCode::FAILURE
         }),
-        Actions::Test(args) => run_tests(&project, &opts, &args),
+        Actions::Test(args) => run_tests(&project, &opts, &args, build_lock),
         Actions::CudaArch { architecture } => {
             let cuda = project
                 .cuda
@@ -329,9 +333,11 @@ fn debug_bin(
     opts: &Options,
     args: &ProgramArgs,
     invoked_from: &Path,
+    build_lock: std::fs::File,
 ) -> Result<ExitCode, String> {
     let target = pick_target(project, args.name.as_deref(), true)?;
     builder::build(project, opts, &[target])?;
+    drop(build_lock);
     let exe = project.root.join(builder::exe_path(opts, target));
 
     let mut command = if system::in_path("lldb") {
@@ -382,9 +388,11 @@ fn run_bin(
     opts: &Options,
     args: &ProgramArgs,
     invoked_from: &Path,
+    build_lock: std::fs::File,
 ) -> Result<ExitCode, String> {
     let target = pick_target(project, args.name.as_deref(), false)?;
     builder::build(project, opts, &[target])?;
+    drop(build_lock);
     let exe = project.root.join(builder::exe_path(opts, target));
     ui::status(
         "Running",
@@ -406,7 +414,12 @@ fn run_bin(
     Ok(exit_code(status))
 }
 
-fn run_tests(project: &Project, opts: &Options, args: &TestArgs) -> Result<ExitCode, String> {
+fn run_tests(
+    project: &Project,
+    opts: &Options,
+    args: &TestArgs,
+    build_lock: std::fs::File,
+) -> Result<ExitCode, String> {
     let filter = args.filter.as_deref();
     let tests: Vec<&Target> = project
         .tests
@@ -422,6 +435,7 @@ fn run_tests(project: &Project, opts: &Options, args: &TestArgs) -> Result<ExitC
     }
 
     builder::build(project, opts, &tests)?;
+    drop(build_lock);
     let tests: Vec<testrun::Test> = tests
         .iter()
         .map(|t| testrun::Test {
