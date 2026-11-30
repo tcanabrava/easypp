@@ -587,6 +587,10 @@ fn export_cmake_builds() {
         return;
     }
     let p = Project::new("cmake");
+    p.write(
+        "src/libs/greeting/extra (notes) \"copy\".cpp",
+        "int exported_helper() { return 1; }\n",
+    );
     p.ok(&["export-cmake"]);
     p.fails(&["export-cmake"]); // no overwrite without --force
     let cmake = |args: &[&str]| {
@@ -607,6 +611,24 @@ fn export_cmake_builds() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
+}
+
+#[test]
+fn cmake_export_rejects_names_cmake_cannot_represent() {
+    let p = Project::new("cmake-names");
+    p.write("src/bin/another program.cpp", "int main() {}\n");
+    let out = p.fails(&["export-cmake"]);
+    assert!(out.contains("cannot export \"another program\" as a CMake name"));
+    assert!(!p.exists("CMakeLists.txt"));
+
+    p.remove("src/bin/another program.cpp");
+    p.write(
+        "src/libs/greeting/chapter;notes.cpp",
+        "int helper() { return 1; }\n",
+    );
+    let out = p.fails(&["export-cmake"]);
+    assert!(out.contains("as a literal CMake argument"));
+    assert!(!p.exists("CMakeLists.txt"));
 }
 
 #[test]

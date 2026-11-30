@@ -20,7 +20,8 @@ pub fn write(project: &Project, force: bool, shared: bool) -> Result<(), String>
     if path.exists() && !force {
         return Err("CMakeLists.txt already exists; use --force to replace it".into());
     }
-    std::fs::write(&path, cmake(project, shared))
+    validate_inputs(project)?;
+    std::fs::write(&path, cmake(project, shared)?)
         .map_err(|e| format!("cannot write CMakeLists.txt: {e}"))
 }
 
@@ -52,11 +53,106 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
     items.into_iter().collect::<Vec<_>>().join(" ")
 }
 
-fn path(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'.' | b'+' | b'-'))
 }
 
-fn cmake(project: &Project, shared: bool) -> String {
+fn check_name(name: &str) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err(format!("cannot export {name:?} as a CMake name"));
+    }
+    Ok(())
+}
+
+fn check_literal(value: &str) -> Result<(), String> {
+    // Lists and generator expressions can be interpreted after parsing,
+    // even when their original argument was quoted.
+    if value.contains([';', '\\']) || value.contains("$<") || value.chars().any(char::is_control) {
+        return Err(format!(
+            "cannot export {value:?} as a literal CMake argument"
+        ));
+    }
+    Ok(())
+}
+
+fn check_path(path: &Path) -> Result<(), String> {
+    check_literal(
+        path.to_str()
+            .ok_or_else(|| format!("cannot export non-UTF-8 CMake path {path:?}"))?,
+    )
+}
+
+fn validate_inputs(project: &Project) -> Result<(), String> {
+    let check_sources = |name: &str, sources: &[PathBuf], files: &crate::qt::QtFiles| {
+        check_name(name)?;
+        for source in sources
+            .iter()
+            .chain(&files.moc)
+            .chain(&files.ui)
+            .chain(&files.qrc)
+            .chain(&files.kconfig)
+            .chain(&files.gresource)
+        {
+            check_path(source)?;
+        }
+        if let Some(qml) = &files.qml {
+            check_literal(&qml.prefix)?;
+            check_path(&qml.base)?;
+            for file in &qml.files {
+                check_path(file)?;
+            }
+        }
+        Ok::<_, String>(())
+    };
+    for lib in project.libs.values() {
+        check_path(&lib.dir)?;
+        check_sources(&lib.name, &lib.sources, &lib.qt)?;
+    }
+    for target in project.targets() {
+        check_sources(&target.name, &target.sources, &target.qt)?;
+    }
+    for dep in project
+        .libs
+        .values()
+        .flat_map(|lib| &lib.system)
+        .chain(project.targets().flat_map(|target| &target.system))
+    {
+        match dep {
+            SysDep::Pkg(name) if crate::kde::is_native(name) => {
+                for part in name.split("::") {
+                    check_name(part)?;
+                }
+            }
+            SysDep::Pkg(name) => check_name(name)?,
+            SysDep::Lib { name, dir } => {
+                check_name(name)?;
+                if let Some(dir) = dir {
+                    check_path(dir)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn quoted_body(value: &str) -> String {
+    value.replace('"', "\\\"").replace('$', "\\$")
+}
+
+fn quoted(value: &str) -> String {
+    format!("\"{}\"", quoted_body(value))
+}
+
+fn path(p: &Path) -> String {
+    quoted(&p.to_string_lossy())
+}
+
+fn cmake(project: &Project, shared: bool) -> Result<String, String> {
     let name = project.root.file_name().map_or("project".into(), |n| {
         n.to_string_lossy()
             .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
@@ -234,10 +330,11 @@ endif()
             && let Some(dir) = crate::conan::package_dir()
             && let Ok(dir) = dir.strip_prefix(&project.root)
         {
+            check_path(dir)?;
             let _ = writeln!(
                 w,
                 "set(ENV{{PKG_CONFIG_PATH}} \"${{CMAKE_CURRENT_SOURCE_DIR}}/{}:$ENV{{PKG_CONFIG_PATH}}\")",
-                dir.display()
+                quoted_body(&dir.to_string_lossy())
             );
         }
         let _ = writeln!(w, "find_package(PkgConfig REQUIRED)");
@@ -273,6 +370,7 @@ endif()
         })
         .collect();
     for package in native {
+        check_name(&package)?;
         let _ = writeln!(w, "find_package({package} REQUIRED)");
     }
 
@@ -292,7 +390,7 @@ endif()
     for target in &targets {
         program(w, project, target, &lib_target);
     }
-    out
+    Ok(out)
 }
 
 fn kconfig_sources(
@@ -366,7 +464,7 @@ fn library(
         crate::project::LIBS_DIR.to_string()
     };
 
-    let _ = writeln!(w, "# {}", path(&lib.dir));
+    let _ = writeln!(w, "# {}", lib.dir.display());
     if sources.is_empty() && modules.is_empty() {
         let _ = writeln!(w, "add_library({target} INTERFACE)");
         let system = if lib.third_party { "SYSTEM " } else { "" };
@@ -440,10 +538,13 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
         );
         let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.c");
         let depfile = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.d");
-        let input = format!("${{CMAKE_CURRENT_SOURCE_DIR}}/{}", path(manifest));
+        let input = format!(
+            "${{CMAKE_CURRENT_SOURCE_DIR}}/{}",
+            quoted_body(&manifest.to_string_lossy())
+        );
         let directory = format!(
             "${{CMAKE_CURRENT_SOURCE_DIR}}/{}",
-            path(manifest.parent().unwrap())
+            quoted_body(&manifest.parent().unwrap().to_string_lossy())
         );
         let _ = writeln!(
             w,
@@ -478,8 +579,8 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
         for dir in target.qt.qml_header_dirs() {
             let _ = writeln!(
                 w,
-                "target_include_directories({name} PRIVATE \"{}\")",
-                dir.display()
+                "target_include_directories({name} PRIVATE {})",
+                path(dir)
             );
         }
         let _ = writeln!(
@@ -498,12 +599,12 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
     for (index, resources) in qml.enumerate() {
         let _ = writeln!(
             w,
-            "qt6_add_resources({name} easypp_qml_{index} PREFIX \"{}\" BASE \"{}\" FILES",
-            resources.prefix,
-            resources.base.display()
+            "qt6_add_resources({name} easypp_qml_{index} PREFIX {} BASE {} FILES",
+            quoted(&resources.prefix),
+            path(&resources.base)
         );
         for file in &resources.files {
-            let _ = writeln!(w, "    \"{}\"", file.display());
+            let _ = writeln!(w, "    {}", path(file));
         }
         let _ = writeln!(w, ")");
     }
