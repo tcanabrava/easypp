@@ -575,6 +575,7 @@ dependencies = [
 name = "easypp-build"
 version = "0.1.0"
 dependencies = [
+ "branches",
  "easypp-core",
  "easypp-deps",
  "rustix 1.1.6",

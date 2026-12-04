@@ -976,6 +976,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn picks_the_latest_version_of_a_header() {
         // foo-4.0 has more include folders, which used to make foo-3.0 win.
         let root = std::env::temp_dir().join(format!("easypp-latest-{}", std::process::id()));

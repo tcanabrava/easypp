@@ -113,6 +113,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn skips_directory_cycles_and_keeps_noncyclic_aliases() {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().join("project");

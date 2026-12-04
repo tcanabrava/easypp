@@ -172,6 +172,7 @@ mod tests {
     use std::process::Command;
 
     #[test]
+    #[cfg_attr(miri, ignore = "runs the installed shell launcher")]
     fn installs_launchable_files_and_xdg_data() {
         let dir = std::env::temp_dir().join(format!("easypp-install-test-{}", std::process::id()));
         let prefix = dir.join("home with spaces/easypp");
@@ -206,6 +207,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn installation_does_not_follow_directory_symlinks() {
         use std::os::unix::fs::symlink;
 

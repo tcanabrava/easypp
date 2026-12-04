@@ -1438,6 +1438,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn keeps_relative_and_absolute_project_headers() {
         let dir = tempfile::tempdir().unwrap();
         let dep = dir.path().join("a.d");

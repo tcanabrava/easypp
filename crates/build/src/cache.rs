@@ -455,6 +455,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "opens a Turso database on the host filesystem")]
     fn round_trips_a_snapshot_and_answers() {
         let dir = tempfile::tempdir().unwrap();
 
@@ -498,6 +499,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "opens a Turso database on the host filesystem")]
     fn clears_obsolete_scan_results_without_losing_cuda_configuration() {
         let dir = tempfile::tempdir().unwrap();
         {

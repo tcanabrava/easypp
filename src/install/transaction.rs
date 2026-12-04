@@ -598,6 +598,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn collisions_require_ownership_and_override_for_every_artifact() {
         let (temp, owner) = fixture();
         let prefix = temp.path();
@@ -644,6 +645,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn interruption_removes_new_files_and_restores_replaced_files() {
         let (temp, owner) = fixture();
         let prefix = temp.path();
@@ -669,6 +671,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn next_install_recovers_a_partially_published_transaction() {
         let (temp, owner) = fixture();
         let prefix = temp.path();
@@ -702,6 +705,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn overriding_a_library_symlink_keeps_its_target_intact() {
         use std::os::unix::fs::symlink;
 

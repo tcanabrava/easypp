@@ -387,6 +387,11 @@ recorded in its manifest, so a fresh Conan cache may need network access.
 Use `cargo test -- --include-ignored` to also run the focused integration
 tests that require additional tools.
 
+Run `cargo +nightly miri test` to check the unit tests that work with
+Miri's default isolation. Keep using native `cargo test` for the
+filesystem and database tests and for the CLI suite, which starts external
+programs.
+
 ## ARM64 Linux in QEMU
 
 Install Clang, an ARM64 Linux GCC toolchain and sysroot, and QEMU user-mode

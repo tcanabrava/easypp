@@ -5,6 +5,8 @@
 //! `cargo test` also builds and tests every example.
 //! See the CI workflow for the additional dependencies.
 
+#![cfg(not(miri))] // The CLI suite spawns native executables.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
