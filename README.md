@@ -439,3 +439,11 @@ a working NVIDIA driver. The CUDA smoke test runs with `cargo test` when
 
 The [CUDA, GTK 4, and OpenMP Game of Life](examples/life-cuda) combines a GPU
 simulation with a desktop interface and a headless CPU comparison.
+
+## License
+
+Easypp and its original examples are available under the [MIT License](LICENSE).
+The kernel dice module also offers GPL-2.0-only as an alternative.
+
+The imported examples retain their upstream licenses. See the notices for
+[KMines](examples/kmines/LICENSES) and [VTE](examples/vte/COPYING.README).
