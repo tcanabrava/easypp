@@ -440,6 +440,48 @@ a working NVIDIA driver. The CUDA smoke test runs with `cargo test` when
 The [CUDA, GTK 4, and OpenMP Game of Life](examples/life-cuda) combines a GPU
 simulation with a desktop interface and a headless CPU comparison.
 
+## HPC module environments
+
+Load the compiler and libraries in the shell that runs easypp. Native builds
+honor `CC` and `CXX` as compiler executables. With neither set, easypp prefers
+Clang and falls back to GCC. It reads `CPPFLAGS`, `CFLAGS`, `CXXFLAGS`,
+`LDFLAGS`, and the active pkg-config paths. Keep the same module stack loaded
+when running the program. Named C++ modules and header units require Clang.
+
+On Aion, start a Slurm compute allocation and load `toolchain/gompi/2023b`.
+From `tests/fixtures/mpi-openmp`, build with `easypp build --release` and launch
+with `OMP_NUM_THREADS=2 srun --mpi=pmix -n2 -c2 build/release/bin/hybrid`.
+The fixture uses the MPI package exposed by the loaded stack and the selected
+compiler's OpenMP runtime.
+
+For x86-64 Linux, the [EasyBuild recipe](packaging/easybuild/easypp-0.1.0.eb)
+installs a prebuilt easypp and generates a module. This also works on clusters
+whose Rust modules are too old to build easypp. Prepare the archive on a Linux
+build machine with a recent Rust toolchain.
+
+```sh
+cargo rustc --release --locked --bin easypp -- -C target-feature=+crt-static
+stage=$(mktemp -d)
+install -Dm755 target/release/easypp "$stage/easypp-0.1.0/bin/easypp"
+install -Dm644 LICENSE "$stage/easypp-0.1.0/share/licenses/easypp/LICENSE"
+tar -czf easypp-0.1.0-linux-x86_64.tar.gz -C "$stage" easypp-0.1.0
+rm -rf -- "$stage"
+```
+
+Copy the archive and the recipe to a shared cluster directory. In a compute
+allocation, use the site's EasyBuild module to install into a user-owned prefix.
+
+```sh
+(
+    module --force purge
+    module load env/release/default tools/EasyBuild/5.1.1
+    eb easypp-0.1.0.eb --sourcepath="$PWD" --prefix="$HOME/easypp-eb" \
+        --module-naming-scheme=EasyBuildMNS --module-syntax=Lua
+)
+module use "$HOME/easypp-eb/modules/all"
+module load easypp/0.1.0
+```
+
 ## License
 
 Easypp and its original examples are available under the [MIT License](LICENSE).

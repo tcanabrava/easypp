@@ -475,6 +475,44 @@ fn executable_names_cannot_collide_with_command_stamps() {
 }
 
 #[test]
+fn host_builds_follow_compilers_and_flags_from_the_environment() {
+    if !have("gcc") || !have("g++") {
+        return;
+    }
+    let p = Project::temporary("host-toolchain");
+    p.write(
+        "src/bin/probe/value.c",
+        "int value(void) { return COMMON_VALUE + C_VALUE; }\n",
+    );
+    p.write(
+        "src/bin/probe/main.cpp",
+        "extern \"C\" int value();\nint main() { return value() != COMMON_VALUE + CPP_VALUE; }\n",
+    );
+    let run = |modules| {
+        let out = Command::new(easypp())
+            .args(["run", "--release", "--verbose"])
+            .current_dir(&p.dir)
+            .env("CC", "gcc")
+            .env("CXX", "g++")
+            .env("CPPFLAGS", "-DCOMMON_VALUE=5")
+            .env("CFLAGS", "-DC_VALUE=2")
+            .env("CXXFLAGS", "-DCPP_VALUE=2")
+            .env("LDFLAGS", "-Wl,--build-id=sha1")
+            .env("LOADEDMODULES", modules)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let output = run("compiler/one");
+    assert!(output.contains("gcc -std=c17"), "{output}");
+    assert!(output.contains("g++ -std=c++23"), "{output}");
+    assert!(output.contains("-Wl,--build-id=sha1"), "{output}");
+    assert!(!run("compiler/one").contains("Compiling"));
+    assert!(run("compiler/two").contains("Compiling"));
+}
+
+#[test]
 fn uses_compiler_caches_automatically_from_path() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 

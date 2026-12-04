@@ -15,7 +15,7 @@
 //! libraries are linked with `--as-needed`, so a guess that turns out to be
 //! unnecessary is dropped by the linker and costs nothing.
 
-use crate::ui;
+use crate::{project::Lang, toolchain, ui};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -127,13 +127,14 @@ pub struct System {
 
 impl Snapshot {
     pub fn detect() -> Snapshot {
-        let mut include_dirs = compiler_include_dirs(&[]);
+        let mut include_dirs = compiler_include_dirs(None);
         if include_dirs.is_empty() {
             include_dirs = existing(FALLBACK_INCLUDE_DIRS.iter().map(PathBuf::from));
         }
 
-        let resource_dir = capture(Command::new("clang").arg("-print-resource-dir"))
-            .and_then(|out| fs::canonicalize(out.trim()).ok());
+        let resource_dir =
+            capture(Command::new(toolchain::host(Lang::C)).arg("-print-resource-dir"))
+                .and_then(|out| fs::canonicalize(out.trim()).ok());
         let builtin_dirs = include_dirs
             .iter()
             .filter(|d| {
@@ -143,7 +144,8 @@ impl Snapshot {
             .cloned()
             .collect();
 
-        let default_lib_dirs = compiler_lib_dirs(&[]);
+        let default_lib_dirs =
+            compiler_lib_dirs(toolchain::host(Lang::Cpp), toolchain::link_flags());
         let mut lib_dirs = default_lib_dirs.clone();
         for dir in existing(EXTRA_LIB_DIRS.iter().map(PathBuf::from)) {
             if !lib_dirs.contains(&dir) {
@@ -169,8 +171,8 @@ impl Snapshot {
 
     fn detect_cross(target: &crate::cross::Target) -> Self {
         let flags = target.flags();
-        let include_dirs = compiler_include_dirs(&flags);
-        let mut lib_dirs = compiler_lib_dirs(&flags);
+        let include_dirs = compiler_include_dirs(Some(&flags));
+        let mut lib_dirs = compiler_lib_dirs("clang", &flags);
         lib_dirs.retain(|dir| dir.starts_with(&target.sysroot));
         let pc_dirs = target.pkg_config_dirs();
         let mut snapshot = Self {
@@ -237,10 +239,16 @@ impl Snapshot {
             format!("easypp {} rules {RULES_VERSION}", env!("CARGO_PKG_VERSION")),
             format!("PKG_CONFIG_PATH={:?}", pkg_config_paths()),
         ];
-        for program in ["clang", "clang++", "pkg-config"] {
-            let path = find_in_path(program);
-            parts.push(format!("{program} {:?} {}", path, stamp(path.as_deref())));
+        for program in [
+            "clang",
+            "clang++",
+            toolchain::host(Lang::C),
+            toolchain::host(Lang::Cpp),
+            "pkg-config",
+        ] {
+            parts.push(program_identity(program));
         }
+        parts.push(toolchain::environment_identity().to_owned());
         let dirs = self
             .include_dirs
             .iter()
@@ -257,15 +265,23 @@ impl Snapshot {
 
     fn load_packages(&mut self) {
         let mut dirs = pkg_config_paths();
-        match self
-            .pkg_config
-            .then(|| {
-                capture(Command::new("pkg-config").args(["--variable", "pc_path", "pkg-config"]))
-            })
-            .flatten()
-        {
-            Some(path) => dirs.extend(path.trim().split(':').map(PathBuf::from)),
-            None => dirs.extend(FALLBACK_PC_DIRS.iter().map(PathBuf::from)),
+        if let Some(paths) = std::env::var_os("PKG_CONFIG_LIBDIR") {
+            dirs.extend(std::env::split_paths(&paths));
+        } else {
+            match self
+                .pkg_config
+                .then(|| {
+                    capture(Command::new("pkg-config").args([
+                        "--variable",
+                        "pc_path",
+                        "pkg-config",
+                    ]))
+                })
+                .flatten()
+            {
+                Some(path) => dirs.extend(path.trim().split(':').map(PathBuf::from)),
+                None => dirs.extend(FALLBACK_PC_DIRS.iter().map(PathBuf::from)),
+            }
         }
 
         self.pc_dirs = dirs.clone();
@@ -361,6 +377,13 @@ impl System {
     }
 
     fn lookup(&self, include: &str) -> Option<SysDep> {
+        if include == "mpi.h"
+            && let Some(dep) = ["ompi-c", "ompi", "ompi-cxx", "mpich", "mpi"]
+                .into_iter()
+                .find_map(|name| self.package(name))
+        {
+            return Some(dep);
+        }
         if matches!(include, "cuda_runtime.h" | "cuda_runtime_api.h") {
             return Some(SysDep::CudaRuntime);
         }
@@ -670,18 +693,30 @@ fn normalize(name: &str) -> String {
 
 /// Removes repeated link flags without breaking static linking: a library
 /// (`-lfoo`, `libfoo.a`, `libfoo.so`) keeps its *last* occurrence, so it
-/// still comes after every library that needs it; other flags (`-L`,
-/// `-Wl,...`) keep their first.
+/// still comes after every library that needs it. Keep opaque linker options
+/// in order, as successive `-Wl` or `-Xlinker` arguments can form a pair.
 fn dedup_link_flags(flags: Vec<String>) -> Vec<String> {
-    let is_library = |f: &str| {
-        f.starts_with("-l") || f.ends_with(".a") || f.ends_with(".so") || f.contains(".so.")
+    let takes_operand = |flag: &str| matches!(flag, "-Xlinker" | "-L" | "-l" | "-T" | "-u" | "-R");
+    let library = |(i, flag): (usize, &String)| {
+        (i == 0 || !takes_operand(&flags[i - 1]))
+            && (flag.starts_with("-l") && flag.len() > 2
+                || !flag.starts_with('-')
+                    && (flag.ends_with(".a") || flag.ends_with(".so") || flag.contains(".so.")))
     };
+    let mut last = HashMap::new();
+    for (i, flag) in flags.iter().enumerate().filter(|&entry| library(entry)) {
+        last.insert(flag, i);
+    }
     let mut out: Vec<String> = Vec::new();
     for (i, flag) in flags.iter().enumerate() {
-        let keep = if is_library(flag) {
-            !flags[i + 1..].contains(flag)
-        } else {
+        let keep = if library((i, flag)) {
+            last[flag] == i
+        } else if (i == 0 || !takes_operand(&flags[i - 1]))
+            && (flag.starts_with("-L") && flag.len() > 2 || flag == "-fopenmp")
+        {
             !out.contains(flag)
+        } else {
+            true
         };
         if keep {
             out.push(flag.clone());
@@ -741,18 +776,28 @@ fn existing(dirs: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
 }
 
 /// Merge Clang's C++ and C include search lists in that order.
-fn compiler_include_dirs(flags: &[String]) -> Vec<PathBuf> {
-    let mut dirs = clang_include_dirs("c++", flags);
-    for dir in clang_include_dirs("c", flags) {
-        if !dirs.contains(&dir) {
-            dirs.push(dir);
+fn compiler_include_dirs(cross_flags: Option<&[String]>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for (lang, name) in [(Lang::Cpp, "c++"), (Lang::C, "c")] {
+        let (driver, flags) = if let Some(flags) = cross_flags {
+            ("clang", flags.to_vec())
+        } else {
+            (
+                toolchain::host(lang),
+                toolchain::compile_flags(lang).cloned().collect(),
+            )
+        };
+        for dir in include_dirs_for(driver, name, &flags) {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
         }
     }
     dirs
 }
 
-fn clang_include_dirs(lang: &str, flags: &[String]) -> Vec<PathBuf> {
-    let Ok(out) = Command::new("clang")
+fn include_dirs_for(driver: &str, lang: &str, flags: &[String]) -> Vec<PathBuf> {
+    let Ok(out) = Command::new(driver)
         .args(flags)
         .args(["-E", "-x", lang, "-", "-v"])
         .stdin(Stdio::null())
@@ -771,8 +816,8 @@ fn clang_include_dirs(lang: &str, flags: &[String]) -> Vec<PathBuf> {
     existing(dirs)
 }
 
-fn compiler_lib_dirs(flags: &[String]) -> Vec<PathBuf> {
-    let Some(output) = capture(Command::new("clang").args(flags).arg("-print-search-dirs")) else {
+fn compiler_lib_dirs(driver: &str, flags: &[String]) -> Vec<PathBuf> {
+    let Some(output) = capture(Command::new(driver).args(flags).arg("-print-search-dirs")) else {
         return Vec::new();
     };
     output
@@ -842,8 +887,16 @@ pub(crate) fn executable_in_path(program: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn compiler_identity() -> String {
-    let path = find_in_path("clang++");
-    format!("{path:?} {}", stamp(path.as_deref()))
+    program_identity(toolchain::host(Lang::Cpp))
+}
+
+pub(crate) fn program_identity(program: &str) -> String {
+    let path = if program.contains('/') {
+        fs::canonicalize(program).ok()
+    } else {
+        find_in_path(program)
+    };
+    format!("{program} {path:?} {}", stamp(path.as_deref()))
 }
 
 /// "mtime size" of a file or folder, or "missing".
@@ -1003,6 +1056,8 @@ mod tests {
 
     #[test]
     fn link_flags_are_deduplicated() {
+        let paired = ["-Wl,-rpath", "-Wl,/a", "-Wl,-rpath", "-Wl,/b"];
+        assert_eq!(dedup_link_flags(paired.map(String::from).into()), paired);
         let snapshot = Snapshot {
             include_dirs: vec![],
             builtin_dirs: vec![],

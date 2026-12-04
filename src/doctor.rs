@@ -1,6 +1,6 @@
 //! Read-only checks for the local toolchain and a project's build dependencies.
 use crate::builder::{CPP_STD, Options};
-use crate::{conan, project, system, ui};
+use crate::{conan, project, system, toolchain, ui};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -14,9 +14,10 @@ pub fn run(start: &Path, opts: &Options) -> Result<bool, String> {
         None => ui::status("Checking", "local toolchain"),
     }
 
-    let clang = tool("clang", "Install Clang and put clang on PATH.");
-    let clang_cpp = tool("clang++", "Install Clang and put clang++ on PATH.");
-    let mut ok = clang && clang_cpp;
+    let cc = toolchain::driver(opts, project::Lang::C);
+    let cxx = toolchain::driver(opts, project::Lang::Cpp);
+    let cxx_ready = tool(cxx, "Load a C++ compiler module or set CXX.");
+    let mut ok = tool(cc, "Load a C compiler module or set CC.") && cxx_ready;
     if !opts.shared {
         if let Some(ar) = ["llvm-ar", "ar"]
             .into_iter()
@@ -56,20 +57,25 @@ pub fn run(start: &Path, opts: &Options) -> Result<bool, String> {
         .iter()
         .flat_map(|target| target.link_flags())
         .collect();
-    if clang_cpp {
-        let mut flags = vec![CPP_STD];
-        flags.extend(target_flags.iter().map(String::as_str));
+    if cxx_ready {
+        let mut flags = vec![CPP_STD.to_owned()];
+        flags.extend(target_flags.iter().cloned());
+        if opts.cross.is_none() {
+            flags.extend(toolchain::compile_flags(project::Lang::Cpp).cloned());
+            flags.extend(toolchain::link_flags().iter().cloned());
+        }
         if opts.sanitizers() {
-            flags.push("-fsanitize=address,undefined");
+            flags.push("-fsanitize=address,undefined".into());
         }
         ok &= probe(
+            cxx,
             "C++23 standard library and linker",
             &flags,
             "#include <iostream>\nint main() { std::cout << 0; }\n",
             if opts.cross.is_some() {
                 "Install ARM64 C++ development files and a cross linker, and check the target sysroot."
             } else {
-                "Install the C++ development files, linker, and Clang sanitizer runtimes for Debug builds."
+                "Install the C++ development files, linker, and compiler sanitizer runtimes for Debug builds."
             },
         );
     }
@@ -141,14 +147,19 @@ pub fn run(start: &Path, opts: &Options) -> Result<bool, String> {
             ));
             ok = false;
         }
-        if openmp.get() && clang_cpp {
-            let mut flags = vec!["-fopenmp"];
-            flags.extend(target_flags.iter().map(String::as_str));
+        if openmp.get() && cxx_ready {
+            let mut flags = vec!["-fopenmp".to_owned()];
+            flags.extend(target_flags.iter().cloned());
+            if opts.cross.is_none() {
+                flags.extend(toolchain::compile_flags(project::Lang::Cpp).cloned());
+                flags.extend(toolchain::link_flags().iter().cloned());
+            }
             ok &= probe(
+                cxx,
                 "OpenMP headers and runtime",
                 &flags,
                 "#include <omp.h>\nint main() { return omp_get_max_threads() < 1; }\n",
-                "Install the OpenMP development package for Clang (libomp).",
+                "Load the matching OpenMP runtime for the selected compiler.",
             );
         }
     }
@@ -184,9 +195,9 @@ fn tool(name: &str, hint: &str) -> bool {
     }
 }
 
-fn probe(label: &str, flags: &[&str], source: &str, hint: &str) -> bool {
+fn probe(compiler: &str, label: &str, flags: &[String], source: &str, hint: &str) -> bool {
     let result = (|| -> std::io::Result<_> {
-        let mut child = Command::new("clang++")
+        let mut child = Command::new(compiler)
             .args(flags)
             .args(["-x", "c++", "-", "-o", "/dev/null"])
             .stdin(Stdio::piped())

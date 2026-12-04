@@ -1,0 +1,17 @@
+easyblock = 'PackedBinary'
+
+name = 'easypp'
+version = '0.1.0'
+homepage = 'https://github.com/tcanabrava/easypp'
+description = 'Build C and C++ projects from their folder layout'
+
+toolchain = SYSTEM
+sources = ['%(name)s-%(version)s-linux-x86_64.tar.gz']
+prepend_to_path = ['bin']
+
+sanity_check_paths = {
+    'files': ['bin/easypp', 'share/licenses/easypp/LICENSE'],
+    'dirs': [],
+}
+sanity_check_commands = ['easypp --version']
+moduleclass = 'tools'

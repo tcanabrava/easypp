@@ -2,7 +2,7 @@
 //! certainly off on this platform (`#ifdef _WIN32`, `#if 0`, ...).
 //!
 //! Conditions are evaluated with three values. A macro known to be defined on
-//! Linux with clang is true, one known not to be is false, anything else is
+//! Linux is true, one known not to be is false, anything else is
 //! unknown. Only a block that is *certainly* false is skipped; unknown blocks
 //! are scanned as before, so header guards and feature macros keep working.
 
@@ -39,14 +39,13 @@ impl Truth {
     }
 }
 
-/// Macros that are certainly defined when building with clang on Linux.
+/// Macros defined by the supported compilers on Linux.
 const DEFINED: &[&str] = &[
     "__linux__",
     "__linux",
     "__unix__",
     "__unix",
     "__ELF__",
-    "__clang__",
     "__GNUC__",
 ];
 
@@ -285,7 +284,7 @@ mod tests {
         assert_eq!(eval("defined(_WIN32) || defined(__APPLE__)"), Truth::False);
         assert_eq!(
             eval("!defined(_MSC_VER) && defined(__clang__)"),
-            Truth::True
+            Truth::Unknown
         );
         assert_eq!(eval("defined(MY_FEATURE)"), Truth::Unknown);
         assert_eq!(eval("defined(_WIN32) && defined(MY_FEATURE)"), Truth::False);

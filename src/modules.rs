@@ -78,6 +78,12 @@ impl Modules {
                 "C++ modules and header units are not available for the ARM64 QEMU target.".into(),
             );
         }
+        if !graph.units.is_empty() && !crate::toolchain::clang_cpp() {
+            return Err(
+                "C++ modules and header units require Clang. Load a Clang module or set CXX."
+                    .into(),
+            );
+        }
         graph.add_standard_modules()?;
         let mut active = BTreeSet::new();
         for path in graph.units.keys() {
@@ -303,7 +309,7 @@ fn scan_named_modules(
     opts: &crate::builder::Options,
     mut flags: impl FnMut(&Path, Option<&str>) -> Vec<String>,
 ) {
-    if !crate::system::in_path("clang-scan-deps") {
+    if !crate::toolchain::clang_cpp() || !crate::system::in_path("clang-scan-deps") {
         return;
     }
     let Ok(directory) = std::env::current_dir() else {
@@ -389,7 +395,10 @@ fn scan_named_modules(
 
 fn standard_manifest() -> Result<PathBuf, String> {
     let query = |arg: &str| -> Option<PathBuf> {
-        let output = Command::new("clang++").arg(arg).output().ok()?;
+        let output = Command::new(crate::toolchain::host(crate::project::Lang::Cpp))
+            .arg(arg)
+            .output()
+            .ok()?;
         if !output.status.success() {
             return None;
         }
@@ -404,7 +413,7 @@ fn standard_manifest() -> Result<PathBuf, String> {
     }
     // Older drivers can locate the manifest as a library file but do not
     // expose it through the dedicated driver query.
-    let macros = Command::new("clang++")
+    let macros = Command::new(crate::toolchain::host(crate::project::Lang::Cpp))
         .args(["-dM", "-E", "-x", "c++", "-include", "version", "/dev/null"])
         .output()
         .map_err(|e| format!("cannot query Clang's C++ standard library: {e}"))?;

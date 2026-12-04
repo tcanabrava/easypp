@@ -10,7 +10,7 @@ use crate::compiler_cache::CompilerCaches;
 use crate::hints;
 use crate::project::{Kind, Lang, Project, Target};
 use crate::qt::{self, QtFiles};
-use crate::ui;
+use crate::{toolchain, ui};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -553,7 +553,8 @@ fn build_targets(
             .chain(used.iter().flat_map(|l| l.sources.iter()));
         let any_cuda = target.system.contains(&crate::system::SysDep::CudaRuntime);
         let any_cpp = any_cuda || sources.any(|s| Lang::of(s) == Some(Lang::Cpp));
-        let mut cmd = vec![driver(if any_cpp { Lang::Cpp } else { Lang::C }).to_string()];
+        let mut cmd =
+            vec![toolchain::driver(opts, if any_cpp { Lang::Cpp } else { Lang::C }).to_string()];
         if let Some(target) = &opts.cross {
             cmd.extend(target.link_flags());
         }
@@ -565,6 +566,9 @@ fn build_targets(
             cmd.push("-Wl,-rpath,$ORIGIN/../lib".into());
         }
         append_libraries(&mut cmd, &libraries, opts.shared);
+        if opts.cross.is_none() {
+            cmd.extend_from_slice(toolchain::link_flags());
+        }
         cmd.extend(target.link_flags.iter().cloned());
         if let Some(runtime) = &device_runtime {
             cmd.push(path_str(runtime));
@@ -663,7 +667,7 @@ fn link_shared_library(
     }
 
     let output = library_path(opts, name);
-    let mut cmd = vec![driver(lang).into(), "-shared".into()];
+    let mut cmd = vec![toolchain::driver(opts, lang).into(), "-shared".into()];
     if let Some(target) = &opts.cross {
         cmd.extend(target.link_flags());
     }
@@ -676,6 +680,9 @@ fn link_shared_library(
     ]);
     cmd.extend(objects.iter().map(|path| path_str(path)));
     append_libraries(&mut cmd, &dependencies, true);
+    if opts.cross.is_none() {
+        cmd.extend_from_slice(toolchain::link_flags());
+    }
     cmd.extend(lib.link_flags.iter().cloned());
     if opts.sanitizers() {
         cmd.extend(SANITIZE.map(String::from));
@@ -1228,14 +1235,6 @@ fn spawn_failure(program: &str, e: &std::io::Error) -> String {
     }
 }
 
-fn driver(lang: Lang) -> &'static str {
-    match lang {
-        Lang::C => "clang",
-        Lang::Cpp => "clang++",
-        Lang::Cuda => "nvcc",
-    }
-}
-
 /// The `-I` flag every compilation gets: only `src/libs`, so a library's
 /// header is always included as `"mylib/header.hpp"`. (A library's own
 /// headers can also be included as `"header.hpp"`: quoted includes are looked
@@ -1282,7 +1281,7 @@ pub(crate) fn source_flags(
         (Lang::Cpp, true) => "-std=gnu++23",
         (Lang::Cuda, _) => "-std=c++20",
     };
-    let mut cmd: Vec<String> = vec![driver(lang).into(), std.into()];
+    let mut cmd: Vec<String> = vec![toolchain::driver(opts, lang).into(), std.into()];
     if let Some(target) = &opts.cross {
         cmd.extend(target.flags());
     }
@@ -1315,6 +1314,9 @@ pub(crate) fn source_flags(
         cmd.extend(["-isystem".into(), path_str(dir)]);
     }
     cmd.extend(system_cflags.iter().cloned());
+    if opts.cross.is_none() && lang != Lang::Cuda {
+        cmd.extend(toolchain::compile_flags(lang).cloned());
+    }
     cmd
 }
 
@@ -1460,7 +1462,7 @@ fn record_outputs(
         }
     }
     let stamp = stamp_path(output);
-    crate::generated::publish(&stamp, &cmd.join("\n"), true)
+    crate::generated::publish(&stamp, &command_stamp(cmd), true)
         .map_err(|e| format!("cannot record command stamp {}: {e}", stamp.display()))
 }
 
@@ -1468,11 +1470,20 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
+fn command_stamp(cmd: &[String]) -> String {
+    format!(
+        "{}\n{}\n{}",
+        crate::system::program_identity(&cmd[0]),
+        toolchain::environment_identity(),
+        cmd.join("\n")
+    )
+}
+
 pub(crate) fn up_to_date(output: &Path, cmd: &[String], inputs: &[PathBuf]) -> bool {
     let Some(built) = mtime(output) else {
         return false;
     };
-    if fs::read_to_string(stamp_path(output)).ok().as_deref() != Some(cmd.join("\n").as_str()) {
+    if fs::read_to_string(stamp_path(output)).ok().as_deref() != Some(command_stamp(cmd).as_str()) {
         return false;
     }
     inputs.iter().all(|i| mtime(i).is_some_and(|m| m <= built))

@@ -275,13 +275,13 @@ fn fallback_profile(
     }
 
     let profile = staging.join("easypp.profile");
-    crate::ui::status("Detecting", "a Conan profile for Clang");
+    crate::ui::status("Detecting", "a Conan profile for the selected compilers");
     let status = opts
         .build_command(conan)
         .args(["profile", "detect", "--name"])
         .arg(&profile)
-        .env("CC", "clang")
-        .env("CXX", "clang++")
+        .env("CC", crate::toolchain::host(crate::project::Lang::C))
+        .env("CXX", crate::toolchain::host(crate::project::Lang::Cpp))
         .status()
         .map_err(|e| format!("cannot detect the Conan profile: {e}"))?;
     if !status.success() {
@@ -349,10 +349,16 @@ fn install_into(
                 "-s:h",
                 "compiler.cppstd=23",
                 "-c:a",
-                r#"tools.build:compiler_executables={"c":"clang","cpp":"clang++"}"#,
+                &format!(
+                    "tools.build:compiler_executables={}",
+                    serde_json::json!({
+                        "c": crate::toolchain::host(crate::project::Lang::C),
+                        "cpp": crate::toolchain::host(crate::project::Lang::Cpp),
+                    })
+                ),
             ])
-            .env("CC", "clang")
-            .env("CXX", "clang++");
+            .env("CC", crate::toolchain::host(crate::project::Lang::C))
+            .env("CXX", crate::toolchain::host(crate::project::Lang::Cpp));
     }
     if !section_lines(&recipe, "generators").any(|line| line.trim() == "PkgConfigDeps") {
         command.args(["-g", "PkgConfigDeps"]);

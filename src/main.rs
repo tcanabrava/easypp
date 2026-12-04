@@ -21,6 +21,7 @@ mod qt;
 mod scaffold;
 mod system;
 mod testrun;
+mod toolchain;
 mod tools;
 mod ui;
 mod watch;
@@ -70,6 +71,9 @@ fn run() -> Result<ExitCode, String> {
         }
     };
     let mut opts = Options::try_from(build)?;
+    if opts.cross.is_none() {
+        toolchain::validate_flags()?;
+    }
     if opts.board.is_some() && !matches!(action, Actions::Build | Actions::Run(_)) {
         return Err("--board selects firmware for easypp build or easypp run".into());
     }
