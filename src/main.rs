@@ -111,7 +111,7 @@ fn run() -> Result<ExitCode, String> {
             Actions::Build | Actions::Run(_) | Actions::Test(_) | Actions::Debug(_)
         )
     {
-        hpc::resolve_mpi(&root)?;
+        hpc::resolve(&root)?;
     }
     std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
 

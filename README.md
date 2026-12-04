@@ -461,6 +461,11 @@ When MPI is missing, easypp checks visible Lmod modules without replacing
 modules already loaded. A plain build reports competing MPI providers if it
 cannot choose one from the current environment.
 
+For CUDA projects in an Lmod environment, easypp looks for a visible CUDA
+module when it finds `.cu` sources and `nvcc` is missing. Build and run from
+the GPU allocation to use automatic GPU architecture detection. At ULHPC,
+use an Iris GPU allocation for CUDA kernel execution.
+
 For x86-64 Linux, the [EasyBuild recipe](packaging/easybuild/easypp-0.1.0.eb)
 installs a prebuilt easypp and generates a module. This also works on clusters
 whose Rust modules are too old to build easypp. Prepare the archive on a Linux
