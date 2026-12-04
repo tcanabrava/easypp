@@ -306,3 +306,67 @@ fn resolve_module(
     ui::status("Loading", module);
     reexec(load(module).arg(root))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_module_and_recipe_order_while_removing_duplicates() {
+        let text = "
+            # site compiler first
+            [lmod]
+            toolchain/gompi/2023b
+            mpi/OpenMPI/4.1.6-GCC-13.2.0
+            toolchain/gompi/2023b
+
+            [easybuild]
+            OpenMPI-4.1.6-GCC-13.2.0.eb
+            OpenMPI-4.1.6-GCC-13.2.0.eb
+
+            [lmod]
+            system/CUDA/12.6.0
+        ";
+        let config = Config::parse(text).unwrap();
+        assert_eq!(
+            config.modules,
+            [
+                "toolchain/gompi/2023b",
+                "mpi/OpenMPI/4.1.6-GCC-13.2.0",
+                "system/CUDA/12.6.0",
+            ]
+        );
+        assert_eq!(config.recipes, ["OpenMPI-4.1.6-GCC-13.2.0.eb"]);
+    }
+
+    #[test]
+    fn reports_the_line_for_invalid_entries() {
+        for (text, line) in [
+            ("mpi/OpenMPI/4.1.6\n", 1),
+            ("[lmod]\nOpenMPI\n", 2),
+            ("[lmod]\n\nmpi//4.1.6\n", 3),
+            (
+                "[lmod]\nmpi/OpenMPI/4.1.6\n[easybuild]\npath/OpenMPI.eb\n",
+                4,
+            ),
+            ("[easybuild]\nOpenMPI.txt\n", 2),
+        ] {
+            let error = Config::parse(text).err().unwrap();
+            assert!(
+                error.starts_with(&format!("hpc.conf:{line}: invalid entry")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn requires_the_modules_that_explicit_recipes_produce() {
+        let error = Config::parse("[easybuild]\nOpenMPI-4.1.6.eb\n")
+            .err()
+            .unwrap();
+        assert_eq!(
+            error,
+            "hpc.conf needs the modules produced by its recipes in [lmod]"
+        );
+    }
+}
