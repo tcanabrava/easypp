@@ -1,0 +1,89 @@
+# easypp code map
+
+The root `easypp` crate parses commands and chooses when to discover, build,
+and launch a project. [Command definitions](src/cli.rs) · [Command dispatch](src/main.rs)
+
+## Crate dependencies
+
+Each arrow points from a crate to a direct workspace dependency.
+
+```mermaid
+flowchart TD
+    cli["easypp · CLI"]
+    build["easypp-build · discovery and compilation"]
+    deps["easypp-deps · libraries and code generators"]
+    core["easypp-core · project and toolchain conventions"]
+    hpc["easypp-hpc · environment modules and Slurm"]
+    platforms["easypp-platforms · firmware and kernel modules"]
+    cli --> build & deps & core & hpc & platforms
+    build --> deps & core
+    deps --> core
+    hpc --> core
+    platforms --> build & core
+```
+
+| Crate | Start here |
+| --- | --- |
+| `easypp-core` | `layout` finds and locks the project root. `source` classifies files and scans source text. `options` selects build directories, and `toolchain` chooses compilers and flags. [Crate modules](crates/core/src/lib.rs) |
+| `easypp-deps` | `system` maps headers to libraries and flags. `conan` prepares package metadata. `qt` and `kde` recognize framework inputs and tools. [Crate modules](crates/deps/src/lib.rs) |
+| `easypp-build` | `project` discovers targets and dependencies. `builder` creates and executes the build plan. `cache` stores discovery results. [Crate modules](crates/build/src/lib.rs) |
+| `easypp-platforms` | `firmware` builds board images. `kernel` delegates module builds to Kbuild and assembles the QEMU kernel-test guest. [Crate modules](crates/platforms/src/lib.rs) |
+| `easypp-hpc` | `hpc` discovers CUDA and MPI modules and replays `hpc.conf`. `slurm` generates or reuses the project launcher. [Crate modules](crates/hpc/src/lib.rs) |
+
+## From command to executable
+
+1. **Dispatch.** For a hosted build, `run` parses build options, finds the
+   project root, and takes the project lock. When a native `run` uses Slurm,
+   the job step starts before the lock so its ranks can enter the build path.
+   The CLI installs missing or stale Conan dependencies before loading the
+   project for build, run, test, debug, or install. [CLI dispatch](src/main.rs)
+2. **Discovery.** `project::load` opens the discovery cache when enabled
+   and calls `discover`. The latter turns `src/libs`, `src/bin`, `src/tests`, and
+   `src/thirdparty` into a `Project`, classifies includes as project or
+   system dependencies, and computes library order. [Project discovery](crates/build/src/project.rs)
+3. **Build.** `builder::build_targets` creates a `BuildPlan`, runs code
+   generators, writes `compile_commands.json`, compiles out-of-date inputs,
+   and produces libraries and executables. `up_to_date` compares the command
+   stamp and input timestamps. Compiler depfiles supply header inputs.
+   [Build engine](crates/build/src/builder.rs) · [Depfile parser](crates/core/src/depfile.rs)
+4. **Launch.** `run_bin` picks the executable and releases the build lock
+   before launching it. `run_tests` builds the filtered tests, then hands them
+   to the parallel test runner for timeouts, output capture, and exit status.
+   [Run and test dispatch](src/main.rs) · [Test runner](src/testrun.rs)
+
+The discovery cache lives at `<build-dir>/easypp.db`. Objects, generated
+sources, and linked outputs live under the selected profile directory,
+typically `build/debug` or `build/release`. The compilation database lives
+at the project root. [Cache](crates/build/src/cache.rs) · [Build directories](crates/core/src/options.rs)
+
+## Where to make changes
+
+| Area | Entry points |
+| --- | --- |
+| CLI options, project creation, and diagnostics | [Clap arguments](src/cli.rs) · [Scaffolding](src/scaffold.rs) · [Doctor](src/doctor.rs) |
+| Folder conventions and source scanning | [Layout and locking](crates/core/src/layout.rs) · [Source classification and includes](crates/core/src/source.rs) · [Preprocessor conditions](crates/core/src/cond.rs) |
+| Header-to-library resolution and Conan | [`System::resolve` and compiler/linker flags](crates/deps/src/system.rs) · [Conan install and metadata](crates/deps/src/conan.rs) |
+| Qt UI, QML, KConfig, and GResource | [Framework dependencies during discovery](crates/build/src/project.rs) · [Qt and GResource generation plans](crates/deps/src/qt.rs) · [KDE discovery](crates/deps/src/kde.rs) |
+| Compiler flags, linkage, and compiler caches | [Toolchain selection](crates/core/src/toolchain.rs) · [Build commands](crates/build/src/builder.rs) · [ccache and sccache selection](crates/core/src/compiler_cache.rs) |
+| C++ modules, header units, and CUDA | [C++ module graph](crates/build/src/modules.rs) · [CUDA toolkit and architecture selection](crates/build/src/cuda.rs) · [Module compilation and CUDA linking](crates/build/src/builder.rs) |
+| ARM64 userspace, firmware, and Linux kernel modules | [ARM64 sysroot and QEMU user mode](crates/core/src/cross.rs) · [Firmware startup and linking](crates/platforms/src/firmware.rs) · [Kbuild and QEMU kernel tests](crates/platforms/src/kernel.rs) |
+| HPC modules and Slurm | [`hpc.conf` discovery and replay](crates/hpc/src/hpc.rs) · [Slurm invocation](crates/hpc/src/slurm.rs) · [Launcher template](crates/hpc/src/run.slurm) |
+| Installation and rollback | [Prefix and XDG layout](src/install.rs) · [Installation transaction](src/install/transaction.rs) |
+| Editor integration, linting, and CMake export | [Watch loop](src/watch.rs) · [Format and lint](src/tools.rs) · [CMake export](src/export.rs) |
+
+## Tests and examples
+
+- Unit tests live beside their implementation. Run one crate’s tests with
+  `cargo test -p easypp-build` or pick another package name from the
+  [workspace manifest](Cargo.toml).
+- The CLI integration suite runs the built `easypp` binary in temporary
+  projects. `examples_build_and_pass_their_tests` copies each project under
+  `examples/`, builds it from scratch, and runs its tests. [CLI integration tests](tests/cli.rs)
+- The [CI workflow](.github/workflows/ci.yml) lists the toolchain and example
+  dependencies and runs the workspace suite with `--include-ignored`.
+
+Representative projects include [Conan JSON](examples/conan-json),
+[Qt QML modules](examples/qt-qml-module), [KMines](examples/kmines),
+[C++ header units](examples/header-units), [ARM64 userspace](examples/qemu-cpp),
+[firmware](examples/firmware-ticker), [kernel dice](examples/kernel-dice),
+and [HPC Mandelbrot](examples/hpc-fractal).

@@ -373,6 +373,10 @@ nlohmann/json, and GoogleTest in one project.
 cargo install --path .
 ```
 
+The [code map](CODEMAP.md) covers the Cargo workspace, how commands reach the
+build engine, and where to make changes.
+
+Use `cargo test -p easypp-build` to test the build engine on its own.
 Run `cargo test` from the repository root after installing the dependencies
 listed in the [CI workflow](.github/workflows/ci.yml). The test suite
 copies every project under `examples/` into a temporary directory, builds it
