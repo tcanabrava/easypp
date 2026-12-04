@@ -540,6 +540,27 @@ SLURM_STEP_ID=0 exec "$@"
 }
 
 #[test]
+fn escaped_depfile_paths_stay_incremental() {
+    let p = Project::temporary("escaped-depfile");
+    p.write(
+        "src/bin/probe.cpp",
+        "#include <cstdio>\n#include \"header#$.hpp\"\nint main() { std::printf(\"%d\\n\", VALUE); }\n",
+    );
+    p.write("src/bin/header#$.hpp", "#define VALUE 13\n");
+
+    let first = p.ok(&["run", "--release"]);
+    assert!(first.contains("Compiling src/bin/probe.cpp"), "{first}");
+    assert!(first.lines().any(|line| line == "13"), "{first}");
+    let warm = p.ok(&["build", "--release"]);
+    assert!(!warm.contains("Compiling "), "{warm}");
+
+    p.write("src/bin/header#$.hpp", "#define VALUE 42\n");
+    let rebuilt = p.ok(&["run", "--release"]);
+    assert!(rebuilt.contains("Compiling src/bin/probe.cpp"), "{rebuilt}");
+    assert!(rebuilt.lines().any(|line| line == "42"), "{rebuilt}");
+}
+
+#[test]
 fn saves_and_replays_hpc_module_choices() {
     use std::os::unix::fs::PermissionsExt;
 

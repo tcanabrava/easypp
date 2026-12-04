@@ -972,7 +972,7 @@ fn compile_units<'a>(
                     let bmi = project.modules.provides(src).then(|| bmi_path(opts, src));
                     let fresh =
                         bmi.as_ref().is_none_or(|path| path.is_file())
-                            && depfile_inputs(&depfile).is_some_and(|mut inputs| {
+                            && depfile_inputs(&depfile, &project.root).is_some_and(|mut inputs| {
                                 if let Some(plan) = project.modules.plan(src) {
                                     inputs.extend(compiler.iter().cloned());
                                     inputs.extend(plan.imports.iter().map(|name| {
@@ -1422,11 +1422,11 @@ pub fn up_to_date(output: &Path, cmd: &[String], inputs: &[PathBuf]) -> bool {
 }
 
 /// Parses a Makefile-style depfile written by `clang -MD -MP`.
-fn depfile_inputs(path: &Path) -> Option<Vec<PathBuf>> {
+fn depfile_inputs(path: &Path, root: &Path) -> Option<Vec<PathBuf>> {
     let text = fs::read_to_string(path).ok()?;
     let mut paths = depfile::paths(&text);
     // Skip the compiler's absolute system header paths on ordinary builds.
-    paths.retain(|path| path.is_relative());
+    paths.retain(|path| path.is_relative() || path.starts_with(root));
     Some(paths)
 }
 
@@ -1435,23 +1435,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_depfiles() {
-        let dir = std::env::temp_dir().join(format!("easypp-dep-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let dep = dir.join("a.d");
+    fn keeps_relative_and_absolute_project_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let dep = dir.path().join("a.d");
+        let project_header = dir.path().join("src/settings.hpp");
         fs::write(
             &dep,
-            "obj/a.o: src/a.cpp \\\n  src/my\\ dir/b.hpp\nsrc/my\\ dir/b.hpp:\n",
+            format!(
+                "obj/a.o: src/a.cpp {} /usr/include/cstdio\n",
+                project_header.display()
+            ),
         )
         .unwrap();
-        let inputs = depfile_inputs(&dep).unwrap();
-        assert_eq!(
-            inputs,
-            vec![
-                PathBuf::from("src/a.cpp"),
-                PathBuf::from("src/my dir/b.hpp")
-            ]
-        );
-        fs::remove_dir_all(dir).unwrap();
+        let inputs = depfile_inputs(&dep, dir.path()).unwrap();
+        assert_eq!(inputs, [PathBuf::from("src/a.cpp"), project_header]);
     }
 }
