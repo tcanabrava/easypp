@@ -7,3 +7,6 @@ description = "Environment modules and Slurm launchers for easypp"
 
 [dependencies]
 easypp-core.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+tempfile = "3"

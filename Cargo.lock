@@ -608,6 +608,9 @@ name = "easypp-hpc"
 version = "0.1.0"
 dependencies = [
  "easypp-core",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

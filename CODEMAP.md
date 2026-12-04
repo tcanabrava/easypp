@@ -28,7 +28,7 @@ flowchart TD
 | `easypp-deps` | `system` maps headers to libraries and flags. `conan` prepares package metadata. `qt` and `kde` recognize framework inputs and tools. [Crate modules](crates/deps/src/lib.rs) |
 | `easypp-build` | `project` discovers targets and dependencies. `builder` creates and executes the build plan. `cache` stores discovery results. [Crate modules](crates/build/src/lib.rs) |
 | `easypp-platforms` | `firmware` builds board images. `kernel` delegates module builds to Kbuild and assembles the QEMU kernel-test guest. [Crate modules](crates/platforms/src/lib.rs) |
-| `easypp-hpc` | `hpc` discovers CUDA and MPI modules and replays `hpc.conf`. `slurm` generates or reuses the project launcher. [Crate modules](crates/hpc/src/lib.rs) |
+| `easypp-hpc` | `hpc` discovers CUDA and MPI modules and replays `hpc.conf`. `slurm` manages allocations, builds on one task, and generates or reuses the project launcher. [Crate modules](crates/hpc/src/lib.rs) |
 
 ## From command to executable
 

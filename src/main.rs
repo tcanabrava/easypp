@@ -98,10 +98,14 @@ fn run() -> Result<ExitCode, String> {
     if opts.cross.is_none()
         && opts.board.is_none()
         && root.join(BIN_DIR).is_dir()
-        && matches!(action, Actions::Run(_))
-        && let Some(status) = slurm::run(&root)?
+        && let Actions::Run(args) = &action
     {
-        return Ok(exit_code(status));
+        if let Some(plan) = slurm::prepared(&root)? {
+            return launch_program(&root, &plan.executable, plan.qml, None, args, &invoked_from);
+        }
+        if let Some(status) = slurm::run(&root)? {
+            return Ok(exit_code(status));
+        }
     }
     if opts.cross.is_none()
         && opts.board.is_none()
@@ -337,7 +341,7 @@ fn debug_bin(
         "Debugging",
         &builder::exe_path(opts, target).display().to_string(),
     );
-    runtime_data(&mut command, project);
+    runtime_data(&mut command, &project.root);
     let status = command
         .args(&args.args)
         .current_dir(invoked_from)
@@ -351,8 +355,8 @@ fn debug_bin(
 }
 
 /// data/ mirrors a shared-data installation prefix (e.g. data/kmines/themes).
-fn runtime_data(command: &mut Command, project: &Project) {
-    let data = project.root.join("data");
+fn runtime_data(command: &mut Command, root: &Path) {
+    let data = root.join("data");
     if data.is_dir() {
         let mut paths = vec![data];
         paths.extend(std::env::split_paths(
@@ -374,18 +378,45 @@ fn run_bin(
     let target = pick_target(project, args.name.as_deref(), false)?;
     build_project(project, opts, &[target])?;
     opts.release_project();
-    let exe = project.root.join(builder::exe_path(opts, target));
-    ui::status(
-        "Running",
-        &builder::exe_path(opts, target).display().to_string(),
-    );
-    let mut command = cross::command(opts.cross.as_ref(), &exe)?;
-    runtime_data(&mut command, project);
-    command.args(&args.args).current_dir(invoked_from);
+    let exe = builder::exe_path(opts, target);
     let qml = target.system.iter().any(|dep| {
         matches!(dep, SysDep::Pkg(name)
             if name.starts_with("Qt6Qml") || name.starts_with("Qt6Quick"))
     });
+    if opts.cross.is_none()
+        && slurm::save(
+            &project.root,
+            &exe,
+            target.system.iter().any(SysDep::is_mpi),
+            qml,
+        )?
+    {
+        return Ok(ExitCode::SUCCESS);
+    }
+    launch_program(
+        &project.root,
+        &exe,
+        qml,
+        opts.cross.as_ref(),
+        args,
+        invoked_from,
+    )
+}
+
+fn launch_program(
+    root: &Path,
+    exe: &Path,
+    qml: bool,
+    target: Option<&cross::Target>,
+    args: &ProgramArgs,
+    invoked_from: &Path,
+) -> Result<ExitCode, String> {
+    ui::status("Running", &exe.display().to_string());
+    let exe = root.join(exe);
+    let mut command = cross::command(target, &exe)?;
+    slurm::clear_launch_environment(&mut command);
+    runtime_data(&mut command, root);
+    command.args(&args.args).current_dir(invoked_from);
     let status = if qml {
         qt::run_qml(&mut command)
     } else {

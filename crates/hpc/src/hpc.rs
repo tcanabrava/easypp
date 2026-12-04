@@ -17,13 +17,13 @@ load_modules() {
     local name
     for name in "${modules[@]}"; do
         if [[ ":${LOADEDMODULES-}:" != *":$name:"* ]]; then
-            printf '     Loading %s (hpc.conf)\n' "$name" >&2
+            printf '     Loading %s\n' "$name" >&2
             lmod load "$name" || return 1
         fi
     done
     for name in "${modules[@]}"; do
         if [[ ":${LOADEDMODULES-}:" != *":$name:"* ]]; then
-            printf 'error: %s from hpc.conf is not active after loading the stack\n' "$name" >&2
+            printf 'error: %s is not active after loading the HPC module stack\n' "$name" >&2
             return 1
         fi
     done
@@ -52,7 +52,7 @@ if (( ${#recipes[@]} )); then
         lmod use "$module_root/all" || exit 1
     fi
 fi
-load_modules || { echo 'error: cannot apply the module stack in hpc.conf' >&2; exit 1; }
+load_modules || { echo 'error: cannot apply the HPC module stack' >&2; exit 1; }
 exec "$@"
 "#;
 
@@ -95,9 +95,10 @@ exec "$@"
 "#;
 
 #[derive(Default)]
-struct Config {
+pub(super) struct Config {
     modules: Vec<String>,
     recipes: Vec<String>,
+    pub slurm: Option<crate::slurm::Profile>,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -112,6 +113,14 @@ fn valid_name(name: &str) -> bool {
 }
 
 impl Config {
+    pub fn read(root: &Path) -> Result<Option<Self>, String> {
+        match fs::read_to_string(root.join(CONFIG)) {
+            Ok(text) => Self::parse(&text).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("cannot read {CONFIG}: {error}")),
+        }
+    }
+
     fn parse(text: &str) -> Result<Self, String> {
         let mut config = Self::default();
         let mut section = "";
@@ -122,6 +131,20 @@ impl Config {
             }
             if matches!(line, "[lmod]" | "[easybuild]") {
                 section = line;
+                continue;
+            }
+            if line == "[slurm]" {
+                config.slurm.get_or_insert_with(Default::default);
+                section = line;
+                continue;
+            }
+            if section == "[slurm]" {
+                config
+                    .slurm
+                    .as_mut()
+                    .unwrap()
+                    .entry(line)
+                    .map_err(|error| format!("{CONFIG}:{}: {error}", index + 1))?;
                 continue;
             }
             let entries = match section {
@@ -142,10 +165,17 @@ impl Config {
                 "{CONFIG} needs the modules produced by its recipes in [lmod]"
             ));
         }
+        if let Some(profile) = &config.slurm {
+            profile.tasks()?;
+        }
         Ok(config)
     }
 
-    fn replay(&self, lmod: Option<&std::ffi::OsStr>) -> Result<(), String> {
+    fn replay(
+        &self,
+        lmod: Option<&std::ffi::OsStr>,
+        module_path: Option<&str>,
+    ) -> Result<(), String> {
         let loaded = std::env::var("LOADEDMODULES").unwrap_or_default();
         if self
             .modules
@@ -155,9 +185,12 @@ impl Config {
             return Ok(());
         }
         if lmod.is_none() {
-            return Err(format!("{CONFIG} requires an initialized Lmod environment"));
+            return Err("the HPC module stack requires an initialized Lmod environment".into());
         }
         let mut command = shell(REPLAY);
+        if let Some(path) = module_path {
+            command.env("MODULEPATH", path);
+        }
         command
             .args(&self.modules)
             .arg("--")
@@ -165,6 +198,18 @@ impl Config {
             .arg("--");
         reexec(&mut command)
     }
+}
+
+pub(super) fn replay_stack(modules: Vec<String>, path: Option<&str>) -> Result<(), String> {
+    if modules.iter().any(|name| !valid_name(name)) {
+        return Err("invalid module name in the Slurm launch plan".into());
+    }
+    let lmod = std::env::var_os("LMOD_CMD").filter(|p| Path::new(p).is_absolute());
+    Config {
+        modules,
+        ..Config::default()
+    }
+    .replay(lmod.as_deref(), path)
 }
 
 fn shell(script: &str) -> Command {
@@ -206,10 +251,8 @@ pub fn record(root: &Path) -> Result<(), String> {
 
 pub fn resolve(root: &Path) -> Result<(), String> {
     let lmod = std::env::var_os("LMOD_CMD").filter(|p| Path::new(p).is_absolute());
-    match fs::read_to_string(root.join(CONFIG)) {
-        Ok(text) => return Config::parse(&text)?.replay(lmod.as_deref()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-        Err(error) => return Err(format!("cannot read {CONFIG}: {error}")),
+    if let Some(config) = Config::read(root)? {
+        config.replay(lmod.as_deref(), None)?;
     }
     let Some(lmod) = lmod else {
         return Ok(());
@@ -218,28 +261,25 @@ pub fn resolve(root: &Path) -> Result<(), String> {
         return resolve_module(root, &lmod, "CUDA", &["CUDA"]);
     }
     if !source::uses_mpi(root)
-        || ["ompi-c", "ompi", "ompi-cxx", "mpich", "mpi"]
-            .into_iter()
-            .any(|name| {
-                Command::new("pkg-config")
-                    .args(["--exists", name])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok_and(|status| status.success())
-            })
+        || source::MPI_PACKAGES.iter().any(|name| {
+            Command::new("pkg-config")
+                .args(["--exists", name])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        })
     {
         return Ok(());
     }
 
     // The PMIx launch path is validated with Open MPI on Aion. Outside
     // such a job, leave competing MPI implementations ambiguous.
-    let packages: &[&str] =
-        if std::env::var_os("SLURM_JOB_ID").is_some() && std::env::var_os("PMIX_RANK").is_some() {
-            &["OpenMPI"]
-        } else {
-            &["OpenMPI", "MPICH"]
-        };
+    let packages: &[&str] = if crate::slurm::uses_pmix() {
+        &["OpenMPI"]
+    } else {
+        &["OpenMPI", "MPICH"]
+    };
     resolve_module(root, &lmod, "MPI", packages)
 }
 
@@ -368,5 +408,29 @@ mod tests {
             error,
             "hpc.conf needs the modules produced by its recipes in [lmod]"
         );
+    }
+
+    #[test]
+    fn parses_slurm_resources_alongside_module_choices() {
+        let config =
+            Config::parse("[slurm]\nnodes = 2\ntasks_per_node = 3\n[lmod]\nmpi/OpenMPI/4.1.6\n")
+                .unwrap();
+        assert_eq!(config.slurm.unwrap().tasks().unwrap(), 6);
+        assert_eq!(config.modules, ["mpi/OpenMPI/4.1.6"]);
+    }
+
+    #[test]
+    fn rejects_invalid_slurm_resources() {
+        for setting in ["nodes = 0", "tasks_per_node = -1", "unknown = 2"] {
+            let error = Config::parse(&format!("[slurm]\n{setting}")).err().unwrap();
+            assert!(
+                error.starts_with("hpc.conf:2: invalid [slurm] entry"),
+                "{error}"
+            );
+        }
+        let error = Config::parse("[slurm]\nnodes = 4294967295\ntasks_per_node = 2")
+            .err()
+            .unwrap();
+        assert!(error.contains("exceeds the task count limit"), "{error}");
     }
 }

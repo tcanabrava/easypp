@@ -459,18 +459,12 @@ Clang and falls back to GCC. It reads `CPPFLAGS`, `CFLAGS`, `CXXFLAGS`,
 `LDFLAGS`, and the active pkg-config paths. Keep the same module stack loaded
 when running the program. Named C++ modules and header units require Clang.
 
-On Aion, start a Slurm compute allocation and load `toolchain/gompi/2023b`.
-From `tests/fixtures/mpi-openmp`, build with `easypp build --release` and launch
-with `OMP_NUM_THREADS=2 srun --mpi=pmix -n2 -c2 build/release/bin/hybrid`.
-The fixture uses the MPI package exposed by the loaded stack and the selected
-compiler's OpenMP runtime.
-
-On Aion, the same fixture can discover OpenMPI from inside a PMIx job with
-only the matching compiler module loaded. Inside an allocation with two tasks,
-run `OMP_NUM_THREADS=2 srun --mpi=pmix -n2 -c2 easypp run --release -j2`.
-When MPI is missing, easypp checks visible Lmod modules without replacing
-modules already loaded. A plain build reports competing MPI providers if it
-cannot choose one from the current environment.
+On Aion, load `toolchain/gompi/2023b` and run `easypp run --release` from
+`tests/fixtures/mpi-openmp` inside a Slurm allocation. The fixture uses the MPI
+package exposed by the loaded stack and the selected compiler's OpenMP runtime.
+When MPI is missing, easypp checks visible Lmod modules while keeping the
+loaded toolchain active. A build reports competing MPI providers if it cannot
+choose one from the current environment.
 
 For CUDA projects in an Lmod environment, easypp looks for a visible CUDA
 module when it finds `.cu` sources and `nvcc` is missing. Build and run from
@@ -478,11 +472,30 @@ the GPU allocation to use automatic GPU architecture detection. At ULHPC,
 use an Iris GPU allocation for CUDA kernel execution.
 
 The [distributed Mandelbrot example](examples/hpc-fractal) combines Open MPI,
-OpenMP, and CUDA. For native `easypp run` inside a Slurm allocation, easypp
-generates `run.slurm` on the first run and reuses it on later runs. Projects
-that include `mpi.h` use the allocation's task count. The launcher defaults
-OpenMP threads to the CPUs allocated per task. Runs already inside a job step
-go straight to the program. Edit `run.slurm` to customize the launch.
+OpenMP, and CUDA. In a Slurm allocation, `easypp run` builds the selected
+executable once on a compute task, then launches it in a separate step.
+An executable that links MPI, including through an internal library, uses the
+allocation's task count. Other executables use one task. OpenMP defaults to
+the number of CPUs per task. easypp generates `run.slurm` on the first
+successful build for a Slurm run and reuses it on later runs. Edit that file to
+customize the application step.
+
+To run from a Slurm login node, add a `[slurm]` section to `hpc.conf`. For
+example, this requests one node and two tasks.
+
+```ini
+[slurm]
+nodes = 1
+tasks_per_node = 2
+cpus_per_task = 2
+time = 00:05:00
+```
+
+`easypp run` requests those resources via `salloc` when no allocation is active.
+Set `partition`, `qos`, `constraint`, or `gpus_per_node` if the site or program
+needs them. An existing allocation supplies the task and CPU counts. Without
+`[slurm]` or an active allocation, `easypp run` runs locally. Invoke easypp from
+the allocation shell to let it manage the build and launch steps.
 
 After a successful build that automatically loaded modules, easypp records
 the modules added during discovery in `hpc.conf`. Keep the site's base

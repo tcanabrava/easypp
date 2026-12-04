@@ -480,71 +480,199 @@ fn executable_names_cannot_collide_with_command_stamps() {
 fn slurm_runs_create_and_reuse_a_launcher() {
     use std::os::unix::fs::PermissionsExt;
 
+    if !have("pkg-config") {
+        return;
+    }
     let p = Project::temporary("slurm-launcher");
     p.write(
         "src/bin/probe.c",
         "/*\n#include <mpi.h>\n*/\n#include <string.h>\nint main(int argc, char **argv) { return argc != 2 || strcmp(argv[1], \"two words\"); }\n",
     );
     p.write(
+        "src/bin/parallel.c",
+        "#include \"parallel/parallel.h\"\nint main(void) { return run_parallel(); }\n",
+    );
+    p.write("src/libs/parallel/parallel.h", "int run_parallel(void);\n");
+    p.write(
+        "src/libs/parallel/parallel.c",
+        r#"#include <mpi.h>
+#include <stdio.h>
+#include <stdlib.h>
+int run_parallel(void) {
+    const char *rank = getenv("SLURM_PROCID");
+    if (!rank || !getenv("MPI_FIXTURE") || getenv("EASYPP_SLURM_PLAN")) return 1;
+    puts(rank);
+    return 0;
+}
+"#,
+    );
+    p.write("mpi/include/mpi.h", "/* synthetic MPI header */\n");
+    p.write(
+        "mpi/pkgconfig/ompi-c.pc",
+        &format!(
+            "Name: MPI fixture\nDescription: MPI fixture\nVersion: 1\nCflags: -I{}/mpi/include\n",
+            p.dir.display(),
+        ),
+    );
+    p.write(
+        "tools/lmod",
+        r#"#!/bin/sh
+set -eu
+case "$2 $3" in
+    '-t avail') printf 'mpi/OpenMPI/1\n' >&2 ;;
+    'load mpi/OpenMPI/1')
+        echo 'export LOADEDMODULES=mpi/OpenMPI/1 MPI_FIXTURE=1'
+        echo 'export PKG_CONFIG_PATH="$PWD/mpi/pkgconfig"'
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    p.write(
         "tools/srun",
         r#"#!/bin/sh
 set -eu
-printf '%s\n' "$OMP_NUM_THREADS" >> openmp-threads
+log="$EASYPP_SLURM_PHASE-options"
+printf 'step\n' >> "$log"
+tasks=1
 while [ "${1#--}" != "$1" ]; do
-    printf '%s\n' "$1" >> srun-options
+    printf '%s\n' "$1" >> "$log"
+    case "$1" in --ntasks=*) tasks=${1#*=} ;; esac
     shift
 done
-SLURM_STEP_ID=0 exec "$@"
+if [ "$EASYPP_SLURM_PHASE" = prepare ]; then
+    test "$tasks" -eq 1
+    SLURM_STEP_ID=0 SLURM_NTASKS=1 exec "$@"
+fi
+printf '%s\n' "$OMP_NUM_THREADS" >> openmp-threads
+rank=0
+while [ "$rank" -lt "$tasks" ]; do
+    SLURM_STEP_ID=1 SLURM_PROCID=$rank CC=/missing-compiler "$@"
+    rank=$((rank+1))
+done
 "#,
     );
-    fs::set_permissions(p.dir.join("tools/srun"), fs::Permissions::from_mode(0o755)).unwrap();
+    p.write(
+        "tools/salloc",
+        r#"#!/bin/sh
+set -eu
+while [ "${1#--}" != "$1" ]; do
+    printf '%s\n' "$1" >> salloc-options
+    case "$1" in
+        --ntasks=*) export SLURM_NTASKS=${1#*=} ;;
+        --cpus-per-task=*) export SLURM_CPUS_PER_TASK=${1#*=} ;;
+    esac
+    shift
+done
+SLURM_JOB_ID=456 exec "$@"
+"#,
+    );
+    for tool in ["lmod", "salloc", "srun"] {
+        fs::set_permissions(
+            p.dir.join("tools").join(tool),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
     let path = std::env::join_paths(
         std::iter::once(p.dir.join("tools"))
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let run = |slurm: bool| {
+    let run = |active_allocation: bool, args: &[&str]| {
         let mut command = Command::new(easypp());
         command
-            .args(["run", "--release", "--", "two words"])
+            .args(args)
             .current_dir(&p.dir)
             .env("PATH", &path)
-            .env("LMOD_CMD", p.dir.join("unused-lmod"))
+            .env("LMOD_CMD", p.dir.join("tools/lmod"))
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("no-system-mpi"))
+            .env_remove("PKG_CONFIG_PATH")
+            .env_remove("LOADEDMODULES")
             .env_remove("SLURM_JOB_ID")
             .env_remove("SLURM_STEP_ID")
+            .env_remove("SLURM_MPI_TYPE")
             .env_remove("PMIX_RANK")
             .env_remove("PMI_RANK")
             .env_remove("OMP_NUM_THREADS")
             .env_remove("EASYPP_SLURM_LAUNCHED");
-        if slurm {
+        if active_allocation {
             command
                 .env("SLURM_JOB_ID", "123")
                 .env("SLURM_NTASKS", "4")
                 .env("SLURM_CPUS_PER_TASK", "2");
         }
-        let result = command.output().unwrap();
-        assert!(result.status.success(), "{}", text(&result));
-        text(&result)
+        command.output().unwrap()
     };
 
-    run(false);
+    let serial = ["run", "--release", "probe", "--", "two words"];
+    let local = run(false, &serial);
+    assert!(local.status.success(), "{}", text(&local));
     assert!(!p.exists("run.slurm"));
-    let first = run(true);
+    p.remove("hpc.conf");
+    p.remove("build");
+    let profile = "[slurm]\nnodes = 2\ntasks_per_node = 2\ncpus_per_task = 3\ngpus_per_node = 1\npartition = interactive\nqos = debug\nconstraint = gpu\ntime = 00:05:00\n";
+    p.write("hpc.conf", profile);
+    let first = run(true, &serial);
+    assert!(first.status.success(), "{}", text(&first));
+    let first = text(&first);
     assert!(first.contains("Wrote run.slurm"), "{first}");
+    assert_eq!(first.matches("Compiling src/bin/probe.c").count(), 1);
+    assert!(!p.exists("salloc-options"));
     let launcher = fs::read_to_string(p.dir.join("run.slurm")).unwrap();
     let edited = format!("echo edited-launcher >&2\n{launcher}");
     p.write("run.slurm", &edited);
-    let second = run(true);
+    let second = run(false, &["run", "--release", "parallel"]);
+    assert!(second.status.success(), "{}", text(&second));
+    assert_eq!(String::from_utf8_lossy(&second.stdout), "0\n1\n2\n3\n");
+    let second = text(&second);
     assert!(second.contains("edited-launcher"), "{second}");
-    assert_eq!(fs::read_to_string(p.dir.join("run.slurm")).unwrap(), edited);
+    assert_eq!(second.matches("Compiling src/bin/parallel.c").count(), 1);
     assert_eq!(
-        fs::read_to_string(p.dir.join("srun-options")).unwrap(),
-        "--kill-on-bad-exit=1\n--cpus-per-task=2\n--nodes=1\n--ntasks=1\n".repeat(2)
+        first
+            .matches("Compiling src/libs/parallel/parallel.c")
+            .count()
+            + second
+                .matches("Compiling src/libs/parallel/parallel.c")
+                .count(),
+        1,
+        "{first}\n{second}"
+    );
+    assert_eq!(fs::read_to_string(p.dir.join("run.slurm")).unwrap(), edited);
+    assert_eq!(fs::read_to_string(p.dir.join("hpc.conf")).unwrap(), profile);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("salloc-options")).unwrap(),
+        "--nodes=2\n--ntasks=4\n--ntasks-per-node=2\n--cpus-per-task=3\n--gres=gpu:1\n--partition=interactive\n--qos=debug\n--constraint=gpu\n--time=00:05:00\n"
+    );
+    let build_steps = fs::read_to_string(p.dir.join("prepare-options")).unwrap();
+    assert_eq!(build_steps.matches("--ntasks=1\n").count(), 2);
+    let launch_steps = fs::read_to_string(p.dir.join("launch-options")).unwrap();
+    assert_eq!(
+        launch_steps,
+        concat!(
+            "step\n--kill-on-bad-exit=1\n--cpus-per-task=2\n--nodes=1\n--ntasks=1\n",
+            "step\n--kill-on-bad-exit=1\n--cpus-per-task=3\n--ntasks=4\n--mpi=pmix\n",
+        )
     );
     assert_eq!(
         fs::read_to_string(p.dir.join("openmp-threads")).unwrap(),
-        "2\n2\n"
+        "2\n3\n"
     );
+    p.write("src/bin/probe.c", "#error failed build\n");
+    let failure = run(true, &serial);
+    assert!(!failure.status.success(), "{}", text(&failure));
+    assert!(text(&failure).contains("failed build"));
+    assert_eq!(
+        fs::read_to_string(p.dir.join("launch-options")).unwrap(),
+        launch_steps
+    );
+    assert!(fs::read_dir(&p.dir).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".easypp-slurm-")
+    }));
 }
 
 #[test]

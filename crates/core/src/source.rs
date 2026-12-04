@@ -159,6 +159,8 @@ pub fn uses_mpi(root: &Path) -> bool {
         })
 }
 
+pub const MPI_PACKAGES: &[&str] = &["ompi-c", "ompi", "ompi-cxx", "mpich", "mpi"];
+
 fn include_operand_end(prefix: &str, text: &str) -> Option<usize> {
     let end = match text.as_bytes().first()? {
         b'"' => '"',

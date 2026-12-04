@@ -45,8 +45,16 @@ pub enum SysDep {
 /// older rules are thrown away (it is part of the fingerprint).
 const RULES_VERSION: u32 = 10; // 10: CUDA runtime header classification
 
-/// What `includes()` reports for a `#pragma omp` line.
 impl SysDep {
+    /// Whether this dependency supplies an MPI implementation.
+    pub fn is_mpi(&self) -> bool {
+        match self {
+            Self::Pkg(name) => easypp_core::source::MPI_PACKAGES.contains(&name.as_str()),
+            Self::Lib { name, .. } => matches!(name.as_str(), "mpi" | "mpich"),
+            _ => false,
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             SysDep::Pkg(name) if crate::conan::provides(name) => format!("{name} (Conan)"),
@@ -388,8 +396,8 @@ impl System {
 
     fn lookup(&self, include: &str) -> Option<SysDep> {
         if include == "mpi.h"
-            && let Some(dep) = ["ompi-c", "ompi", "ompi-cxx", "mpich", "mpi"]
-                .into_iter()
+            && let Some(dep) = easypp_core::source::MPI_PACKAGES
+                .iter()
                 .find_map(|name| self.package(name))
         {
             return Some(dep);
