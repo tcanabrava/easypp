@@ -466,6 +466,9 @@ module when it finds `.cu` sources and `nvcc` is missing. Build and run from
 the GPU allocation to use automatic GPU architecture detection. At ULHPC,
 use an Iris GPU allocation for CUDA kernel execution.
 
+The [distributed Mandelbrot example](examples/hpc-fractal) combines Open MPI,
+OpenMP, and CUDA and includes a Slurm batch launcher.
+
 After a successful build that automatically loaded modules, easypp records
 the modules added during discovery in `hpc.conf`. Keep the site's base
 toolchain available when replaying the file. Edit the listed modules to
