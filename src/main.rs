@@ -11,6 +11,7 @@ mod export;
 mod firmware;
 mod generated;
 mod hints;
+mod hpc;
 mod install;
 mod kde;
 mod kernel;
@@ -103,6 +104,15 @@ fn run() -> Result<ExitCode, String> {
         });
     }
     let root = project::find_root(&invoked_from)?;
+    if opts.cross.is_none()
+        && opts.board.is_none()
+        && matches!(
+            action,
+            Actions::Build | Actions::Run(_) | Actions::Test(_) | Actions::Debug(_)
+        )
+    {
+        hpc::resolve_mpi(&root)?;
+    }
     std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
 
     if opts.cross.is_some() {

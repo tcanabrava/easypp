@@ -975,6 +975,16 @@ fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     entries
 }
 
+pub(crate) fn uses_mpi(root: &Path) -> bool {
+    [BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR]
+        .into_iter()
+        .flat_map(|dir| walk(&root.join(dir)))
+        .filter(|file| Lang::of(file).is_some() || crate::hints::is_header(file))
+        .any(|file| {
+            fs::read_to_string(file).is_ok_and(|source| includes(&source).contains(&"mpi.h"))
+        })
+}
+
 /// All files under `dir`, recursively, sorted.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();

@@ -260,7 +260,7 @@ fn declares_class(text: &str, class: &str) -> bool {
     })
 }
 
-fn is_header(path: &Path) -> bool {
+pub(crate) fn is_header(path: &Path) -> bool {
     crate::project::Lang::of(path).is_none()
 }
 

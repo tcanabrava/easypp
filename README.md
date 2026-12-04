@@ -454,6 +454,13 @@ with `OMP_NUM_THREADS=2 srun --mpi=pmix -n2 -c2 build/release/bin/hybrid`.
 The fixture uses the MPI package exposed by the loaded stack and the selected
 compiler's OpenMP runtime.
 
+On Aion, the same fixture can discover OpenMPI from inside a PMIx job with
+only the matching compiler module loaded. Inside an allocation with two tasks,
+run `OMP_NUM_THREADS=2 srun --mpi=pmix -n2 -c2 easypp run --release -j2`.
+When MPI is missing, easypp checks visible Lmod modules without replacing
+modules already loaded. A plain build reports competing MPI providers if it
+cannot choose one from the current environment.
+
 For x86-64 Linux, the [EasyBuild recipe](packaging/easybuild/easypp-0.1.0.eb)
 installs a prebuilt easypp and generates a module. This also works on clusters
 whose Rust modules are too old to build easypp. Prepare the archive on a Linux
