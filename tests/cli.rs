@@ -481,12 +481,13 @@ fn slurm_runs_create_and_reuse_a_launcher() {
     let p = Project::temporary("slurm-launcher");
     p.write(
         "src/bin/probe.c",
-        "#include <string.h>\nint main(int argc, char **argv) { return argc != 2 || strcmp(argv[1], \"two words\"); }\n",
+        "/*\n#include <mpi.h>\n*/\n#include <string.h>\nint main(int argc, char **argv) { return argc != 2 || strcmp(argv[1], \"two words\"); }\n",
     );
     p.write(
         "tools/srun",
         r#"#!/bin/sh
 set -eu
+printf '%s\n' "$OMP_NUM_THREADS" >> openmp-threads
 while [ "${1#--}" != "$1" ]; do
     printf '%s\n' "$1" >> srun-options
     shift
@@ -511,6 +512,7 @@ SLURM_STEP_ID=0 exec "$@"
             .env_remove("SLURM_STEP_ID")
             .env_remove("PMIX_RANK")
             .env_remove("PMI_RANK")
+            .env_remove("OMP_NUM_THREADS")
             .env_remove("EASYPP_SLURM_LAUNCHED");
         if slurm {
             command
@@ -536,6 +538,10 @@ SLURM_STEP_ID=0 exec "$@"
     assert_eq!(
         fs::read_to_string(p.dir.join("srun-options")).unwrap(),
         "--kill-on-bad-exit=1\n--cpus-per-task=2\n--nodes=1\n--ntasks=1\n".repeat(2)
+    );
+    assert_eq!(
+        fs::read_to_string(p.dir.join("openmp-threads")).unwrap(),
+        "2\n2\n"
     );
 }
 

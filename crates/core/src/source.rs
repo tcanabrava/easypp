@@ -50,17 +50,40 @@ pub fn needs_moc(line: &str) -> bool {
         .any(|m| line.starts_with(m))
 }
 
+fn directive(line: &str) -> Option<&str> {
+    line.trim_start().strip_prefix('#').map(str::trim_start)
+}
+
+fn after_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(keyword)?;
+    (!rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')).then(|| rest.trim_start())
+}
+
 /// Extracts the targets of `#include "..."` and `#include <...>` lines,
 /// skipping blocks that are certainly off on this platform (`#ifdef _WIN32`,
 /// `#if 0`; see [`crate::cond`]). Also reports, once per file each: a
 /// `#pragma omp` line as [`OPENMP_PRAGMA`], a Q_OBJECT-style line as
 /// [`MOC_MARKER`], and `#include MACRO` as [`MACRO_INCLUDE`].
-pub fn includes(text: &str) -> Vec<&str> {
+pub fn includes(text: &str) -> Vec<String> {
+    let spliced;
+    let text = if text.contains("\\\n") || text.contains("\\\r\n") {
+        spliced = text.replace("\\\r\n", "").replace("\\\n", "");
+        spliced.as_str()
+    } else {
+        text
+    };
+    let masked;
+    let text = if text.contains("/*") || text.contains("R\"") {
+        masked = mask_source(text, true);
+        masked.as_str()
+    } else {
+        text
+    };
     let mut conditions = Conditions::default();
     let (mut openmp, mut moc, mut macro_include, mut main) = (false, false, false, false);
-    let mut out: Vec<&str> = Vec::new();
+    let mut out = Vec::new();
     for line in text.lines() {
-        let directive = line.trim_start().strip_prefix('#').map(str::trim_start);
+        let directive = directive(line);
         if let Some(directive) = directive
             && conditions.directive(directive)
         {
@@ -74,16 +97,16 @@ pub fn includes(text: &str) -> Vec<&str> {
             main = main || defines_main(line);
             continue;
         };
-        if let Some(pragma) = directive.strip_prefix("pragma")
-            && pragma.trim_start().starts_with("omp")
+        if after_keyword(directive, "pragma")
+            .and_then(|pragma| after_keyword(pragma, "omp"))
+            .is_some()
         {
             openmp = true;
             continue;
         }
-        let Some(rest) = directive.strip_prefix("include") else {
+        let Some(rest) = after_keyword(directive, "include") else {
             continue;
         };
-        let rest = rest.trim_start();
         let close = match rest.chars().next() {
             Some('"') => '"',
             Some('<') => '>',
@@ -95,20 +118,20 @@ pub fn includes(text: &str) -> Vec<&str> {
         };
         let rest = &rest[1..];
         if let Some(end) = rest.find(close) {
-            out.push(&rest[..end]);
+            out.push(rest[..end].to_owned());
         }
     }
     if openmp {
-        out.push(OPENMP_PRAGMA);
+        out.push(OPENMP_PRAGMA.into());
     }
     if moc {
-        out.push(MOC_MARKER);
+        out.push(MOC_MARKER.into());
     }
     if macro_include {
-        out.push(MACRO_INCLUDE);
+        out.push(MACRO_INCLUDE.into());
     }
     if main {
-        out.push(DEFINES_MAIN);
+        out.push(DEFINES_MAIN.into());
     }
     out
 }
@@ -131,8 +154,22 @@ pub fn uses_mpi(root: &Path) -> bool {
     project_sources(root)
         .filter(|file| Lang::of(file).is_some() || is_header(file))
         .any(|file| {
-            fs::read_to_string(file).is_ok_and(|source| includes(&source).contains(&"mpi.h"))
+            fs::read_to_string(file)
+                .is_ok_and(|source| includes(&source).iter().any(|header| header == "mpi.h"))
         })
+}
+
+fn include_operand_end(prefix: &str, text: &str) -> Option<usize> {
+    let end = match text.as_bytes().first()? {
+        b'"' => '"',
+        b'<' => '>',
+        _ => return None,
+    };
+    let prefix = directive(prefix.rsplit('\n').next()?)?.trim_end();
+    if prefix != "include" {
+        return None;
+    }
+    text.lines().next()?.get(1..)?.find(end).map(|i| i + 2)
 }
 
 fn in_number(prefix: &str) -> bool {
@@ -145,9 +182,18 @@ fn in_number(prefix: &str) -> bool {
 }
 
 /// Preserve newlines and quoted import operands while masking other literals.
-pub fn mask_comments_and_literals(mut text: &str) -> String {
+pub fn mask_comments_and_literals(text: &str) -> String {
+    mask_source(text, false)
+}
+
+fn mask_source(mut text: &str, keep_includes: bool) -> String {
     let mut output = String::with_capacity(text.len());
     while !text.is_empty() {
+        if keep_includes && let Some(end) = include_operand_end(&output, text) {
+            output.push_str(&text[..end]);
+            text = &text[end..];
+            continue;
+        }
         let comment = text.starts_with("//") || text.starts_with("/*");
         let end = if text.starts_with("//") {
             text.find('\n').unwrap_or(text.len())
@@ -208,7 +254,7 @@ mod tests {
         let text =
             "#include <cstdio>\n  #pragma omp parallel for\n#pragma once\n# pragma  omp simd\n";
         assert_eq!(includes(text), vec!["cstdio", OPENMP_PRAGMA]);
-        assert_eq!(includes("#pragma once\n"), Vec::<&str>::new());
+        assert!(includes("#pragma once\n").is_empty());
     }
 
     #[test]
@@ -221,11 +267,53 @@ mod tests {
     }
 
     #[test]
+    fn ignores_directives_and_entry_points_inside_comments_or_literals() {
+        let text = r#"
+/*
+#include <mpi.h>
+#pragma omp parallel
+Q_OBJECT
+int main() {}
+*/
+const char* description = R"example(
+#include <omp.h>
+#if 0
+)example";
+/* a comment */ #include /* another */ "real.hpp"
+#include <dir//nested.hpp>
+#if 0 /* an inactive block */
+#include "disabled.hpp"
+#endif
+"#;
+        assert_eq!(includes(text), vec!["real.hpp", "dir//nested.hpp"]);
+    }
+
+    #[test]
+    fn matches_directive_names_as_tokens() {
+        let text = "#include_next <vector>\n#pragma ompx parallel\n#include<actual.h>\n";
+        assert_eq!(includes(text), vec!["actual.h"]);
+    }
+
+    #[test]
+    fn splices_continued_includes_and_line_comments() {
+        let text = concat!(
+            "#include \\\r\n",
+            "  \"project.hpp\"\n",
+            "// example \\\n",
+            "#include <mpi.h>\n",
+        );
+        assert_eq!(includes(text), ["project.hpp"]);
+    }
+
+    #[test]
     fn reports_main() {
-        assert!(includes("int main(int argc, char** argv)\n{").contains(&DEFINES_MAIN));
-        assert!(includes("int main (void) {").contains(&DEFINES_MAIN));
-        assert!(includes("static int\nmain (int argc)\n").contains(&DEFINES_MAIN));
-        assert!(!includes("int mainloop(void);\n// int main()\n").contains(&DEFINES_MAIN));
+        assert_eq!(
+            includes("int main(int argc, char** argv)\n{"),
+            [DEFINES_MAIN]
+        );
+        assert_eq!(includes("int main (void) {"), [DEFINES_MAIN]);
+        assert_eq!(includes("static int\nmain (int argc)\n"), [DEFINES_MAIN]);
+        assert!(includes("int mainloop(void);\n// int main()\n").is_empty());
     }
 
     #[test]

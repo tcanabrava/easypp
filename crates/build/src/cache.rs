@@ -27,8 +27,8 @@ use std::task::{Context, Poll, Waker};
 use std::time::UNIX_EPOCH;
 use turso::{Connection, Database, Value};
 
-/// Bump when the tables below change; older caches are recreated.
-const SCHEMA_VERSION: &str = "5"; // 2: omp; 3: Q_OBJECT; 4: #if, macro includes; 5: main()
+/// Bump when the tables or the saved source-scan results change.
+const SCHEMA_VERSION: &str = "6"; // Skip comments and literals during include discovery.
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -456,8 +456,7 @@ mod tests {
 
     #[test]
     fn round_trips_a_snapshot_and_answers() {
-        let dir = std::env::temp_dir().join(format!("easypp-cache-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
 
         let snapshot = Snapshot {
             include_dirs: vec!["/nonexistent/include".into()],
@@ -485,17 +484,34 @@ mod tests {
         let system = System::new(snapshot.clone(), headers.clone(), HashMap::new());
 
         {
-            let mut cache = Cache::open(&dir).unwrap();
+            let mut cache = Cache::open(dir.path()).unwrap();
             cache.redetected = true;
             cache.save(&system, IncludeIndex::default()).unwrap();
         }
-        let mut cache = Cache::open(&dir).unwrap();
+        let mut cache = Cache::open(dir.path()).unwrap();
         let (fingerprint, stored) = cache.stored.clone().unwrap();
         assert_eq!(stored, snapshot);
         assert_eq!(fingerprint, snapshot.fingerprint());
         let loaded = cache.system(None);
         assert!(!cache.redetected());
         assert_eq!(loaded.answers().0, headers);
-        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn clears_obsolete_scan_results_without_losing_cuda_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let cache = Cache::open(dir.path()).unwrap();
+            cache
+                .exec(
+                    "UPDATE meta SET value = '5' WHERE key = 'schema';
+                     INSERT INTO sources VALUES ('src/probe.cpp', 1, 1, 'mpi.h');",
+                )
+                .unwrap();
+            cache.save_cuda_architecture("sm_70").unwrap();
+        }
+        let mut cache = Cache::open(dir.path()).unwrap();
+        assert!(cache.take_index().entries.is_empty());
+        assert_eq!(cache.cuda_architecture().unwrap().as_deref(), Some("sm_70"));
     }
 }

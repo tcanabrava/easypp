@@ -728,9 +728,7 @@ impl Resolver {
     }
 
     fn file_includes(&self, canonical: &Path) -> Vec<String> {
-        self.index.borrow_mut().includes(canonical, |text| {
-            includes(text).into_iter().map(String::from).collect()
-        })
+        self.index.borrow_mut().includes(canonical, includes)
     }
 
     /// The library that has `include` as a file, when it was written without
