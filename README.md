@@ -466,6 +466,26 @@ module when it finds `.cu` sources and `nvcc` is missing. Build and run from
 the GPU allocation to use automatic GPU architecture detection. At ULHPC,
 use an Iris GPU allocation for CUDA kernel execution.
 
+After a successful build that automatically loaded modules, easypp records
+the modules added during discovery in `hpc.conf`. Keep the site's base
+toolchain available when replaying the file. Edit the listed modules to
+choose a different provider. easypp uses an existing file for builds and runs
+and preserves your edits.
+
+```ini
+[lmod]
+mpi/OpenMPI/4.1.6-GCC-13.2.0
+system/CUDA/12.6.0
+
+[easybuild]
+```
+
+For modules you want EasyBuild to provision, list the exact `.eb` recipe
+filenames in `[easybuild]` and their resulting module names in `[lmod]`.
+If the module stack cannot be loaded, easypp runs an EasyBuild dry run and
+builds the recipes in `EASYBUILD_PREFIX` (default `~/.local/easybuild`).
+EasyBuild must be available in the invoking environment.
+
 For x86-64 Linux, the [EasyBuild recipe](packaging/easybuild/easypp-0.1.0.eb)
 installs a prebuilt easypp and generates a module. This also works on clusters
 whose Rust modules are too old to build easypp. Prepare the archive on a Linux

@@ -3,6 +3,57 @@ use std::collections::BTreeSet;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::{fs, io};
+
+const CONFIG: &str = "hpc.conf";
+
+const REPLAY: &str = r#"
+lmod() {
+    local changes
+    changes=$("$LMOD_CMD" bash "$@") && eval "$changes"
+}
+load_modules() {
+    local name
+    for name in "${modules[@]}"; do
+        if [[ ":${LOADEDMODULES-}:" != *":$name:"* ]]; then
+            printf '     Loading %s (hpc.conf)\n' "$name" >&2
+            lmod load "$name" || return 1
+        fi
+    done
+    for name in "${modules[@]}"; do
+        if [[ ":${LOADEDMODULES-}:" != *":$name:"* ]]; then
+            printf 'error: %s from hpc.conf is not active after loading the stack\n' "$name" >&2
+            return 1
+        fi
+    done
+}
+modules=()
+recipes=()
+while [[ $1 != -- ]]; do modules+=("$1"); shift; done
+shift
+while [[ $1 != -- ]]; do recipes+=("$1"); shift; done
+shift
+if (( ${#recipes[@]} )); then
+    prefix=${EASYBUILD_PREFIX:-${HOME:+$HOME/.local/easybuild}}
+    if [[ $prefix != /* ]]; then
+        echo 'error: set EASYBUILD_PREFIX or HOME to an absolute path for hpc.conf recipes' >&2
+        exit 1
+    fi
+    module_root=$prefix/modules
+    if [[ -d $module_root/all ]]; then lmod use "$module_root/all" || exit 1; fi
+    if ! (load_modules) >/dev/null 2>&1; then
+        if ! command -v eb >/dev/null; then
+            echo 'error: load EasyBuild to provision the recipes listed in hpc.conf' >&2
+            exit 1
+        fi
+        eb --robot --dry-run --prefix="$prefix" --installpath-modules="$module_root" --suffix-modules-path=all "${recipes[@]}" || exit 1
+        eb --robot --prefix="$prefix" --installpath-modules="$module_root" --suffix-modules-path=all "${recipes[@]}" || exit 1
+        lmod use "$module_root/all" || exit 1
+    fi
+fi
+load_modules || { echo 'error: cannot apply the module stack in hpc.conf' >&2; exit 1; }
+exec "$@"
+"#;
 
 const LOAD: &str = r#"
 module_name=$1
@@ -26,8 +77,94 @@ else
     "$found" || exit 1
 fi
 if (( $# == 0 )); then exit 0; fi
+project_root=$1
+shift
+if [[ ${EASYPP_HPC_PROJECT-} != "$project_root" ]]; then
+    export EASYPP_HPC_PROJECT=$project_root
+    unset EASYPP_HPC_MODULES
+fi
+IFS=: read -r -a loaded <<< "${LOADEDMODULES-}"
+for current in "${loaded[@]}"; do
+    if [[ ":$before:" != *":$current:"* ]]; then
+        EASYPP_HPC_MODULES=${EASYPP_HPC_MODULES:+$EASYPP_HPC_MODULES:}$current
+    fi
+done
+export EASYPP_HPC_MODULES
 exec "$@"
 "#;
+
+#[derive(Default)]
+struct Config {
+    modules: Vec<String>,
+    recipes: Vec<String>,
+}
+
+fn valid_name(name: &str) -> bool {
+    name.split('/').all(|part| {
+        part.as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))
+    })
+}
+
+impl Config {
+    fn parse(text: &str) -> Result<Self, String> {
+        let mut config = Self::default();
+        let mut section = "";
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if matches!(line, "[lmod]" | "[easybuild]") {
+                section = line;
+                continue;
+            }
+            let entries = match section {
+                "[lmod]" if valid_name(line) && line.contains('/') => &mut config.modules,
+                "[easybuild]"
+                    if valid_name(line) && !line.contains('/') && line.ends_with(".eb") =>
+                {
+                    &mut config.recipes
+                }
+                _ => return Err(format!("{CONFIG}:{}: invalid entry {line:?}", index + 1)),
+            };
+            if !entries.iter().any(|entry| entry == line) {
+                entries.push(line.to_owned());
+            }
+        }
+        if !config.recipes.is_empty() && config.modules.is_empty() {
+            return Err(format!(
+                "{CONFIG} needs the modules produced by its recipes in [lmod]"
+            ));
+        }
+        Ok(config)
+    }
+
+    fn replay(&self, lmod: Option<&std::ffi::OsStr>) -> Result<(), String> {
+        let loaded = std::env::var("LOADEDMODULES").unwrap_or_default();
+        if self
+            .modules
+            .iter()
+            .all(|name| loaded.split(':').any(|item| item == name))
+        {
+            return Ok(());
+        }
+        if lmod.is_none() {
+            return Err(format!("{CONFIG} requires an initialized Lmod environment"));
+        }
+        let mut command = shell(REPLAY);
+        command
+            .args(&self.modules)
+            .arg("--")
+            .args(&self.recipes)
+            .arg("--");
+        reexec(&mut command)
+    }
+}
 
 fn shell(script: &str) -> Command {
     let mut command = Command::new("bash");
@@ -45,13 +182,39 @@ fn reexec(command: &mut Command) -> Result<(), String> {
     Err(format!("cannot prepare the HPC environment: {error}"))
 }
 
+pub fn record(root: &Path) -> Result<(), String> {
+    if std::env::var_os("EASYPP_HPC_PROJECT").as_deref() != Some(root.as_os_str()) {
+        return Ok(());
+    }
+    let modules = std::env::var("EASYPP_HPC_MODULES").unwrap_or_default();
+    if modules.is_empty()
+        || !modules
+            .split(':')
+            .all(|name| valid_name(name) && name.contains('/'))
+    {
+        return Ok(());
+    }
+    let content = format!("[lmod]\n{}\n\n[easybuild]\n", modules.replace(':', "\n"));
+    match crate::generated::publish(&root.join(CONFIG), &content, false) {
+        Ok(()) => crate::ui::status("Wrote", CONFIG),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(error) => return Err(format!("cannot write {CONFIG}: {error}")),
+    }
+    Ok(())
+}
+
 pub fn resolve(root: &Path) -> Result<(), String> {
     let lmod = std::env::var_os("LMOD_CMD").filter(|p| Path::new(p).is_absolute());
+    match fs::read_to_string(root.join(CONFIG)) {
+        Ok(text) => return Config::parse(&text)?.replay(lmod.as_deref()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(format!("cannot read {CONFIG}: {error}")),
+    }
     let Some(lmod) = lmod else {
         return Ok(());
     };
     if crate::project::uses_cuda(root) && !crate::system::in_path("nvcc") {
-        return resolve_module(&lmod, "CUDA", &["CUDA"]);
+        return resolve_module(root, &lmod, "CUDA", &["CUDA"]);
     }
     if !crate::project::uses_mpi(root)
         || ["ompi-c", "ompi", "ompi-cxx", "mpich", "mpi"]
@@ -76,10 +239,11 @@ pub fn resolve(root: &Path) -> Result<(), String> {
         } else {
             &["OpenMPI", "MPICH"]
         };
-    resolve_module(&lmod, "MPI", packages)
+    resolve_module(root, &lmod, "MPI", packages)
 }
 
 fn resolve_module(
+    root: &Path,
     lmod: &std::ffi::OsStr,
     kind: &str,
     packages: &[&str],
@@ -139,5 +303,5 @@ fn resolve_module(
         });
     };
     crate::ui::status("Loading", module);
-    reexec(&mut load(module))
+    reexec(load(module).arg(root))
 }

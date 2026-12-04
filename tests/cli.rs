@@ -475,6 +475,125 @@ fn executable_names_cannot_collide_with_command_stamps() {
 }
 
 #[test]
+fn saves_and_replays_hpc_module_choices() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("hpc-config");
+    p.write(
+        "src/bin/check.cpp",
+        "#include <mpi.h>\nint main() { return VALUE != EXPECTED; }\n",
+    );
+    p.write("first/include/mpi.h", "#define VALUE 1\n");
+    p.write("second/include/mpi.h", "#define VALUE 2\n");
+    for package in ["first", "second"] {
+        let directory = p.dir.join(package);
+        p.write(
+            &format!("{package}/pkgconfig/ompi-c.pc"),
+            &format!(
+                "Name: MPI fixture\nDescription: MPI fixture\nVersion: 1\nCflags: -I{}/include\n",
+                directory.display()
+            ),
+        );
+    }
+    p.write(
+        "tools/lmod",
+        r#"#!/bin/bash
+set -eu
+case "$2 $3" in
+    '-t avail')
+        if [[ $4 == OpenMPI ]]; then echo 'mpi/OpenMPI/1' >&2; fi
+        ;;
+    'load mpi/OpenMPI/1')
+        echo 'export LOADEDMODULES=mpi/OpenMPI/1'
+        echo 'export PKG_CONFIG_PATH="$PWD/first/pkgconfig"'
+        ;;
+    'load mpi/OpenMPI/2')
+        echo 'export LOADEDMODULES=mpi/OpenMPI/2'
+        echo 'export PKG_CONFIG_PATH="$PWD/second/pkgconfig"'
+        ;;
+    'use '*)
+        printf 'export MODULEPATH=%q\n' "$3"
+        ;;
+    'load mpi/OpenMPI/3')
+        test -f "${MODULEPATH-}/provisioned"
+        echo 'export LOADEDMODULES=mpi/OpenMPI/3'
+        echo 'export PKG_CONFIG_PATH="$PWD/second/pkgconfig"'
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    fs::set_permissions(p.dir.join("tools/lmod"), fs::Permissions::from_mode(0o755)).unwrap();
+    p.write(
+        "tools/eb",
+        r#"#!/bin/sh
+set -eu
+for arg do
+    if [ "$arg" = --dry-run ]; then
+        echo dry-run >> easybuild-calls
+        exit 0
+    fi
+done
+echo install >> easybuild-calls
+mkdir -p "$EASYBUILD_PREFIX/modules/all"
+touch "$EASYBUILD_PREFIX/modules/all/provisioned"
+"#,
+    );
+    fs::set_permissions(p.dir.join("tools/eb"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |expected| {
+        Command::new(easypp())
+            .args(["run", "--release"])
+            .current_dir(&p.dir)
+            .env("LMOD_CMD", p.dir.join("tools/lmod"))
+            .env("PATH", &path)
+            .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
+            .env_remove("LOADEDMODULES")
+            .env_remove("MODULEPATH")
+            .env_remove("PKG_CONFIG_PATH")
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("missing"))
+            .env("CPPFLAGS", format!("-DEXPECTED={expected}"))
+            .output()
+            .unwrap()
+    };
+    let first = run(1);
+    assert!(first.status.success(), "{}", text(&first));
+    let generated = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
+    assert_eq!(generated, "[lmod]\nmpi/OpenMPI/1\n\n[easybuild]\n");
+
+    let edited = "# use a different installation\n[lmod]\nmpi/OpenMPI/2\n\n[easybuild]\n";
+    p.write("hpc.conf", edited);
+    let replayed = run(2);
+    assert!(replayed.status.success(), "{}", text(&replayed));
+    assert_eq!(fs::read_to_string(p.dir.join("hpc.conf")).unwrap(), edited);
+
+    p.write(
+        "hpc.conf",
+        "[lmod]\nmpi/OpenMPI/3\n\n[easybuild]\nOpenMPI-3.eb\n",
+    );
+    for _ in 0..2 {
+        let provisioned = run(2);
+        assert!(provisioned.status.success(), "{}", text(&provisioned));
+    }
+    assert_eq!(
+        fs::read_to_string(p.dir.join("easybuild-calls")).unwrap(),
+        "dry-run\ninstall\n"
+    );
+
+    p.write("hpc.conf", "[lmod]\n../unsafe\n");
+    let invalid = run(2);
+    assert!(!invalid.status.success());
+    assert!(text(&invalid).contains("hpc.conf:2: invalid entry"));
+}
+
+#[test]
 fn host_builds_follow_compilers_and_flags_from_the_environment() {
     if !have("gcc") || !have("g++") {
         return;

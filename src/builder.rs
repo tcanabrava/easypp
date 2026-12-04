@@ -392,7 +392,8 @@ impl<'a> BuildPlan<'a> {
 
 /// Builds every library plus the given executables.
 pub fn build(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(), String> {
-    build_targets(project, opts, targets, None)
+    build_targets(project, opts, targets, None)?;
+    crate::hpc::record(&project.root)
 }
 
 pub(crate) fn build_guest_program(
