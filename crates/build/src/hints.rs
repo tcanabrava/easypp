@@ -4,7 +4,10 @@
 //! computed from what easypp knows about the project.
 
 use crate::project::Project;
-use easypp_core::source::is_header;
+use easypp_core::{
+    layout::{BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, walk_all},
+    source::is_header,
+};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -295,26 +298,16 @@ fn defines(text: &str, name: &str) -> bool {
 /// The project's files, third-party included, with their text.
 fn project_files(project: &Project) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
-    let mut stack: Vec<PathBuf> = ["src/libs", "src/bin", "src/tests", "src/thirdparty"]
-        .iter()
-        .map(|d| project.root.join(d))
-        .collect();
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if let Ok(text) = fs::read_to_string(&path) {
+    for dir in [LIBS_DIR, BIN_DIR, TESTS_DIR, THIRDPARTY_DIR] {
+        walk_all(&project.root.join(dir), |path, _| {
+            if let Ok(text) = fs::read_to_string(&path) {
                 let shown = path
                     .strip_prefix(&project.root)
                     .unwrap_or(&path)
                     .to_path_buf();
                 out.push((shown, text));
             }
-        }
+        });
     }
     out.sort();
     out

@@ -4,7 +4,13 @@
 //! editor (clangd) formats and lints exactly like the commands do.
 
 use easypp_build::{builder, project::Project};
-use easypp_core::{options::Options, parallel, process, source::Lang, ui};
+use easypp_core::{
+    layout::{BIN_DIR, LIBS_DIR, TESTS_DIR, walk_all},
+    options::Options,
+    parallel, process,
+    source::Lang,
+    ui,
+};
 use easypp_deps::qt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -72,20 +78,8 @@ fn own_warnings(output: &str) -> (String, usize) {
 /// The project's own C/C++ files (not third-party, not generated).
 fn own_files(root: &Path, sources_only: bool) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let mut stack: Vec<PathBuf> = ["src/libs", "src/bin", "src/tests"]
-        .iter()
-        .map(|d| root.join(d))
-        .collect();
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-                continue;
-            }
+    for dir in [LIBS_DIR, BIN_DIR, TESTS_DIR] {
+        walk_all(&root.join(dir), |path, _| {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             let source = Lang::of(&path).is_some();
             let header = matches!(
@@ -95,7 +89,7 @@ fn own_files(root: &Path, sources_only: bool) -> Vec<PathBuf> {
             if source || (!sources_only && header) {
                 out.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
             }
-        }
+        });
     }
     out.sort();
     out

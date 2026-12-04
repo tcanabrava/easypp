@@ -11,8 +11,7 @@
 //! needs no platform-specific API and is cheap for projects this size.
 
 use easypp_build::{builder, project};
-use easypp_core::{options::Options, ui};
-use std::fs;
+use easypp_core::{layout::walk_all, options::Options, ui};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -68,22 +67,9 @@ fn regenerate(root: &Path, opts: &Options, first: bool) {
 
 /// Every file under `dir` with its modification time and size, sorted.
 fn listing(dir: &Path) -> Listing {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() {
-                stack.push(path);
-            } else {
-                out.push((path, meta.modified().ok(), meta.len()));
-            }
-        }
-    }
-    out.sort();
-    out
+    let mut files = Vec::new();
+    walk_all(dir, |path, meta| {
+        files.push((path, meta.modified().ok(), meta.len()));
+    });
+    files
 }

@@ -1,7 +1,8 @@
 //! Project directories, root discovery, and the shared project lock.
 
 use crate::ui;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File, Metadata, TryLockError};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub const BUILD_DIR: &str = "build";
@@ -44,27 +45,89 @@ pub fn find_root(start: &Path) -> Result<PathBuf, String> {
 
 /// Direct children of `dir`, sorted, skipping hidden entries. Empty if `dir` is missing.
 pub fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
+    entries(dir, false)
+}
+
+fn entries(dir: &Path, include_hidden: bool) -> Vec<PathBuf> {
     let Ok(read) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut entries: Vec<PathBuf> = read
         .filter_map(|e| e.ok())
-        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter(|e| include_hidden || !e.file_name().to_string_lossy().starts_with('.'))
         .map(|e| e.path())
         .collect();
     entries.sort();
     entries
 }
 
-/// All files under `dir`, recursively, sorted.
+/// Visible files under `dir`, recursively, sorted.
 pub fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for entry in sorted_entries(dir) {
-        if entry.is_dir() {
-            out.extend(walk(&entry));
-        } else {
-            out.push(entry);
+    walk_files(dir, false, &mut |path, _| out.push(path));
+    out
+}
+
+/// Visit files under `dir`, including hidden entries, in sorted order.
+pub fn walk_all(dir: &Path, mut visit: impl FnMut(PathBuf, Metadata)) {
+    walk_files(dir, true, &mut visit);
+}
+
+fn walk_files(dir: &Path, include_hidden: bool, visit: &mut impl FnMut(PathBuf, Metadata)) {
+    if let Ok(metadata) = fs::metadata(dir)
+        && metadata.is_dir()
+    {
+        collect_files(dir, &metadata, include_hidden, &mut Vec::new(), visit);
+    }
+}
+
+fn collect_files(
+    dir: &Path,
+    metadata: &Metadata,
+    include_hidden: bool,
+    ancestors: &mut Vec<(u64, u64)>,
+    visit: &mut impl FnMut(PathBuf, Metadata),
+) {
+    // Detect a cycle on this branch while allowing two aliases to the same
+    // directory to keep their distinct paths.
+    let identity = (metadata.dev(), metadata.ino());
+    if ancestors.contains(&identity) {
+        return;
+    }
+    ancestors.push(identity);
+    for entry in entries(dir, include_hidden) {
+        if let Ok(metadata) = fs::metadata(&entry) {
+            if metadata.is_dir() {
+                collect_files(&entry, &metadata, include_hidden, ancestors, visit);
+            } else if metadata.is_file() {
+                visit(entry, metadata);
+            }
         }
     }
-    out
+    ancestors.pop();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn skips_directory_cycles_and_keeps_noncyclic_aliases() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("project");
+        let sources = root.join("sources");
+        let external = fixture.path().join("external");
+        fs::create_dir_all(&sources).unwrap();
+        fs::create_dir(&external).unwrap();
+        fs::write(sources.join("test.cpp"), "").unwrap();
+        fs::write(external.join("test.hpp"), "").unwrap();
+        symlink(&root, sources.join("parent")).unwrap();
+        symlink(&external, root.join("alias")).unwrap();
+
+        assert_eq!(
+            walk(&root),
+            [root.join("alias/test.hpp"), sources.join("test.cpp")]
+        );
+    }
 }
