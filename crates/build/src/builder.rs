@@ -1146,7 +1146,10 @@ fn run_command(
     if compiling && let Some(launcher) = opts.compiler_launcher(cmd) {
         let mut command = opts.build_command(&launcher.path);
         command.arg(compiler);
-        match run(command) {
+        let result = launcher
+            .configure(&mut command, cmd)
+            .and_then(|()| run(command));
+        match result {
             Ok(out) if out.status.success() || !launcher.report_error(&out.stderr) => {
                 return Ok(out);
             }

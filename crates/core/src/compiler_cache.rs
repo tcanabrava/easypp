@@ -1,8 +1,13 @@
 //! Select a compiler launcher from PATH for compilation jobs.
 
 use crate::process::{executable_in_path, find_in_path};
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+const SCCACHE_CACHE_BUSTER: &str = "SCCACHE_C_CUSTOM_CACHE_BUSTER";
 
 pub(crate) struct CompilerCaches {
     ccache: Option<Launcher>,
@@ -22,12 +27,7 @@ impl CompilerCaches {
     pub(crate) fn launcher(&self, cmd: &[String]) -> Option<&Launcher> {
         // ccache does not support standard C++ modules. sccache can cache
         // Clang modules and defers to the compiler for unsupported options.
-        let modules = cmd[1..].iter().any(|arg| {
-            arg == "--precompile"
-                || arg.starts_with("-fmodule-file=")
-                || arg.starts_with("-fmodule-output=")
-        });
-        let launcher = if modules {
+        let launcher = if uses_modules(cmd) {
             self.sccache.as_ref()
         } else {
             self.ccache.as_ref().or(self.sccache.as_ref())
@@ -68,6 +68,19 @@ impl Launcher {
         })
     }
 
+    pub fn configure(&self, command: &mut Command, args: &[String]) -> io::Result<()> {
+        if self.name == "sccache" && uses_modules(args) {
+            // A Clang BMI can contain absolute references to other BMIs.
+            // Keep those cache hits within the checkout that produced them.
+            let project = std::env::current_dir()?;
+            command.env(
+                SCCACHE_CACHE_BUSTER,
+                module_cache_key(&project, std::env::var_os(SCCACHE_CACHE_BUSTER)),
+            );
+        }
+        Ok(())
+    }
+
     pub fn report_error(&self, stderr: &[u8]) -> bool {
         let diagnostics = String::from_utf8_lossy(stderr);
         let error = diagnostics.lines().find_map(|line| {
@@ -87,5 +100,50 @@ impl Launcher {
                 self.name
             ));
         }
+    }
+}
+
+fn uses_modules(command: &[String]) -> bool {
+    command.iter().skip(1).any(|arg| {
+        arg == "--precompile"
+            || arg.starts_with("-fmodule-file=")
+            || arg.starts_with("-fmodule-output=")
+    })
+}
+
+fn module_cache_key(project: &Path, inherited: Option<OsString>) -> OsString {
+    let path = project.as_os_str();
+    let mut key = inherited.unwrap_or_default();
+    key.push(format!("\neasypp-clang-modules:{}:", path.len()));
+    key.push(path);
+    key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifies_module_producers_and_consumers() {
+        for flag in [
+            "--precompile",
+            "-fmodule-file=lib=lib.pcm",
+            "-fmodule-output=lib.pcm",
+        ] {
+            assert!(uses_modules(&["clang++", flag].map(String::from)));
+        }
+        assert!(!uses_modules(
+            &["clang++", "-c", "plain.cpp"].map(String::from)
+        ));
+    }
+
+    #[test]
+    fn keeps_module_cache_keys_checkout_specific_and_preserves_user_scope() {
+        let first = Path::new("/projects/first");
+        let second = Path::new("/projects/second");
+        let key = |project, user| module_cache_key(project, Some(OsString::from(user)));
+        assert_eq!(key(first, "user"), key(first, "user"));
+        assert_ne!(key(first, "user"), key(second, "user"));
+        assert_ne!(key(first, "user"), key(first, "other"));
     }
 }

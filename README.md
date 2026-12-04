@@ -193,7 +193,9 @@ Release profile.
   refreshes, and cleanup.
 - easypp uses a **compiler cache** automatically when `ccache` or `sccache`
   is on `PATH`. With both installed, easypp uses `ccache` for ordinary compilation
-  and `sccache` for C++ modules and header units. When neither is available,
+  and `sccache` for C++ modules and header units. Module cache entries are
+  scoped to a checkout because compiled interfaces can embed absolute paths.
+  When neither is available,
   the first compilation prints `Missing cached build, building from scratch`.
   Compiler cache entries can be reused after `easypp clean`.
 - **Discovery cache**: `build/easypp.db` (an embedded Turso database) stores the
