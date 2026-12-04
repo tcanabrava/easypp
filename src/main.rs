@@ -20,6 +20,7 @@ mod parallel;
 mod project;
 mod qt;
 mod scaffold;
+mod slurm;
 mod system;
 mod testrun;
 mod toolchain;
@@ -104,6 +105,14 @@ fn run() -> Result<ExitCode, String> {
         });
     }
     let root = project::find_root(&invoked_from)?;
+    if opts.cross.is_none()
+        && opts.board.is_none()
+        && root.join(project::BIN_DIR).is_dir()
+        && matches!(action, Actions::Run(_))
+        && let Some(status) = slurm::run(&root)?
+    {
+        return Ok(exit_code(status));
+    }
     if opts.cross.is_none()
         && opts.board.is_none()
         && matches!(

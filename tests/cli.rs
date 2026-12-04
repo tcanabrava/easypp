@@ -475,6 +475,71 @@ fn executable_names_cannot_collide_with_command_stamps() {
 }
 
 #[test]
+fn slurm_runs_create_and_reuse_a_launcher() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("slurm-launcher");
+    p.write(
+        "src/bin/probe.c",
+        "#include <string.h>\nint main(int argc, char **argv) { return argc != 2 || strcmp(argv[1], \"two words\"); }\n",
+    );
+    p.write(
+        "tools/srun",
+        r#"#!/bin/sh
+set -eu
+while [ "${1#--}" != "$1" ]; do
+    printf '%s\n' "$1" >> srun-options
+    shift
+done
+SLURM_STEP_ID=0 exec "$@"
+"#,
+    );
+    fs::set_permissions(p.dir.join("tools/srun"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |slurm: bool| {
+        let mut command = Command::new(easypp());
+        command
+            .args(["run", "--release", "--", "two words"])
+            .current_dir(&p.dir)
+            .env("PATH", &path)
+            .env("LMOD_CMD", p.dir.join("unused-lmod"))
+            .env_remove("SLURM_JOB_ID")
+            .env_remove("SLURM_STEP_ID")
+            .env_remove("PMIX_RANK")
+            .env_remove("PMI_RANK")
+            .env_remove("EASYPP_SLURM_LAUNCHED");
+        if slurm {
+            command
+                .env("SLURM_JOB_ID", "123")
+                .env("SLURM_NTASKS", "4")
+                .env("SLURM_CPUS_PER_TASK", "2");
+        }
+        let result = command.output().unwrap();
+        assert!(result.status.success(), "{}", text(&result));
+        text(&result)
+    };
+
+    run(false);
+    assert!(!p.exists("run.slurm"));
+    let first = run(true);
+    assert!(first.contains("Wrote run.slurm"), "{first}");
+    let launcher = fs::read_to_string(p.dir.join("run.slurm")).unwrap();
+    let edited = format!("echo edited-launcher >&2\n{launcher}");
+    p.write("run.slurm", &edited);
+    let second = run(true);
+    assert!(second.contains("edited-launcher"), "{second}");
+    assert_eq!(fs::read_to_string(p.dir.join("run.slurm")).unwrap(), edited);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("srun-options")).unwrap(),
+        "--kill-on-bad-exit=1\n--cpus-per-task=2\n--nodes=1\n--ntasks=1\n".repeat(2)
+    );
+}
+
+#[test]
 fn saves_and_replays_hpc_module_choices() {
     use std::os::unix::fs::PermissionsExt;
 
