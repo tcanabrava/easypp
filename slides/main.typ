@@ -43,7 +43,7 @@
   #v(1.1cm)
   #text(21pt)[Tomaz Canabrava]
   #v(0.5em)
-  #text(16pt, fill: muted)[A C++ workflow from a first library to a desktop application]
+  #text(16pt, fill: muted)[From a first C++ library to a desktop or cluster program]
 ]
 
 #slide[Extract a library. Meet the linker.][
@@ -459,13 +459,54 @@
   #source[examples/life-cuda; headless comparison and GTK launch verified.]
 ]
 
+#slide[What runs before `main()`?][
+  #grid(columns: (1fr, 1fr, 1fr), column-gutter: 0.6cm,
+    [#label[ARM64 Linux] #parbreak()
+     QEMU user mode runs the program against the target sysroot.],
+    [#label[Kernel module] #parbreak()
+     Kbuild builds the module. The QEMU guest loads it, then runs the dice client.],
+    [#label[Cortex-M3] #parbreak()
+     The reset handler sets up RAM and runs #box[C++] constructors before `main()`.],
+  )
+  #v(0.7em)
+  #note[A firmware project can put its own reset sequence in the board's `startup/` directory.]
+  #source[examples/qemu-cpp, examples/kernel-dice and examples/firmware-ticker.]
+]
+
+#slide[Who gives MPI its ranks?][
+  #grid(columns: (1fr, auto, 1fr, auto, 1fr), column-gutter: 0.35cm, align: horizon,
+    note[#label[Slurm allocation]\ #text(17pt)[Nodes, tasks, CPUs and GPUs]],
+    [→],
+    note[#label[`easypp run`]\ #text(17pt)[Creates or reuses `run.slurm`]],
+    [→],
+    note[#label[`srun`]\ #text(17pt)[Starts the MPI ranks]],
+  )
+  #v(0.7em)
+  - The allocation supplies the task count and the OpenMP default.
+  - The cluster's Lmod stack supplies compilers and libraries. `hpc.conf` records modules to load again.
+  #source[examples/hpc-fractal/README.md. The launcher operates within an existing Slurm allocation.]
+]
+
+#slide[Two ranks make one picture][
+  #grid(columns: (1fr, 1fr, 1fr), column-gutter: 0.6cm,
+    [#label[Open MPI] #parbreak() Divides the Mandelbrot image by rows, then gathers the results.],
+    [#label[CUDA] #parbreak() Computes escape iterations for each rank's rows.],
+    [#label[OpenMP] #parbreak() Colors the pixels on the CPU.],
+  )
+  #v(0.55em)
+  #note[#text(17pt)[*Iris:* Two ranks and four threads shared a V100. Reusing an edited
+  launcher produced a byte-identical image.\
+  *Aion:* After the crate split, the MPI/OpenMP fixture ran with the same rank and thread counts.]]
+  #source[examples/hpc-fractal and tests/fixtures/mpi-openmp. Iris GPU run preceded the crate split.]
+]
+
 #slide[Where does inference stop helping?][
   #cols([
     #label[What the source tells us]
     Who includes a header, which library owns it, and which modules must compile first.
   ], [
     #label[What still needs a decision]
-    How to install a program, how to arrange shared libraries, and which external package variant a project intends to use.
+    Which installation and linkage choices fit the deployment, and which version of an external package the project expects.
   ])
   #v(0.8em)
   #text(18pt)[A compiler can see dependencies hidden behind macros. A scan of the source can miss them.]
@@ -503,9 +544,9 @@
   #v(1cm)
   #text(22pt)[easypp · Folders, Not Build Files]
   #v(0.4em)
-  #text(17pt)[Paper: `paper/main.typ`\
-  Implementation: `src/` · Examples: `examples/`\
-  Reproduce the measurements: `paper/eval/`]
+  #text(17pt)[Paper in `paper/main.typ`\
+  Code map in `CODEMAP.md` · Examples in `examples/`\
+  Measurements in `paper/eval/`]
   #v(0.6em)
   #text(20pt)[Questions]
 ]
@@ -521,6 +562,23 @@
   #v(0.4em)
   #text(17pt, fill: muted)[The cache fingerprint uses metadata timestamps; changes deep inside existing include folders
   can require a clean rebuild to refresh discovery.]
+]
+
+#slide[Appendix: how easypp is organized][
+  #cols([
+    #label[One CLI, five library crates]
+    #v(0.35em)
+    #text(17pt)[The CLI dispatches commands. The crates own shared conventions, dependencies,
+    builds, firmware and kernel targets, and HPC launches.]
+  ], [
+    #label[A warm CLI rebuild]
+    #v(0.35em)
+    #text(28pt, weight: "bold")[1.16 s → 0.87 s]\
+    #text(17pt)[Cargo reused all five library crates after the same kind of CLI edit.]
+  ])
+  #v(0.75em)
+  #note[#text(18pt)[The dependency graph and command paths are in `CODEMAP.md`.]]
+  #source[Median of three warm cargo builds before and after the workspace split, on one machine.]
 ]
 
 #slide[Appendix: reproduce the experiments][

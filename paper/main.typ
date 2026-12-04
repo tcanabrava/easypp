@@ -1,5 +1,5 @@
 // Folders, Not Build Files: a zero-configuration C++ build tool for teaching — draft
-// Build: typst compile main.typ
+// Build from the repository root: typst compile paper/main.typ paper/easypp.pdf
 // Blockfall data: eval/results.txt. KMines line counts: eval/kmines-lines.txt.
 
 #set document(
@@ -27,7 +27,7 @@
   #v(0.8em)
   Tomaz Canabrava
   #v(0.2em)
-  #text(10pt, style: "italic")[Draft, November 2026]
+  #text(10pt, style: "italic")[Draft, December 2026]
 ]
 
 #v(1em)
@@ -45,7 +45,8 @@
   a library without editing the build description produces a link error in all
   three baselines. #easypp builds and runs the tests. Separate examples exercise
   upstream KDE and GNOME applications, Conan package selection, C++ modules,
-  Qt Quick with C++ types, and a CUDA, GTK 4 and OpenMP application.
+  Qt Quick, ARM64 Linux and bare-metal firmware in QEMU, and MPI, OpenMP and
+  CUDA on a Slurm cluster.
   The results describe configuration burden and compiler feedback. A classroom
   study would be needed to assess effects on learning.
 ]
@@ -71,20 +72,18 @@ multi-file program needs no build knowledge at all.
 
 This paper asks how far the same idea goes in C++. Our contributions are:
 
-+ #easypp, a build tool of about 9,000 lines of Rust, including tests in
-  the implementation modules. It derives targets and dependencies from folders,
-  includes and imports, and provides defaults for compilation, tests and
-  framework code generation
-  (@sec-design).
++ #easypp, a Linux build tool that derives targets and dependencies from
+  folders, includes and imports. It supplies defaults for compilation,
+  testing and framework code generation (@sec-design).
 + A comparison of the main C++ build and project tools along the axes that matter
   to a beginner (@sec-landscape).
 + Measurements on a 12-target game against CMake, Meson and Make. We measure build-code
   size, the cost of a typical change, the behaviour of each tool's defaults, and
   build time (@sec-eval). All scripts and build files are published with the
   tool.
-+ Capability demonstrations using upstream applications, profile-specific Conan
-  dependencies, C++ modules, QML registration and CUDA device linking
-  (@sec-kmines, @sec-capabilities).
++ Capability demonstrations extending from upstream desktop applications
+  and profile-specific Conan dependencies to C++ modules, QEMU targets and
+  Slurm launches (@sec-kmines, @sec-capabilities, @sec-hpc-checks).
 + An argument, with its limits, for why this simplifies teaching (@sec-teaching,
   @sec-limits).
 
@@ -129,14 +128,15 @@ machine. Many of its students do not yet know what a linker is.
 
 == One fixed layout
 
-#easypp needs no file that declares build targets. An optional `conanfile.txt`
-records external package requirements. A project is any folder whose `src/` contains
-at least one of these sub-folders:
+#easypp derives build targets from the project tree. An optional
+`conanfile.txt` records external package requirements. The hosted layout
+uses the following directories. Kernel modules and firmware add separate
+entry points (@sec-targets).
 
 ```text
 project/
   src/
-    libs/<name>/       static library <name>: every .c/.cpp inside it
+    libs/<name>/       project library <name>: every .c/.cpp inside it
     bin/<name>.cpp     executable <name>  (or a folder bin/<name>/ for several files)
     tests/<name>.cpp   test <name>: passes when it exits with status 0
     thirdparty/<name>/ third-party code: headers (-isystem), sources compiled
@@ -144,12 +144,14 @@ project/
   build/               created by easypp; never edited
 ```
 
-A library folder with no source files is a header-only library. `easypp new`
-writes this layout with one library, one program and one test, plus
-`.clang-format` and `.clang-tidy` files so the editor agrees with the tool. The
-commands are `build`, `run`, `test`, `debug`, `info` (what was discovered),
+A library folder with no source files is a header-only library. Libraries
+build as static archives by default. On Linux, `--linkage shared` builds
+shared objects from the same folders and includes, and uses a separate build
+directory. `easypp new` writes this layout with one library, one program and
+one test, plus `.clang-format` and `.clang-tidy` files so the editor agrees
+with the tool. Commands include `build`, `run`, `test`, `debug`, `info` (what was discovered),
 `clean`, `fmt`, `lint`, `watch` (keeps the editor's compilation database current)
-and `export-cmake`.
+`install` and `export-cmake`. Use `easypp help` for the full command list.
 
 == Discovering dependencies from includes
 
@@ -315,6 +317,49 @@ project database and passed to both CUDA compilation and device linking.
 Changing it through `easypp cuda-arch` invalidates those outputs through their
 command stamps. Unchanged C and C++ objects are reused.
 
+== Cross-compilation, kernel modules and firmware <sec-targets>
+
+The ARM64 Linux profile compiles hosted C and C++ programs against a target
+sysroot. The same sysroot provides the guest loader prefix when `run` and
+`test` use QEMU user mode. Each sysroot has its own output directory and
+discovery database.
+
+Kernel modules live in `src/kernel-module/`. A source file that contains
+`module_init`, `module_exit` and `MODULE_LICENSE` identifies an entry
+point. Separate source files or named subdirectories can define multiple
+modules in one project. #easypp delegates compilation and linking to
+Kbuild from the selected kernel tree. `kernel-test` boots the matching
+ARM64 kernel in QEMU and can run a project client after loading its modules.
+The dice example keeps the kernel module, a C++ library and a userspace
+client in one tree.
+
+Bare-metal images live in `src/firmware/<board>/`. The current Cortex-M3
+profile targets QEMU's MPS2 AN385. Its reset handler initializes RAM, calls
+the C++ initialization arrays and transfers control to `main()`. A
+board-local `startup/` directory can supply the startup sources and a
+custom linker script. This lets a course expose the reset sequence and the
+memory map when students reach firmware.
+
+== Building and running on a Slurm cluster <sec-hpc>
+
+Cluster toolchains can be supplied through environment modules. #easypp
+uses the active compiler and library environment, including `CC`, `CXX`
+and pkg-config search paths. When a project needs CUDA or MPI and the
+active environment lacks it, #easypp probes compatible visible Lmod modules
+while preserving the loaded stack @lmod-user. A successful build records
+newly loaded module names in `hpc.conf`. Subsequent invocations replay the
+file. If a project lists EasyBuild recipes and the associated modules are
+unavailable, #easypp uses EasyBuild to provision those explicit recipes
+under the user's prefix @easybuild-usage.
+
+Slurm provides the allocation @slurm-quickstart. Inside an existing
+allocation, the first native `easypp run` creates `run.slurm` in the
+project root. Subsequent runs reuse the script, including local edits. It
+asks `srun` for the allocation's task count when the project includes
+`mpi.h`, and otherwise starts one task. OpenMP defaults to the CPUs per
+task. A process already in a Slurm step runs its program directly, so MPI
+ranks can share the build and avoid launching nested steps.
+
 == A per-project cache <sec-cache>
 
 Discovery has a fixed cost that does not depend on the project. On the evaluation
@@ -338,6 +383,11 @@ project. CUDA architecture selection uses the same database even when
 discovery caching is bypassed. `easypp clean` removes the saved architecture
 with the rest of `build/`.
 
+The discovery cache tracks project metadata. The compilation path can
+also reuse compiler outputs through `ccache` or `sccache` when either
+tool is available on `PATH`. With both present, ordinary compilation uses
+`ccache` and module or header-unit commands use `sccache`.
+
 == Fixed, strict defaults
 
 #figure(
@@ -345,7 +395,7 @@ with the rest of `build/`.
     columns: (auto, 1fr),
     align: left,
     table.header[*Setting*][*Value*],
-    [Compilers], [`clang` for C, `clang++` for C++, `nvcc` for CUDA translation units],
+    [Compilers], [Clang preferred for C and C++, GCC fallback, and `nvcc` for CUDA translation units. Native C and C++ builds honor `CC` and `CXX`.],
     [Language], [C17, C++23 and CUDA C++20 for project sources],
     [Diagnostics], [`-Wall -Wextra -pedantic -Werror` for project C and C++ sources; CUDA forwards `-Wall -Wextra -Werror` to its host compiler],
     [Profiles], [debug `-O0 -g` with AddressSanitizer and UBSan, undefined behaviour fatal (default); `--release` gives `-O2 -DNDEBUG`],
@@ -396,6 +446,25 @@ pkg-config packages, OpenMP, Qt with AUTOMOC, AUTOUIC and AUTORCC, the same
 warnings and the debug sanitizers. The regression suite checks exported
 builds for ordinary projects and selected examples with generated code,
 modules or CUDA.
+
+*Installing.* `easypp install` places executables, library artifacts and
+XDG data under `/usr/local` or falls back to `~/easypp` when permissions
+block the system prefix. The user prefix gets a launcher with the runtime
+environment. Replacing an existing file in a directory owned by the user
+requires `--override`. The install transaction backs up replaced files
+and recovers interrupted updates.
+
+== Implementation workspace <sec-workspace>
+
+A Cargo workspace builds one `easypp` executable. The root crate owns
+command dispatch and end-to-end tests. Its five library crates group the
+shared project and toolchain conventions (`easypp-core`), library discovery
+and framework generators (`easypp-deps`), project discovery and incremental
+compilation (`easypp-build`), firmware and kernel targets
+(`easypp-platforms`), and cluster modules and launches (`easypp-hpc`).
+The repository's `CODEMAP.md` traces these dependencies and the command
+paths. The workspace contains approximately 12,600 Rust source lines,
+including unit tests in the implementation modules.
 
 = Evaluation <sec-eval>
 
@@ -611,9 +680,11 @@ comparison. They have different inputs and success criteria.
   caption: [Capability demonstrations. These checks did not measure cross-tool build performance or learning outcomes.],
 ) <tab-capabilities>
 
-The repository test suite builds all 13 example projects from fresh copies.
-CI needs the CUDA Toolkit for compilation and device linking. GPU execution
-and graphical launch were checked separately.
+The repository test suite builds and tests fresh copies of the 17 example
+projects. It runs the available userspace targets when optional kernel
+headers or the bare-metal toolchain are absent. CI needs the CUDA Toolkit
+for compilation and device linking. GPU execution and graphical launch
+were checked separately.
 
 The VTE demo is from revision `f2223e45d7f04c5383c59e76772501f0ed4215bc`.
 It exposed two needs shared by GTK applications: generating resources and
@@ -621,6 +692,30 @@ selecting the GTK 4 library when both generations provide the same header.
 The adaptation builds the demo with the installed widget library and retains
 its original UI resources. The example records its source changes and
 toolchain requirements in `examples/vte/README.md`.
+
+== Cluster checks <sec-hpc-checks>
+
+The Mandelbrot example divides image rows over MPI ranks, computes escape
+iterations on CUDA and uses OpenMP to color pixels on the host. On Iris,
+the automatic launcher ran two MPI ranks and four OpenMP threads on a
+single Tesla V100. A second run reused an edited `run.slurm` and produced
+a byte-identical image. This check preceded the workspace split.
+
+After the split, a locally built static executable compiled and ran the
+MPI/OpenMP fixture on Aion with two ranks and four OpenMP threads inside
+an existing Slurm step. It also wrote the launcher. The post-split Iris
+allocation timed out before the GPU check started.
+
+== Rebuilding easypp itself <sec-tool-rebuild>
+
+#block(breakable: false)[
+  On one development machine, the median of three warm
+  `cargo build --offline --locked` runs after equivalent edits to a CLI
+  diagnostic fell from 1.16 s to 0.87 s after the workspace split. The runs
+  used Rust 1.100.1 with the compiler wrapper disabled. Cargo rebuilt only
+  the CLI crate after the split. These timings cover incremental builds of
+  #easypp itself. The Blockfall results measure builds of a C++ project.
+]
 
 = Implications for teaching <sec-teaching>
 
@@ -679,15 +774,19 @@ they wrote themselves.
 
 = Limitations and threats to validity <sec-limits>
 
-*Scope of the tool.* #easypp targets Linux and Clang. This constrains
+*Scope of the tool.* #easypp targets Linux and prefers Clang. This constrains
 classroom deployment where students use Windows, including programs that
 currently rely on Code::Blocks with a bundled compiler @codeblocks. CUDA
 builds also require NVIDIA's toolkit and select one architecture per project.
 Running CUDA code requires a compatible GPU and driver. System
 dependencies outside Conan still need to be installed separately. Conan adds
 a recoverable package setup path, with a first-run cost and a dependency on
-package and recipe availability. The fixed layout omits per-target flags,
-shared project libraries and installation rules. Module support covers
+package and recipe availability. The fixed layout exposes build-wide linkage
+and a conventional installation layout. Per-target flags and arbitrary
+installation rules remain outside its scope. The cross-target profiles cover
+ARM64 Linux and the Cortex-M3 board described in @sec-targets. Cluster
+autodiscovery covers CUDA and MPI and depends on a compatible site stack.
+Module support covers
 project-local imports and standard library manifests supplied by the
 toolchain. External named C++ modules require additional integration.
 Named QML support currently covers one module at version 1.0 per executable.
@@ -723,8 +822,8 @@ For a small C++ project, a directory can identify a target and an include
 or import can identify a dependency. In Blockfall, these conventions replace
 25–38 lines of build code and let the library extraction pass without editing
 a second description. Strict defaults reject both beginner mistakes in the
-minimal compiler exercise. The framework, Conan, module and CUDA examples
-show how the same workflow can extend to later assignments.
+minimal compiler exercise. The framework, Conan, module, QEMU and cluster
+examples show how the workflow can extend to later assignments.
 
 The educational hypothesis is that students can learn translation units,
 libraries and linking before learning build-language syntax. CMake export
@@ -732,8 +831,9 @@ gives them a way to inspect the corresponding targets in a project they
 already know. Testing that teaching sequence with students is the next step.
 
 #v(1em)
-*Availability.* Implementation, tests, examples and evaluation artifacts are
-in `src/`, `tests/`, `examples/` and `paper/eval/`. The presentation is in
-`slides/main.typ`.
+*Availability.* The implementation is MIT-licensed. Find it in `src/` and
+`crates/`, with a navigation guide in `CODEMAP.md`. Tests, examples and
+evaluation artifacts are in `tests/`, `examples/` and `paper/eval/`. The
+presentation is in `slides/main.typ`.
 
 #bibliography("refs.yml", style: "ieee")

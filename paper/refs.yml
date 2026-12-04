@@ -216,3 +216,27 @@ nvcc-docs:
   url:
     value: https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/#using-separate-compilation-in-cuda
     date: 2026-11-22
+
+lmod-user:
+  type: web
+  title: User Guide for Lmod
+  author: The Lmod Project
+  url:
+    value: https://lmod.readthedocs.io/en/latest/010_user.html
+    date: 2026-12-04
+
+easybuild-usage:
+  type: web
+  title: EasyBuild Basic Usage
+  author: The EasyBuild Project
+  url:
+    value: https://docs.easybuild.io/using-easybuild/
+    date: 2026-12-04
+
+slurm-quickstart:
+  type: web
+  title: Slurm Quick Start User Guide
+  author: SchedMD
+  url:
+    value: https://slurm.schedmd.com/quickstart.html
+    date: 2026-12-04
