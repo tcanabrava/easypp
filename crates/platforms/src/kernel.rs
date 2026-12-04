@@ -1,5 +1,6 @@
 //! Generates Kbuild inputs for out-of-tree Linux kernel modules.
-use crate::{builder::Options, ui};
+use easypp_build::{builder, project};
+use easypp_core::{cross, options::Options, source::mask_comments_and_literals, ui};
 use std::fmt::Write;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 pub const SOURCE_DIR: &str = "src/kernel-module";
 
 fn is_entry(text: &str) -> bool {
-    let text = crate::modules::mask_comments_and_literals(text);
+    let text = mask_comments_and_literals(text);
     let mut markers = [false; 3];
     for (index, _) in text.match_indices('(') {
         let before = text[..index].trim_end();
@@ -312,14 +313,14 @@ pub fn test(
     let first = modules.first().ok_or("no kernel modules found to test")?;
     let output = first.parent().unwrap();
     let client = if let Some(name) = program {
-        let project = crate::load_project(root, opts)?;
+        let project = project::load(root, opts)?;
         let target = project
             .bins
             .iter()
             .find(|target| target.name == name)
             .ok_or_else(|| format!("no program named '{name}' in src/bin"))?;
         let executable = output.join("guest-client");
-        crate::builder::build_guest_program(&project, opts, target, &executable)?;
+        builder::build_guest_program(&project, opts, target, &executable)?;
         Some(executable)
     } else {
         None
@@ -399,7 +400,7 @@ fn boot(image: &Path, archive: &Path, output: &Path, timeout: Duration) -> Resul
         "Booting",
         &format!("{} in QEMU (log: {})", image.display(), log.display()),
     );
-    let mut qemu = crate::cross::system_command("qemu-system-aarch64")
+    let mut qemu = cross::system_command("qemu-system-aarch64")
         .args([
             "-machine",
             "virt",

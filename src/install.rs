@@ -1,5 +1,6 @@
 //! Installs build artifacts and shared data into a local prefix.
-use crate::{builder, project::Project, ui};
+use easypp_build::{builder, project::Project};
+use easypp_core::{options::Options, ui};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,9 +31,9 @@ pub(crate) fn recover_pending() -> Result<(), String> {
     Ok(())
 }
 
-pub fn run(project: &Project, opts: &builder::Options, overwrite: bool) -> Result<(), String> {
+pub fn run(project: &Project, opts: &Options, overwrite: bool) -> Result<(), String> {
     let programs: Vec<_> = project.bins.iter().collect();
-    builder::build(project, opts, &programs)?;
+    crate::build_project(project, opts, &programs)?;
 
     let mut files = BTreeMap::new();
     for program in programs {

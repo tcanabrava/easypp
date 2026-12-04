@@ -3,9 +3,9 @@
 //! always win; `easypp new` writes both files with these defaults, so the
 //! editor (clangd) formats and lints exactly like the commands do.
 
-use crate::builder::{self, Options};
-use crate::project::{Lang, Project};
-use crate::ui;
+use easypp_build::{builder, project::Project};
+use easypp_core::{options::Options, parallel, process, source::Lang, ui};
+use easypp_deps::qt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -102,7 +102,7 @@ fn own_files(root: &Path, sources_only: bool) -> Vec<PathBuf> {
 }
 
 fn tool(name: &str) -> Result<(), String> {
-    if crate::system::in_path(name) {
+    if process::in_path(name) {
         Ok(())
     } else {
         Err(format!(
@@ -198,7 +198,7 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
 
     let warnings = Mutex::new(0usize);
     let error: Mutex<Option<String>> = Mutex::new(None);
-    crate::parallel::for_each(files.iter(), opts.jobs, |file| {
+    parallel::for_each(files.iter(), opts.jobs, |file| {
         ui::status("Linting", &file.display().to_string());
         let mut command = Command::new("clang-tidy");
         command
@@ -263,7 +263,7 @@ fn lint_qml_modules(project: &Project, opts: &Options) -> Result<bool, String> {
         let result = (|| -> std::io::Result<_> {
             fs::create_dir_all(&module_dir)?;
             let mut qmldir = fs::read_to_string(&module.qmldir)?;
-            let typeinfo_name = crate::qt::QML_TYPEINFO;
+            let typeinfo_name = qt::QML_TYPEINFO;
             if !qmldir.lines().any(|line| {
                 line.split_whitespace()
                     .take(2)

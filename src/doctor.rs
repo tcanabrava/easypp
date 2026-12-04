@@ -1,6 +1,13 @@
 //! Read-only checks for the local toolchain and a project's build dependencies.
-use crate::builder::{CPP_STD, Options};
-use crate::{conan, project, system, toolchain, ui};
+use easypp_build::{builder::CPP_STD, project};
+use easypp_core::{
+    cross, layout,
+    options::Options,
+    process,
+    source::{Lang, OPENMP_PRAGMA},
+    toolchain, ui,
+};
+use easypp_deps::{conan, system};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -8,20 +15,20 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub fn run(start: &Path, opts: &Options) -> Result<bool, String> {
-    let root = project::find_root(start).ok();
+    let root = layout::find_root(start).ok();
     match &root {
         Some(root) => ui::status("Checking", &root.display().to_string()),
         None => ui::status("Checking", "local toolchain"),
     }
 
-    let cc = toolchain::driver(opts, project::Lang::C);
-    let cxx = toolchain::driver(opts, project::Lang::Cpp);
+    let cc = toolchain::driver(opts, Lang::C);
+    let cxx = toolchain::driver(opts, Lang::Cpp);
     let cxx_ready = tool(cxx, "Load a C++ compiler module or set CXX.");
     let mut ok = tool(cc, "Load a C compiler module or set CC.") && cxx_ready;
     if !opts.shared {
         if let Some(ar) = ["llvm-ar", "ar"]
             .into_iter()
-            .find(|name| system::in_path(name))
+            .find(|name| process::in_path(name))
         {
             ok &= tool(ar, "Install llvm-ar or the system binutils package.");
         } else {
@@ -32,7 +39,7 @@ pub fn run(start: &Path, opts: &Options) -> Result<bool, String> {
     if let Some(target) = &opts.cross {
         ui::status(
             "Target",
-            &format!("{} ({})", crate::cross::TRIPLE, target.sysroot.display()),
+            &format!("{} ({})", cross::TRIPLE, target.sysroot.display()),
         );
         match target.emulator() {
             Ok(emulator) => {
@@ -45,7 +52,7 @@ pub fn run(start: &Path, opts: &Options) -> Result<bool, String> {
         }
     } else if let Some(debugger) = ["lldb", "gdb"]
         .into_iter()
-        .find(|name| system::in_path(name))
+        .find(|name| process::in_path(name))
     {
         ui::status("Found", debugger);
     } else {
@@ -61,7 +68,7 @@ pub fn run(start: &Path, opts: &Options) -> Result<bool, String> {
         let mut flags = vec![CPP_STD.to_owned()];
         flags.extend(target_flags.iter().cloned());
         if opts.cross.is_none() {
-            flags.extend(toolchain::compile_flags(project::Lang::Cpp).cloned());
+            flags.extend(toolchain::compile_flags(Lang::Cpp).cloned());
             flags.extend(toolchain::link_flags().iter().cloned());
         }
         if opts.sanitizers() {
@@ -98,7 +105,7 @@ pub fn run(start: &Path, opts: &Options) -> Result<bool, String> {
         let packages = RefCell::new(BTreeSet::new());
         let openmp = Cell::new(false);
         let check = |system: &system::System, header: &str| {
-            if matches!(header, "omp.h" | system::OPENMP_PRAGMA) {
+            if matches!(header, "omp.h" | OPENMP_PRAGMA) {
                 openmp.set(true);
             }
             if let Some(package) = expected_package(header)
@@ -108,7 +115,7 @@ pub fn run(start: &Path, opts: &Options) -> Result<bool, String> {
                 packages.borrow_mut().insert(package);
             }
         };
-        match project::discover_with_header_checks(&root, opts, None, Some(&check)) {
+        match project::inspect_headers(&root, opts, check) {
             Ok(project) => {
                 ui::status(
                     "Found",
@@ -151,7 +158,7 @@ pub fn run(start: &Path, opts: &Options) -> Result<bool, String> {
             let mut flags = vec!["-fopenmp".to_owned()];
             flags.extend(target_flags.iter().cloned());
             if opts.cross.is_none() {
-                flags.extend(toolchain::compile_flags(project::Lang::Cpp).cloned());
+                flags.extend(toolchain::compile_flags(Lang::Cpp).cloned());
                 flags.extend(toolchain::link_flags().iter().cloned());
             }
             ok &= probe(
@@ -232,7 +239,7 @@ fn check_conan(root: &Path, opts: &Options) -> bool {
         "pkg-config",
         "Install pkg-config or pkgconf for Conan package discovery.",
     );
-    if let Some(program) = system::executable_in_path("conan") {
+    if let Some(program) = process::executable_in_path("conan") {
         match conan::check_version(&program) {
             Ok(version) => ui::status("Found", &version),
             Err(e) => {
@@ -242,7 +249,7 @@ fn check_conan(root: &Path, opts: &Options) -> bool {
         }
     } else if let Some(installer) = ["pipx", "uv"]
         .into_iter()
-        .find(|name| system::in_path(name))
+        .find(|name| process::in_path(name))
     {
         ui::status(
             "Found",

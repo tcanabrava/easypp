@@ -1,7 +1,7 @@
 //! Runs test programs: in parallel, with a time limit each, output shown only
 //! for the ones that fail.
 
-use crate::ui;
+use easypp_core::{cross, parallel, ui};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::io::{self, Read};
@@ -41,7 +41,7 @@ pub fn run(
     root: &Path,
     jobs: usize,
     timeout: Duration,
-    cross: Option<&crate::cross::Target>,
+    cross: Option<&cross::Target>,
 ) -> std::result::Result<bool, String> {
     let s = if tests.len() == 1 { "" } else { "s" };
     eprintln!("\nrunning {} test{s}", tests.len());
@@ -54,7 +54,7 @@ pub fn run(
     ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))
         .map_err(|e| format!("cannot handle test interruption: {e}"))?;
 
-    crate::parallel::for_each_while(
+    parallel::for_each_while(
         tests.iter(),
         jobs,
         || !interrupted.load(Ordering::Relaxed),
@@ -117,11 +117,11 @@ fn run_one(
     args: &[String],
     root: &Path,
     timeout: Duration,
-    cross: Option<&crate::cross::Target>,
+    cross: Option<&cross::Target>,
     interrupted: &AtomicBool,
 ) -> std::result::Result<Result, String> {
     let start = Instant::now();
-    let mut child = crate::cross::command(cross, &test.exe)?
+    let mut child = cross::command(cross, &test.exe)?
         .args(args)
         .current_dir(root)
         .stdin(Stdio::null())

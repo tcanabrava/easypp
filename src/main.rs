@@ -1,37 +1,27 @@
-mod builder;
-mod cache;
 mod cli;
-mod compiler_cache;
-mod conan;
-mod cond;
-mod cross;
-mod cuda;
 mod doctor;
 mod export;
-mod firmware;
-mod generated;
-mod hints;
-mod hpc;
 mod install;
-mod kde;
-mod kernel;
-mod modules;
-mod parallel;
-mod project;
-mod qt;
 mod scaffold;
-mod slurm;
-mod system;
 mod testrun;
-mod toolchain;
 mod tools;
-mod ui;
 mod watch;
 
-use builder::Options;
 use clap::{CommandFactory, Parser};
 use cli::{Actions, Cli, DependencyAction, ProgramArgs, TestArgs};
-use project::{Project, Target};
+use easypp_build::{
+    builder,
+    project::{self, Project, Target},
+};
+use easypp_core::{
+    cross,
+    layout::{self, BIN_DIR, LIBS_DIR, TESTS_DIR},
+    options::Options,
+    process, toolchain, ui,
+};
+use easypp_deps::{conan, qt, system::SysDep};
+use easypp_hpc::{self as hpc, slurm};
+use easypp_platforms::{firmware, kernel};
 use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Duration;
@@ -87,7 +77,7 @@ fn run() -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
         Actions::Init => {
-            let _lock = project::lock(Path::new("."))?;
+            let _lock = layout::lock(Path::new("."))?;
             scaffold::init(Path::new("."))?;
             ui::status("Created", "project layout in the current folder");
             return Ok(ExitCode::SUCCESS);
@@ -104,10 +94,10 @@ fn run() -> Result<ExitCode, String> {
             ExitCode::FAILURE
         });
     }
-    let root = project::find_root(&invoked_from)?;
+    let root = layout::find_root(&invoked_from)?;
     if opts.cross.is_none()
         && opts.board.is_none()
-        && root.join(project::BIN_DIR).is_dir()
+        && root.join(BIN_DIR).is_dir()
         && matches!(action, Actions::Run(_))
         && let Some(status) = slurm::run(&root)?
     {
@@ -177,15 +167,20 @@ fn run() -> Result<ExitCode, String> {
             Actions::Build => {
                 firmware::build(&opts)?;
                 if opts.board.is_some()
-                    || (!Path::new(project::BIN_DIR).is_dir()
-                        && !Path::new(project::TESTS_DIR).is_dir()
+                    || (!Path::new(BIN_DIR).is_dir()
+                        && !Path::new(TESTS_DIR).is_dir()
                         && !Path::new(kernel::SOURCE_DIR).is_dir())
                 {
                     return Ok(ExitCode::SUCCESS);
                 }
             }
-            Actions::Run(args) if opts.board.is_some() || !Path::new(project::BIN_DIR).is_dir() => {
-                return firmware::run(&mut opts, args);
+            Actions::Run(args) if opts.board.is_some() || !Path::new(BIN_DIR).is_dir() => {
+                if args.name.is_some() || !args.args.is_empty() {
+                    return Err(
+                        "firmware has no command-line arguments; select it with --board".into(),
+                    );
+                }
+                return firmware::run(&mut opts);
             }
             _ => {}
         }
@@ -221,11 +216,11 @@ fn run() -> Result<ExitCode, String> {
     {
         conan::ensure_installed(&root, &opts)?;
     }
-    let project = load_project(&root, &opts)?;
+    let project = project::load(&root, &opts)?;
     match action {
         Actions::Build => {
             let targets: Vec<&Target> = project.bins.iter().collect();
-            builder::build(&project, &opts, &targets)?;
+            build_project(&project, &opts, &targets)?;
             Ok(ExitCode::SUCCESS)
         }
         Actions::Run(args) => run_bin(&project, &mut opts, &args, &invoked_from),
@@ -266,60 +261,14 @@ fn run() -> Result<ExitCode, String> {
 }
 
 fn has_userspace() -> bool {
-    [project::BIN_DIR, project::LIBS_DIR, project::TESTS_DIR]
+    [BIN_DIR, LIBS_DIR, TESTS_DIR]
         .iter()
         .any(|dir| Path::new(dir).is_dir())
 }
 
-/// Discovers the project at `root` (the current directory), using the cache
-/// unless disabled. The cache is released before returning.
-pub fn load_project(root: &Path, opts: &builder::Options) -> Result<project::Project, String> {
-    if let Some(target) = &opts.cross {
-        target.check_sysroot()?;
-    }
-    if opts.cross.is_none() {
-        conan::require_installed(root, opts)?;
-    } else if root.join("conanfile.txt").is_file() {
-        return Err("This cross target does not use Conan dependencies. Install the ARM64 packages in its sysroot.".into());
-    }
-    let mut cache = if opts.cache {
-        match cache::Cache::open(&opts.cache_dir()) {
-            Ok(cache) => Some(cache),
-            Err(e) => {
-                ui::warn(&format!(
-                    "build cache unavailable ({e}); continuing without it"
-                ));
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let project = project::discover(root, opts, cache.as_mut())?;
-    if let Some(cuda) = &project.cuda {
-        if let Some(cache) = &cache {
-            cuda.restore(cache)?;
-        } else if !opts.cache && Path::new(builder::BUILD_DIR).join("easypp.db").is_file() {
-            let database = cache::Cache::open(Path::new(builder::BUILD_DIR))?;
-            cuda.restore(&database)?;
-        }
-    }
-    if opts.verbose {
-        match &cache {
-            Some(c) if c.redetected() => {
-                eprintln!(
-                    "cache: detected the system, saved to {}",
-                    opts.cache_dir().join("easypp.db").display()
-                )
-            }
-            Some(_) => eprintln!(
-                "cache: system and include lists from {}",
-                opts.cache_dir().join("easypp.db").display()
-            ),
-            None => eprintln!("cache: not used"),
-        }
-    }
-    Ok(project)
+fn build_project(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(), String> {
+    builder::build(project, opts, targets)?;
+    hpc::record(&project.root)
 }
 
 /// The program named on the command line (`debug` also accepts tests), or
@@ -369,15 +318,15 @@ fn debug_bin(
     invoked_from: &Path,
 ) -> Result<ExitCode, String> {
     let target = pick_target(project, args.name.as_deref(), true)?;
-    builder::build(project, opts, &[target])?;
+    build_project(project, opts, &[target])?;
     opts.release_project();
     let exe = project.root.join(builder::exe_path(opts, target));
 
-    let mut command = if system::in_path("lldb") {
+    let mut command = if process::in_path("lldb") {
         let mut c = Command::new("lldb");
         c.arg("--").arg(&exe);
         c
-    } else if system::in_path("gdb") {
+    } else if process::in_path("gdb") {
         let mut c = Command::new("gdb");
         c.args(["-q", "--args"]).arg(&exe);
         c
@@ -423,7 +372,7 @@ fn run_bin(
     invoked_from: &Path,
 ) -> Result<ExitCode, String> {
     let target = pick_target(project, args.name.as_deref(), false)?;
-    builder::build(project, opts, &[target])?;
+    build_project(project, opts, &[target])?;
     opts.release_project();
     let exe = project.root.join(builder::exe_path(opts, target));
     ui::status(
@@ -434,7 +383,7 @@ fn run_bin(
     runtime_data(&mut command, project);
     command.args(&args.args).current_dir(invoked_from);
     let qml = target.system.iter().any(|dep| {
-        matches!(dep, system::SysDep::Pkg(name)
+        matches!(dep, SysDep::Pkg(name)
             if name.starts_with("Qt6Qml") || name.starts_with("Qt6Quick"))
     });
     let status = if qml {
@@ -461,7 +410,7 @@ fn run_tests(project: &Project, opts: &mut Options, args: &TestArgs) -> Result<E
         return Ok(ExitCode::SUCCESS);
     }
 
-    builder::build(project, opts, &tests)?;
+    build_project(project, opts, &tests)?;
     opts.release_project();
     let tests: Vec<testrun::Test> = tests
         .iter()

@@ -1,5 +1,12 @@
 //! Dependencies between project-local C++ named module units.
-use crate::cond::Conditions;
+use easypp_core::{
+    cond::Conditions,
+    depfile,
+    options::Options,
+    process,
+    source::{Lang, mask_comments_and_literals},
+    toolchain,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,12 +44,12 @@ pub struct Plan {
 impl Modules {
     pub fn discover(
         sources: impl Iterator<Item = (PathBuf, Option<String>)>,
-        opts: &crate::builder::Options,
+        opts: &Options,
         flags: impl FnMut(&Path, Option<&str>) -> Vec<String>,
     ) -> Result<Self, String> {
         let mut graph = Self::default();
         let mut sources: Vec<_> = sources
-            .filter(|(path, _)| crate::project::Lang::of(path) == Some(crate::project::Lang::Cpp))
+            .filter(|(path, _)| Lang::of(path) == Some(Lang::Cpp))
             .filter_map(|(path, library)| {
                 let text = fs::read_to_string(&path).ok()?;
                 let unit = parse(&text);
@@ -78,7 +85,7 @@ impl Modules {
                 "C++ modules and header units are not available for the ARM64 QEMU target.".into(),
             );
         }
-        if !graph.units.is_empty() && !crate::toolchain::clang_cpp() {
+        if !graph.units.is_empty() && !toolchain::clang_cpp() {
             return Err(
                 "C++ modules and header units require Clang. Load a Clang module or set CXX."
                     .into(),
@@ -140,10 +147,7 @@ impl Modules {
             return None;
         }
         let text = String::from_utf8(output.stdout).ok()?;
-        let path = crate::builder::depfile_paths(&text)
-            .first()?
-            .canonicalize()
-            .ok()?;
+        let path = depfile::paths(&text).first()?.canonicalize().ok()?;
         resolutions.insert(command, path.clone());
         Some(path)
     }
@@ -238,7 +242,7 @@ impl Modules {
                     path.display()
                 )
             })?;
-            if crate::project::Lang::of(&path) != Some(crate::project::Lang::Cpp) {
+            if Lang::of(&path) != Some(Lang::Cpp) {
                 return Err(format!(
                     "unsupported standard module source: {}",
                     path.display()
@@ -306,10 +310,10 @@ impl Modules {
 
 fn scan_named_modules(
     sources: &mut [(PathBuf, Option<String>, Unit)],
-    opts: &crate::builder::Options,
+    opts: &Options,
     mut flags: impl FnMut(&Path, Option<&str>) -> Vec<String>,
 ) {
-    if !crate::toolchain::clang_cpp() || !crate::system::in_path("clang-scan-deps") {
+    if !toolchain::clang_cpp() || !process::in_path("clang-scan-deps") {
         return;
     }
     let Ok(directory) = std::env::current_dir() else {
@@ -395,7 +399,7 @@ fn scan_named_modules(
 
 fn standard_manifest() -> Result<PathBuf, String> {
     let query = |arg: &str| -> Option<PathBuf> {
-        let output = Command::new(crate::toolchain::host(crate::project::Lang::Cpp))
+        let output = Command::new(toolchain::host(Lang::Cpp))
             .arg(arg)
             .output()
             .ok()?;
@@ -413,7 +417,7 @@ fn standard_manifest() -> Result<PathBuf, String> {
     }
     // Older drivers can locate the manifest as a library file but do not
     // expose it through the dedicated driver query.
-    let macros = Command::new(crate::toolchain::host(crate::project::Lang::Cpp))
+    let macros = Command::new(toolchain::host(Lang::Cpp))
         .args(["-dM", "-E", "-x", "c++", "-include", "version", "/dev/null"])
         .output()
         .map_err(|e| format!("cannot query Clang's C++ standard library: {e}"))?;
@@ -568,62 +572,4 @@ fn module_name(text: &str) -> Option<String> {
         name.extend(delimiter);
     }
     (!name.is_empty() && !name.ends_with(['.', ':'])).then_some(name)
-}
-
-fn in_number(prefix: &str) -> bool {
-    prefix
-        .chars()
-        .rev()
-        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '\''))
-        .last()
-        .is_some_and(|c| c.is_ascii_digit())
-}
-
-/// Preserve newlines and quoted import operands while masking other literals.
-pub(crate) fn mask_comments_and_literals(mut text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
-    while !text.is_empty() {
-        let comment = text.starts_with("//") || text.starts_with("/*");
-        let end = if text.starts_with("//") {
-            text.find('\n').unwrap_or(text.len())
-        } else if let Some(rest) = text.strip_prefix("/*") {
-            rest.find("*/").map_or(text.len(), |n| n + 4)
-        } else if let Some(rest) = text.strip_prefix("R\"")
-            && let Some((delimiter, body)) = rest.split_once('(')
-            && delimiter.len() <= 16
-            && !delimiter.contains(char::is_whitespace)
-        {
-            let closing = format!("){delimiter}\"");
-            body.find(&closing)
-                .map_or(text.len(), |i| 3 + delimiter.len() + i + closing.len())
-        } else if text.starts_with('"') || (text.starts_with('\'') && !in_number(&output)) {
-            let quote = text.as_bytes()[0];
-            let mut escaped = false;
-            let mut bytes = text.bytes().enumerate().skip(1);
-            bytes
-                .find_map(|(i, byte)| {
-                    let closes = !escaped && byte == quote;
-                    escaped = !escaped && byte == b'\\';
-                    closes.then_some(i + 1)
-                })
-                .unwrap_or(text.len())
-        } else {
-            let ch = text.chars().next().unwrap();
-            output.push(ch);
-            text = &text[ch.len_utf8()..];
-            continue;
-        };
-        let follows_import = output
-            .trim_end()
-            .strip_suffix("import")
-            .is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
-        if text.starts_with('"') && follows_import {
-            output.push_str(&text[..end]);
-        } else {
-            output.push(if comment { ' ' } else { '@' });
-            output.extend(text[..end].chars().filter(|&c| c == '\n'));
-        }
-        text = &text[end..];
-    }
-    output
 }

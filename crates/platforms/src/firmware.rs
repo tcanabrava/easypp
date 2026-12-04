@@ -1,5 +1,12 @@
 //! Board-specific builds for bare-metal firmware.
-use crate::{builder, cli::ProgramArgs, project, ui};
+use easypp_build::builder;
+use easypp_core::{
+    cross, depfile,
+    layout::{BUILD_DIR, LIBS_DIR},
+    options::Options,
+    source::Lang,
+    ui,
+};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,17 +16,14 @@ pub const BOARD: &str = "mps2-an385";
 pub const SOURCE_DIR: &str = "src/firmware";
 const CPU: [&str; 2] = ["-mcpu=cortex-m3", "-mthumb"];
 
-pub fn build(opts: &builder::Options) -> Result<(), String> {
+pub fn build(opts: &Options) -> Result<(), String> {
     for board in boards(opts)? {
         build_board(&board, opts)?;
     }
     Ok(())
 }
 
-pub fn run(opts: &mut builder::Options, args: &ProgramArgs) -> Result<ExitCode, String> {
-    if args.name.is_some() || !args.args.is_empty() {
-        return Err("firmware has no command-line arguments; select it with --board".into());
-    }
+pub fn run(opts: &mut Options) -> Result<ExitCode, String> {
     let boards = boards(opts)?;
     let [board] = boards.as_slice() else {
         return Err("select a firmware image with easypp run --board BOARD".into());
@@ -27,7 +31,7 @@ pub fn run(opts: &mut builder::Options, args: &ProgramArgs) -> Result<ExitCode, 
     let image = build_board(board, opts)?;
     opts.release_project();
     ui::status("Running", &image.display().to_string());
-    let status = crate::cross::system_command("qemu-system-arm")
+    let status = cross::system_command("qemu-system-arm")
         .args([
             "-machine",
             board,
@@ -50,7 +54,7 @@ pub fn run(opts: &mut builder::Options, args: &ProgramArgs) -> Result<ExitCode, 
     })
 }
 
-fn boards(opts: &builder::Options) -> Result<Vec<String>, String> {
+fn boards(opts: &Options) -> Result<Vec<String>, String> {
     if let Some(board) = &opts.board {
         return Ok(vec![board.clone()]);
     }
@@ -68,14 +72,14 @@ fn boards(opts: &builder::Options) -> Result<Vec<String>, String> {
     Ok(boards)
 }
 
-fn build_board(board: &str, opts: &builder::Options) -> Result<PathBuf, String> {
+fn build_board(board: &str, opts: &Options) -> Result<PathBuf, String> {
     if board != BOARD {
         return Err(format!(
             "unknown firmware board '{board}'; supported board: {BOARD}"
         ));
     }
     let source = Path::new(SOURCE_DIR).join(board);
-    let output = Path::new(builder::BUILD_DIR)
+    let output = Path::new(BUILD_DIR)
         .join("firmware")
         .join(board)
         .join(opts.profile());
@@ -106,7 +110,7 @@ fn build_board(board: &str, opts: &builder::Options) -> Result<PathBuf, String> 
         generated
     };
 
-    let libs = Path::new(project::LIBS_DIR);
+    let libs = Path::new(LIBS_DIR);
     let mut seen = BTreeSet::new();
     let mut objects = Vec::new();
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -156,10 +160,10 @@ fn compile(
     source: &Path,
     object: &Path,
     board_source: &Path,
-    opts: &builder::Options,
+    opts: &Options,
 ) -> Result<Vec<PathBuf>, String> {
     let depfile = object.with_extension("d");
-    let cpp = project::Lang::of(source) == Some(project::Lang::Cpp);
+    let cpp = Lang::of(source) == Some(Lang::Cpp);
     let mut cmd = vec![
         if cpp {
             "arm-none-eabi-g++"
@@ -201,7 +205,7 @@ fn compile(
     }
     cmd.extend([
         "-I".into(),
-        project::LIBS_DIR.into(),
+        LIBS_DIR.into(),
         "-I".into(),
         path_string(board_source),
         "-c".into(),
@@ -209,7 +213,7 @@ fn compile(
         "-o".into(),
         path_string(object),
     ]);
-    let dependencies = || fs::read_to_string(&depfile).map(|text| builder::depfile_paths(&text));
+    let dependencies = || fs::read_to_string(&depfile).map(|text| depfile::paths(&text));
     if let Ok(inputs) = dependencies()
         && builder::up_to_date(object, &cmd, &inputs)
     {
@@ -243,12 +247,10 @@ fn collect_sources(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     for entry in entries(path)? {
         if fs::symlink_metadata(&entry).is_ok_and(|meta| meta.is_dir()) {
             collect_sources(&entry, out)?;
-        } else if matches!(
-            project::Lang::of(&entry),
-            Some(project::Lang::C | project::Lang::Cpp)
-        ) || entry
-            .extension()
-            .is_some_and(|ext| ext == "s" || ext == "S")
+        } else if matches!(Lang::of(&entry), Some(Lang::C | Lang::Cpp))
+            || entry
+                .extension()
+                .is_some_and(|ext| ext == "s" || ext == "S")
         {
             out.push(entry);
         }

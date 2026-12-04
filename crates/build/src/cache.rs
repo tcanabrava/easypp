@@ -16,7 +16,8 @@
 //! optimisation for discovery. The database also holds the CUDA architecture
 //! chosen on the first build. `easypp clean` removes the database.
 
-use crate::system::{Flags, Package, Snapshot, SysDep, System};
+use easypp_core::cross;
+use easypp_deps::system::{Flags, Package, Snapshot, SysDep, System};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::future::Future;
@@ -278,7 +279,7 @@ impl Cache {
 
     /// The system description: from the cache when its fingerprint still
     /// matches, otherwise detected again.
-    pub fn system(&mut self, cross: Option<&crate::cross::Target>) -> System {
+    pub fn system(&mut self, cross: Option<&cross::Target>) -> System {
         if let Some((fingerprint, snapshot)) = self.stored.take()
             && snapshot.fingerprint() == fingerprint
         {

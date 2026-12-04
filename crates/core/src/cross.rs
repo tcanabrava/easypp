@@ -57,7 +57,7 @@ impl Target {
     pub fn build_dir(&self) -> PathBuf {
         let mut hash = DefaultHasher::new();
         self.sysroot.hash(&mut hash);
-        Path::new(crate::builder::BUILD_DIR)
+        Path::new(crate::layout::BUILD_DIR)
             .join(TRIPLE)
             .join(format!("{:016x}", hash.finish()))
     }
@@ -94,7 +94,7 @@ impl Target {
 
     pub fn emulator(&self) -> Result<PathBuf, String> {
         ["qemu-aarch64", "qemu-aarch64-static"].into_iter()
-            .find_map(crate::system::find_in_path)
+            .find_map(crate::process::find_in_path)
             .ok_or_else(|| "ARM64 programs need qemu-aarch64 on PATH. Install QEMU user-mode tools to run or test this target.".into())
     }
 }
@@ -112,7 +112,7 @@ pub fn command(target: Option<&Target>, exe: &Path) -> Result<Command, String> {
 
 /// Firmware and kernel smoke tests need a serial console only. QEMU would
 /// otherwise attach its user-mode networking backend to the virtual board.
-pub(crate) fn system_command(emulator: &str) -> Command {
+pub fn system_command(emulator: &str) -> Command {
     let mut command = Command::new(emulator);
     command.args(["-nic", "none"]);
     command

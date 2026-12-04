@@ -12,33 +12,22 @@
 //! ```
 
 use crate::cache::{Cache, IncludeIndex};
-use crate::cond::Conditions;
-use crate::qt::{self, QtFiles, QtTools};
-use crate::system::{OPENMP_PRAGMA, SysDep, System};
-use crate::ui;
+use easypp_core::{
+    layout::{BIN_DIR, BUILD_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, sorted_entries, walk},
+    options::Options,
+    process,
+    source::{DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, includes},
+    ui,
+};
+use easypp_deps::{
+    conan, kde,
+    qt::{self, QtFiles, QtTools},
+    system::{SysDep, System},
+};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs::{self, File, TryLockError};
+use std::fs;
 use std::path::{Path, PathBuf};
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Lang {
-    C,
-    Cpp,
-    Cuda,
-}
-
-impl Lang {
-    /// The language of a translation unit, or `None` if the file is not one.
-    pub fn of(path: &Path) -> Option<Lang> {
-        match path.extension()?.to_str()? {
-            "c" => Some(Lang::C),
-            "cu" => Some(Lang::Cuda),
-            "cpp" | "cc" | "cxx" | "c++" | "cppm" | "ixx" | "ccm" | "cxxm" => Some(Lang::Cpp),
-            _ => None,
-        }
-    }
-}
 
 #[derive(Debug)]
 pub struct Library {
@@ -151,59 +140,74 @@ impl Project {
     }
 }
 
-pub const LIBS_DIR: &str = "src/libs";
-pub(crate) const BIN_DIR: &str = "src/bin";
-pub(crate) const TESTS_DIR: &str = "src/tests";
-const THIRDPARTY_DIR: &str = "src/thirdparty";
-
-/// Keep generated state consistent across commands. The root directory lock
-/// survives `easypp clean` and covers the compilation database shared by profiles.
-pub(crate) fn lock(root: &Path) -> Result<File, String> {
-    let error = |e| format!("cannot lock project {}: {e}", root.display());
-    let file = File::open(root).map_err(error)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            ui::status("Waiting", "for another easypp operation in this project");
-            file.lock().map_err(error)?;
-        }
-        Err(TryLockError::Error(e)) => return Err(error(e)),
+/// Discovers the project at `root` (the current directory), using the cache
+/// unless disabled. The cache is released before returning.
+pub fn load(root: &Path, opts: &Options) -> Result<Project, String> {
+    if let Some(target) = &opts.cross {
+        target.check_sysroot()?;
     }
-    Ok(file)
+    if opts.cross.is_none() {
+        conan::require_installed(root, opts)?;
+    } else if root.join("conanfile.txt").is_file() {
+        return Err("This cross target does not use Conan dependencies. Install the ARM64 packages in its sysroot.".into());
+    }
+    let mut cache = if opts.cache {
+        match Cache::open(&opts.cache_dir()) {
+            Ok(cache) => Some(cache),
+            Err(e) => {
+                ui::warn(&format!(
+                    "build cache unavailable ({e}); continuing without it"
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let project = discover(root, opts, cache.as_mut(), None)?;
+    if let Some(cuda) = &project.cuda {
+        if let Some(cache) = &cache {
+            cuda.restore(cache)?;
+        } else if !opts.cache && Path::new(BUILD_DIR).join("easypp.db").is_file() {
+            let database = Cache::open(Path::new(BUILD_DIR))?;
+            cuda.restore(&database)?;
+        }
+    }
+    if opts.verbose {
+        match &cache {
+            Some(c) if c.redetected() => {
+                eprintln!(
+                    "cache: detected the system, saved to {}",
+                    opts.cache_dir().join("easypp.db").display()
+                )
+            }
+            Some(_) => eprintln!(
+                "cache: system and include lists from {}",
+                opts.cache_dir().join("easypp.db").display()
+            ),
+            None => eprintln!("cache: not used"),
+        }
+    }
+    Ok(project)
 }
 
-/// Walks up from `start` to the first folder that looks like a project.
-pub fn find_root(start: &Path) -> Result<PathBuf, String> {
-    for dir in start.ancestors() {
-        let src = dir.join("src");
-        if ["libs", "bin", "tests", "kernel-module", "firmware"]
-            .iter()
-            .any(|d| src.join(d).is_dir())
-        {
-            return Ok(dir.to_path_buf());
-        }
-    }
-    Err("no project found here or in any parent folder (expected src/bin, src/libs, src/tests, src/kernel-module or src/firmware).\n       \
-         Create one with `easypp new <name>`."
-        .into())
-}
-
-/// Discovers the project. The current directory must be the project root.
-/// With a cache, unchanged files are not re-read and the system is not
-/// re-detected.
-pub fn discover(
+/// Discovers the project without using the cache and reports the system
+/// headers it encounters to the caller.
+pub fn inspect_headers(
     root: &Path,
-    opts: &crate::builder::Options,
-    cache: Option<&mut Cache>,
+    opts: &Options,
+    check: impl Fn(&System, &str),
 ) -> Result<Project, String> {
-    discover_with_header_checks(root, opts, cache, None)
+    discover(root, opts, None, Some(&check))
 }
 
 type HeaderCheck<'a> = &'a dyn Fn(&System, &str);
 
-pub fn discover_with_header_checks(
+/// Discovers the project from the current directory. With a cache,
+/// unchanged files are not re-read and the system is not re-detected.
+fn discover(
     root: &Path,
-    opts: &crate::builder::Options,
+    opts: &Options,
     mut cache: Option<&mut Cache>,
     check_header: Option<HeaderCheck<'_>>,
 ) -> Result<Project, String> {
@@ -413,7 +417,7 @@ pub fn discover_with_header_checks(
     for (_, files) in &needs_qt {
         for config in &files.kconfig {
             qt::kconfig_schema(config)?;
-            if crate::kde::config_compiler().is_none() {
+            if kde::config_compiler().is_none() {
                 return Err("KConfig generation needs kconfig_compiler_kf6 (install the KF6 Config development tools)".into());
             }
         }
@@ -497,7 +501,7 @@ fn framework_deps(files: &QtFiles, system: &System) -> Result<Vec<SysDep>, Strin
         deps.extend(system.resolve("KConfigSkeleton"));
     }
     if !files.gresource.is_empty() {
-        if !crate::system::in_path("glib-compile-resources") {
+        if !process::in_path("glib-compile-resources") {
             return Err(
                 "GResource manifests need glib-compile-resources (install GLib development tools)"
                     .into(),
@@ -788,7 +792,7 @@ impl Resolver {
             for (include, search_here) in
                 file_includes.iter().map(|name| (name, true)).chain(headers)
             {
-                if include == qt::MOC_MARKER {
+                if include == MOC_MARKER {
                     if let Some(original) = own.get(&file) {
                         moc.push(original.clone());
                     }
@@ -866,20 +870,6 @@ impl Scan {
     }
 }
 
-/// What `includes()` reports for `#include SOME_MACRO`, which cannot be followed.
-pub const MACRO_INCLUDE: &str = "#include macro";
-
-/// What `includes()` reports for a file that defines `main()`.
-pub const DEFINES_MAIN: &str = "#defines main";
-
-/// `int main(`, `int main (void)` or GNU style `main (` on its own line.
-fn defines_main(line: &str) -> bool {
-    let line = line.trim_start();
-    let line = line.strip_prefix("int").map_or(line, str::trim_start);
-    line.strip_prefix("main")
-        .is_some_and(|rest| rest.trim_start().starts_with('('))
-}
-
 /// The files of a third-party folder that belong to the library: those in the
 /// folder itself and in its include/, src/ and source/ sub-folders. Examples,
 /// tests, platform backends and docs in other sub-folders are left out.
@@ -894,163 +884,6 @@ fn thirdparty_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Extracts the targets of `#include "..."` and `#include <...>` lines,
-/// skipping blocks that are certainly off on this platform (`#ifdef _WIN32`,
-/// `#if 0`; see [`crate::cond`]). Also reports, once per file each: a
-/// `#pragma omp` line as [`OPENMP_PRAGMA`], a Q_OBJECT-style line as
-/// [`qt::MOC_MARKER`], and `#include MACRO` as [`MACRO_INCLUDE`].
-fn includes(text: &str) -> Vec<&str> {
-    let mut conditions = Conditions::default();
-    let (mut openmp, mut moc, mut macro_include, mut main) = (false, false, false, false);
-    let mut out: Vec<&str> = Vec::new();
-    for line in text.lines() {
-        let directive = line.trim_start().strip_prefix('#').map(str::trim_start);
-        if let Some(directive) = directive
-            && conditions.directive(directive)
-        {
-            continue;
-        }
-        if !conditions.active() {
-            continue;
-        }
-        let Some(directive) = directive else {
-            moc = moc || qt::needs_moc(line);
-            main = main || defines_main(line);
-            continue;
-        };
-        if let Some(pragma) = directive.strip_prefix("pragma")
-            && pragma.trim_start().starts_with("omp")
-        {
-            openmp = true;
-            continue;
-        }
-        let Some(rest) = directive.strip_prefix("include") else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let close = match rest.chars().next() {
-            Some('"') => '"',
-            Some('<') => '>',
-            Some(c) if c.is_ascii_alphabetic() || c == '_' => {
-                macro_include = true;
-                continue;
-            }
-            _ => continue,
-        };
-        let rest = &rest[1..];
-        if let Some(end) = rest.find(close) {
-            out.push(&rest[..end]);
-        }
-    }
-    if openmp {
-        out.push(OPENMP_PRAGMA);
-    }
-    if moc {
-        out.push(qt::MOC_MARKER);
-    }
-    if macro_include {
-        out.push(MACRO_INCLUDE);
-    }
-    if main {
-        out.push(DEFINES_MAIN);
-    }
-    out
-}
-
 fn file_name(path: &Path) -> String {
     path.file_name().unwrap().to_string_lossy().into_owned()
-}
-
-/// Direct children of `dir`, sorted, skipping hidden entries. Empty if `dir` is missing.
-fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
-    let Ok(read) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut entries: Vec<PathBuf> = read
-        .filter_map(|e| e.ok())
-        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-        .map(|e| e.path())
-        .collect();
-    entries.sort();
-    entries
-}
-
-fn project_sources(root: &Path) -> impl Iterator<Item = PathBuf> {
-    [BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR]
-        .into_iter()
-        .flat_map(|dir| walk(&root.join(dir)))
-}
-
-pub(crate) fn uses_cuda(root: &Path) -> bool {
-    project_sources(root).any(|file| Lang::of(&file) == Some(Lang::Cuda))
-}
-
-pub(crate) fn uses_mpi(root: &Path) -> bool {
-    project_sources(root)
-        .filter(|file| Lang::of(file).is_some() || crate::hints::is_header(file))
-        .any(|file| {
-            fs::read_to_string(file).is_ok_and(|source| includes(&source).contains(&"mpi.h"))
-        })
-}
-
-/// All files under `dir`, recursively, sorted.
-fn walk(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for entry in sorted_entries(dir) {
-        if entry.is_dir() {
-            out.extend(walk(&entry));
-        } else {
-            out.push(entry);
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_include_lines() {
-        let text = "#include <vector>\n  #  include \"a/b.hpp\" // x\n#define X\n#include MACRO\n";
-        assert_eq!(includes(text), vec!["vector", "a/b.hpp", MACRO_INCLUDE]);
-    }
-
-    #[test]
-    fn reports_openmp_pragmas() {
-        let text =
-            "#include <cstdio>\n  #pragma omp parallel for\n#pragma once\n# pragma  omp simd\n";
-        assert_eq!(includes(text), vec!["cstdio", OPENMP_PRAGMA]);
-        assert_eq!(includes("#pragma once\n"), Vec::<&str>::new());
-    }
-
-    #[test]
-    fn skips_blocks_for_other_platforms() {
-        let text = "#ifndef GUARD_H\n#define GUARD_H\n#ifdef _WIN32\n#include <windows.h>\n\
-                    #elif defined(__APPLE__)\n#include <mach/mach.h>\n#else\n#include <unistd.h>\n\
-                    #endif\n#if 0\n#include \"old.hpp\"\n#endif\n#if defined(HAVE_X)\n#include <x.h>\n\
-                    #endif\n#include CONFIG_HEADER\n#endif\n";
-        assert_eq!(includes(text), vec!["unistd.h", "x.h", MACRO_INCLUDE]);
-    }
-
-    #[test]
-    fn reports_main() {
-        assert!(includes("int main(int argc, char** argv)\n{").contains(&DEFINES_MAIN));
-        assert!(includes("int main (void) {").contains(&DEFINES_MAIN));
-        assert!(includes("static int\nmain (int argc)\n").contains(&DEFINES_MAIN));
-        assert!(!includes("int mainloop(void);\n// int main()\n").contains(&DEFINES_MAIN));
-    }
-
-    #[test]
-    fn reports_qt_meta_objects() {
-        let text = "#include <QObject>\nclass A : public QObject {\n    Q_OBJECT\n};\n";
-        assert_eq!(includes(text), vec!["QObject", qt::MOC_MARKER]);
-    }
-
-    #[test]
-    fn language_by_extension() {
-        assert_eq!(Lang::of(Path::new("a.c")), Some(Lang::C));
-        assert_eq!(Lang::of(Path::new("a.cc")), Some(Lang::Cpp));
-        assert_eq!(Lang::of(Path::new("a.hpp")), None);
-    }
 }

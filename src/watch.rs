@@ -10,8 +10,8 @@
 //! project and rewrites the file, but only if its content changed. Polling
 //! needs no platform-specific API and is cheap for projects this size.
 
-use crate::builder::{self, Options};
-use crate::ui;
+use easypp_build::{builder, project};
+use easypp_core::{options::Options, ui};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -46,7 +46,7 @@ pub fn run(root: &Path, opts: &mut Options) -> ! {
 fn regenerate(root: &Path, opts: &Options, first: bool) {
     // A broken state (say, a library cycle being edited) is reported, and the
     // watch goes on; the next save will try again.
-    let project = match crate::load_project(root, opts) {
+    let project = match project::load(root, opts) {
         Ok(project) => project,
         Err(e) => return ui::error(&e),
     };

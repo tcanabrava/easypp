@@ -1,6 +1,5 @@
 //! Conan installs dependencies explicitly. Discovery reads the generated .pc files.
-use crate::builder::{BUILD_DIR, Options};
-use crate::system::executable_in_path;
+use easypp_core::{layout::BUILD_DIR, options::Options, process, source::Lang, toolchain, ui};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Read;
@@ -73,7 +72,7 @@ fn needs_install(root: &Path) -> Result<bool, String> {
 
 pub fn ensure_installed(root: &Path, opts: &Options) -> Result<(), String> {
     if needs_install(root)? {
-        crate::ui::status(
+        ui::status(
             "Installing",
             &format!("Conan dependencies for {}", opts.profile()),
         );
@@ -104,7 +103,7 @@ pub fn install(requested: &[String], flags: &[String], opts: &Options) -> Result
     if flags.iter().any(|flag| flag != "--build=missing") {
         return Err("supported Conan option after --: --build=missing".into());
     }
-    if !crate::system::in_path("pkg-config") {
+    if !process::in_path("pkg-config") {
         return Err("Conan dependencies require pkg-config".into());
     }
 
@@ -169,7 +168,7 @@ fn recover_metadata(parent: &Path, staging: &Path) -> Result<(), String> {
     })
 }
 
-pub(crate) fn check_version(program: &Path) -> Result<String, String> {
+pub fn check_version(program: &Path) -> Result<String, String> {
     let output = Command::new(program)
         .arg("--version")
         .output()
@@ -197,20 +196,20 @@ pub(crate) fn check_version(program: &Path) -> Result<String, String> {
 
 /// Find or install an isolated user-local Conan without changing PATH.
 fn conan_program() -> Result<PathBuf, String> {
-    if let Some(path) = executable_in_path("conan") {
+    if let Some(path) = process::executable_in_path("conan") {
         check_version(&path)?;
         return Ok(path);
     }
 
     let (installer, bin_args, install_args): (_, &[_], &[_]) = if let Some(path) =
-        executable_in_path("pipx")
+        process::executable_in_path("pipx")
     {
         (
             path,
             &["environment", "--value", "PIPX_BIN_DIR"],
             &["install"],
         )
-    } else if let Some(path) = executable_in_path("uv") {
+    } else if let Some(path) = process::executable_in_path("uv") {
         (path, &["tool", "dir", "--bin"], &["tool", "install"])
     } else {
         return Err("Conan 2 is required. Install pipx or uv so easypp can set up Conan, or put Conan 2 on PATH.".into());
@@ -242,7 +241,7 @@ fn conan_program() -> Result<PathBuf, String> {
     }
     let path = directory.join("conan");
     if !path.is_file() {
-        crate::ui::status("Installing", &format!("Conan 2 with {tool}"));
+        ui::status("Installing", &format!("Conan 2 with {tool}"));
         let status = bootstrap()
             .args(install_args)
             .arg("conan>=2,<3")
@@ -275,13 +274,13 @@ fn fallback_profile(
     }
 
     let profile = staging.join("easypp.profile");
-    crate::ui::status("Detecting", "a Conan profile for the selected compilers");
+    ui::status("Detecting", "a Conan profile for the selected compilers");
     let status = opts
         .build_command(conan)
         .args(["profile", "detect", "--name"])
         .arg(&profile)
-        .env("CC", crate::toolchain::host(crate::project::Lang::C))
-        .env("CXX", crate::toolchain::host(crate::project::Lang::Cpp))
+        .env("CC", toolchain::host(Lang::C))
+        .env("CXX", toolchain::host(Lang::Cpp))
         .status()
         .map_err(|e| format!("cannot detect the Conan profile: {e}"))?;
     if !status.success() {
@@ -352,13 +351,13 @@ fn install_into(
                 &format!(
                     "tools.build:compiler_executables={}",
                     serde_json::json!({
-                        "c": crate::toolchain::host(crate::project::Lang::C),
-                        "cpp": crate::toolchain::host(crate::project::Lang::Cpp),
+                        "c": toolchain::host(Lang::C),
+                        "cpp": toolchain::host(Lang::Cpp),
                     })
                 ),
             ])
-            .env("CC", crate::toolchain::host(crate::project::Lang::C))
-            .env("CXX", crate::toolchain::host(crate::project::Lang::Cpp));
+            .env("CC", toolchain::host(Lang::C))
+            .env("CXX", toolchain::host(Lang::Cpp));
     }
     if !section_lines(&recipe, "generators").any(|line| line.trim() == "PkgConfigDeps") {
         command.args(["-g", "PkgConfigDeps"]);
@@ -408,7 +407,7 @@ fn install_into(
         }
         return Err(restore_metadata(dir, &old, replacing, e));
     }
-    crate::ui::status(
+    ui::status(
         "Installed",
         &format!("Conan packages for {}", opts.profile()),
     );

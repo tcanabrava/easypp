@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-pub(crate) fn publish(path: &Path, content: &str, replace: bool) -> io::Result<()> {
+pub fn publish(path: &Path, content: &str, replace: bool) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())

@@ -1,0 +1,9 @@
+[package]
+name = "easypp-hpc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Environment modules and Slurm launchers for easypp"
+
+[dependencies]
+easypp-core.workspace = true

@@ -1,5 +1,6 @@
-use crate::builder;
 use clap::{Args, Parser, Subcommand, value_parser};
+use easypp_core::{cross, options::Options};
+use easypp_platforms::firmware;
 use std::ffi::OsString;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -40,7 +41,7 @@ pub struct BuildArgs {
     #[arg(long, global = true, default_value = "static", value_enum)]
     linkage: Linkage,
     /// Cross-compile for ARM64 Linux and use QEMU for run and test.
-    #[arg(long, global = true, value_parser = [crate::cross::TRIPLE])]
+    #[arg(long, global = true, value_parser = [cross::TRIPLE])]
     target: Option<String>,
     /// ARM64 Linux SDK and QEMU runtime root (default: /usr/aarch64-linux-gnu).
     #[arg(long, global = true, requires = "target", value_name = "DIR")]
@@ -49,7 +50,7 @@ pub struct BuildArgs {
     #[arg(long, global = true, requires = "target", value_name = "DIR")]
     kernel_build: Option<PathBuf>,
     /// Select a bare-metal firmware board.
-    #[arg(long, global = true, conflicts_with = "target", value_parser = [crate::firmware::BOARD])]
+    #[arg(long, global = true, conflicts_with = "target", value_parser = [firmware::BOARD])]
     board: Option<String>,
 }
 
@@ -59,37 +60,32 @@ enum Linkage {
     Shared,
 }
 
-impl TryFrom<BuildArgs> for builder::Options {
+impl TryFrom<BuildArgs> for Options {
     type Error = String;
 
     fn try_from(args: BuildArgs) -> Result<Self, String> {
-        let cross = args
+        let mut options = Self::default();
+        options.cross = args
             .target
-            .map(|_| crate::cross::Target::new(args.sysroot, args.kernel_build.is_some()))
+            .map(|_| cross::Target::new(args.sysroot, args.kernel_build.is_some()))
             .transpose()?;
-        Ok(Self {
-            release: args.release,
-            jobs: args
-                .jobs
-                .or_else(|| std::thread::available_parallelism().ok())
-                .map_or(1, NonZeroUsize::get),
-            verbose: args.verbose,
-            cache: !args.no_cache,
-            sanitize: !args.no_sanitize,
-            shared: matches!(args.linkage, Linkage::Shared),
-            cross,
-            board: args.board,
-            project_lock: None,
-            compiler_caches: Default::default(),
-            kernel_build: args
-                .kernel_build
-                .map(|path| {
-                    path.canonicalize().map_err(|e| {
-                        format!("cannot open kernel build tree {}: {e}", path.display())
-                    })
-                })
-                .transpose()?,
-        })
+        options.release = args.release;
+        if let Some(jobs) = args.jobs {
+            options.jobs = jobs.get();
+        }
+        options.verbose = args.verbose;
+        options.cache = !args.no_cache;
+        options.sanitize = !args.no_sanitize;
+        options.shared = matches!(args.linkage, Linkage::Shared);
+        options.board = args.board;
+        options.kernel_build = args
+            .kernel_build
+            .map(|path| {
+                path.canonicalize()
+                    .map_err(|e| format!("cannot open kernel build tree {}: {e}", path.display()))
+            })
+            .transpose()?;
+        Ok(options)
     }
 }
 

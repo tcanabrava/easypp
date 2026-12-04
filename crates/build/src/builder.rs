@@ -6,30 +6,37 @@
 //! the inputs come from the depfile clang writes (`-MMD`), so editing a
 //! header rebuilds everything that includes it.
 
-use crate::compiler_cache::CompilerCaches;
 use crate::hints;
-use crate::project::{Kind, Lang, Project, Target};
-use crate::qt::{self, QtFiles};
-use crate::{toolchain, ui};
+use crate::project::{Kind, Project, Target};
+use easypp_core::{
+    depfile, generated,
+    layout::{BUILD_DIR, LIBS_DIR},
+    options::Options,
+    parallel, process,
+    source::Lang,
+    toolchain, ui,
+};
+use easypp_deps::{
+    qt::{self, QtFiles},
+    system::SysDep,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
-pub const BUILD_DIR: &str = "build";
 const STAMPS_DIR: &str = ".easypp-stamps";
 
 /// Written at the project root, where every LSP looks for it.
 pub const COMPILE_DB: &str = "compile_commands.json";
 
-pub(crate) const WARNINGS: [&str; 4] = ["-Wall", "-Wextra", "-pedantic", "-Werror"];
+pub const WARNINGS: [&str; 4] = ["-Wall", "-Wextra", "-pedantic", "-Werror"];
 
 /// Debug builds: memory errors and undefined behaviour stop the program with
 /// a report that points at the source line.
@@ -96,77 +103,7 @@ fn sanitizer_defaults_source(opts: &Options) -> PathBuf {
         .join("sanitizer_defaults.c")
 }
 const C_STD: &str = "-std=c17";
-pub(crate) const CPP_STD: &str = "-std=c++23";
-
-pub struct Options {
-    pub release: bool,
-    pub jobs: usize,
-    pub verbose: bool,
-    /// Use `build/easypp.db` to skip re-detection and re-scanning.
-    pub cache: bool,
-    /// AddressSanitizer + UndefinedBehaviorSanitizer in debug builds.
-    pub sanitize: bool,
-    pub shared: bool,
-    pub cross: Option<crate::cross::Target>,
-    pub kernel_build: Option<PathBuf>,
-    pub board: Option<String>,
-    pub(crate) project_lock: Option<Arc<fs::File>>,
-    pub(crate) compiler_caches: OnceLock<CompilerCaches>,
-}
-
-impl Options {
-    pub(crate) fn lock_project(&mut self, root: &Path) -> Result<(), String> {
-        self.project_lock = Some(Arc::new(crate::project::lock(root)?));
-        Ok(())
-    }
-
-    pub(crate) fn release_project(&mut self) {
-        self.project_lock = None;
-    }
-
-    /// A writer must hold the project lock until it exits, even if easypp dies.
-    pub(crate) fn build_command(&self, program: impl AsRef<OsStr>) -> Command {
-        let mut command = Command::new(program);
-        if let Some(lock) = &self.project_lock {
-            let lock = Arc::clone(lock);
-            // SAFETY: The child only calls fcntl on the live lock descriptor.
-            // Changing its close-on-exec flag here leaves the parent's flag intact.
-            unsafe {
-                command.pre_exec(move || {
-                    rustix::io::fcntl_setfd(&*lock, rustix::io::FdFlags::empty())
-                        .map_err(Into::into)
-                });
-            }
-        }
-        command
-    }
-
-    pub fn sanitizers(&self) -> bool {
-        !self.release && self.sanitize && self.cross.is_none()
-    }
-
-    pub fn profile(&self) -> &'static str {
-        if self.release { "release" } else { "debug" }
-    }
-
-    fn dir(&self) -> PathBuf {
-        self.cache_dir().join(self.profile())
-    }
-
-    pub fn cache_dir(&self) -> PathBuf {
-        let dir = self
-            .cross
-            .as_ref()
-            .map_or_else(|| BUILD_DIR.into(), crate::cross::Target::build_dir);
-        if self.shared {
-            Path::new(BUILD_DIR)
-                .join("shared")
-                .join(dir.strip_prefix(BUILD_DIR).unwrap())
-        } else {
-            dir
-        }
-    }
-}
+pub const CPP_STD: &str = "-std=c++23";
 
 /// Where a target's executable ends up, relative to the project root.
 pub fn exe_path(opts: &Options, target: &Target) -> PathBuf {
@@ -207,7 +144,7 @@ fn target_key(target: &Target) -> String {
     format!("{sub}/{}", target.name)
 }
 
-pub(crate) fn qml_typeinfo_path(opts: &Options, target: &Target) -> PathBuf {
+pub fn qml_typeinfo_path(opts: &Options, target: &Target) -> PathBuf {
     gen_dir(opts, &target_key(target)).join(qt::QML_TYPEINFO)
 }
 
@@ -261,7 +198,7 @@ fn component(
     }
 }
 
-pub(crate) struct BuildPlan<'a> {
+pub struct BuildPlan<'a> {
     project: &'a Project,
     opts: &'a Options,
     libs: BTreeMap<&'a str, Component>,
@@ -384,7 +321,7 @@ impl<'a> BuildPlan<'a> {
         if fs::read_to_string(path).ok().as_deref() == Some(content.as_str()) {
             return Ok(None);
         }
-        crate::generated::publish(path, &content, true)
+        generated::publish(path, &content, true)
             .map_err(|e| format!("cannot write {COMPILE_DB}: {e}"))?;
         Ok(Some(entries.len()))
     }
@@ -392,11 +329,10 @@ impl<'a> BuildPlan<'a> {
 
 /// Builds every library plus the given executables.
 pub fn build(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(), String> {
-    build_targets(project, opts, targets, None)?;
-    crate::hpc::record(&project.root)
+    build_targets(project, opts, targets, None)
 }
 
-pub(crate) fn build_guest_program(
+pub fn build_guest_program(
     project: &Project,
     opts: &Options,
     target: &Target,
@@ -476,7 +412,7 @@ fn build_targets(
     )?;
 
     // 3. Build libraries with dependencies before dependents.
-    let ar = if crate::system::in_path("llvm-ar") {
+    let ar = if process::in_path("llvm-ar") {
         "llvm-ar"
     } else {
         "ar"
@@ -552,7 +488,7 @@ fn build_targets(
             .sources
             .iter()
             .chain(used.iter().flat_map(|l| l.sources.iter()));
-        let any_cuda = target.system.contains(&crate::system::SysDep::CudaRuntime);
+        let any_cuda = target.system.contains(&SysDep::CudaRuntime);
         let any_cpp = any_cuda || sources.any(|s| Lang::of(s) == Some(Lang::Cpp));
         let mut cmd =
             vec![toolchain::driver(opts, if any_cpp { Lang::Cpp } else { Lang::C }).to_string()];
@@ -964,7 +900,7 @@ fn header_unit(
 /// files and flags did not change or the replacement's timestamp is older.
 fn module_compiler_stamp(opts: &Options) -> Result<PathBuf, String> {
     let path = opts.dir().join("module-compiler");
-    let identity = crate::system::compiler_identity();
+    let identity = process::program_identity(toolchain::host(Lang::Cpp));
     if fs::read_to_string(&path).ok().as_deref() != Some(identity.as_str()) {
         fs::create_dir_all(opts.dir())
             .and_then(|_| fs::write(&path, identity))
@@ -990,7 +926,7 @@ fn compile_header_units<'a>(
             let depfile = depfile_path(&output);
             if seen.insert(output.clone())
                 && !fs::read_to_string(&depfile).ok().is_some_and(|text| {
-                    let mut inputs = depfile_paths(&text);
+                    let mut inputs = depfile::paths(&text);
                     inputs.extend(compiler.iter().cloned());
                     up_to_date(&output, &cmd, &inputs)
                 })
@@ -1085,7 +1021,7 @@ fn run_jobs(jobs: Vec<Job>, opts: &Options, project: &Project) -> Result<(), Str
     let job_error: Mutex<Option<String>> = Mutex::new(None);
     let failed_output: Mutex<String> = Mutex::new(String::new());
 
-    crate::parallel::for_each_while(
+    parallel::for_each_while(
         jobs.into_iter(),
         opts.jobs,
         || failures.load(Ordering::Relaxed) == 0,
@@ -1142,14 +1078,14 @@ fn run_jobs(jobs: Vec<Job>, opts: &Options, project: &Project) -> Result<(), Str
     }
 }
 
-pub(crate) enum Step<'a> {
+pub enum Step<'a> {
     Compile,
     Archive,
     Link(Option<&'a Project>),
 }
 
 /// Runs one build step. Linker errors get hints when project information is available.
-pub(crate) fn run_step(
+pub fn run_step(
     output: &Path,
     additional_outputs: &[PathBuf],
     cmd: &[String],
@@ -1207,12 +1143,7 @@ fn run_command(
     };
 
     prepare_outputs(output, additional_outputs)?;
-    if compiling
-        && let Some(launcher) = opts
-            .compiler_caches
-            .get_or_init(CompilerCaches::detect)
-            .launcher(cmd)
-    {
+    if compiling && let Some(launcher) = opts.compiler_launcher(cmd) {
         let mut command = opts.build_command(&launcher.path);
         command.arg(compiler);
         match run(command) {
@@ -1241,7 +1172,7 @@ fn spawn_failure(program: &str, e: &std::io::Error) -> String {
 /// headers can also be included as `"header.hpp"`: quoted includes are looked
 /// up next to the including file first.)
 fn base_includes() -> Vec<String> {
-    vec![format!("-I{}", crate::project::LIBS_DIR)]
+    vec![format!("-I{}", LIBS_DIR)]
 }
 
 fn compile_flags(
@@ -1390,7 +1321,7 @@ fn archive_path(opts: &Options, lib: &str) -> PathBuf {
     opts.dir().join("lib").join(format!("lib{lib}.a"))
 }
 
-pub(crate) fn library_path(opts: &Options, lib: &str) -> PathBuf {
+pub fn library_path(opts: &Options, lib: &str) -> PathBuf {
     if opts.shared {
         opts.dir().join("lib").join(format!("lib{lib}.so"))
     } else {
@@ -1463,7 +1394,7 @@ fn record_outputs(
         }
     }
     let stamp = stamp_path(output);
-    crate::generated::publish(&stamp, &command_stamp(cmd), true)
+    generated::publish(&stamp, &command_stamp(cmd), true)
         .map_err(|e| format!("cannot record command stamp {}: {e}", stamp.display()))
 }
 
@@ -1474,13 +1405,13 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 fn command_stamp(cmd: &[String]) -> String {
     format!(
         "{}\n{}\n{}",
-        crate::system::program_identity(&cmd[0]),
+        process::program_identity(&cmd[0]),
         toolchain::environment_identity(),
         cmd.join("\n")
     )
 }
 
-pub(crate) fn up_to_date(output: &Path, cmd: &[String], inputs: &[PathBuf]) -> bool {
+pub fn up_to_date(output: &Path, cmd: &[String], inputs: &[PathBuf]) -> bool {
     let Some(built) = mtime(output) else {
         return false;
     };
@@ -1493,36 +1424,10 @@ pub(crate) fn up_to_date(output: &Path, cmd: &[String], inputs: &[PathBuf]) -> b
 /// Parses a Makefile-style depfile written by `clang -MD -MP`.
 fn depfile_inputs(path: &Path) -> Option<Vec<PathBuf>> {
     let text = fs::read_to_string(path).ok()?;
-    let mut paths = depfile_paths(&text);
+    let mut paths = depfile::paths(&text);
     // Skip the compiler's absolute system header paths on ordinary builds.
     paths.retain(|path| path.is_relative());
     Some(paths)
-}
-
-pub(crate) fn depfile_paths(text: &str) -> Vec<PathBuf> {
-    let text = text.replace("\\\r\n", " ").replace("\\\n", " ");
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut chars = text.chars().peekable();
-    let flush = |current: &mut String, out: &mut Vec<PathBuf>| {
-        // Tokens ending in ':' are rule targets, not inputs.
-        if !current.is_empty() && !current.ends_with(':') {
-            out.push(PathBuf::from(current.as_str()));
-        }
-        current.clear();
-    };
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' if chars.peek() == Some(&' ') => {
-                current.push(' ');
-                chars.next();
-            }
-            c if c.is_whitespace() => flush(&mut current, &mut out),
-            c => current.push(c),
-        }
-    }
-    flush(&mut current, &mut out);
-    out
 }
 
 #[cfg(test)]

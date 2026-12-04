@@ -2,9 +2,12 @@
 //! way easypp does, so a course can move on to CMake with a project the
 //! students already know. Every folder becomes the CMake target it always was.
 
-use crate::builder;
-use crate::project::{Library, Project, Target};
-use crate::system::SysDep;
+use easypp_build::{
+    builder, cuda,
+    project::{Kind, Library, Project, Target},
+};
+use easypp_core::{generated, layout::LIBS_DIR};
+use easypp_deps::{conan, kde, qt, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -22,7 +25,7 @@ pub fn write(project: &Project, force: bool, shared: bool) -> Result<(), String>
         return Err(already_exists.into());
     }
     validate_inputs(project)?;
-    crate::generated::publish(&path, &cmake(project, shared)?, force).map_err(|e| {
+    generated::publish(&path, &cmake(project, shared)?, force).map_err(|e| {
         if !force && e.kind() == std::io::ErrorKind::AlreadyExists {
             already_exists.into()
         } else {
@@ -34,7 +37,7 @@ pub fn write(project: &Project, force: bool, shared: bool) -> Result<(), String>
 /// What a system dependency is called in CMake.
 fn cmake_dep(dep: &SysDep) -> String {
     match dep {
-        SysDep::Pkg(name) if crate::kde::is_native(name) => name.clone(),
+        SysDep::Pkg(name) if kde::is_native(name) => name.clone(),
         SysDep::Pkg(name) if name.starts_with("Qt6") => format!("Qt6::{}", &name[3..]),
         SysDep::Pkg(name) => format!("PkgConfig::{}", pkg_var(name)),
         SysDep::Lib { name, .. } => name.clone(),
@@ -93,7 +96,7 @@ fn check_path(path: &Path) -> Result<(), String> {
 }
 
 fn validate_inputs(project: &Project) -> Result<(), String> {
-    let check_sources = |name: &str, sources: &[PathBuf], files: &crate::qt::QtFiles| {
+    let check_sources = |name: &str, sources: &[PathBuf], files: &qt::QtFiles| {
         check_name(name)?;
         for source in sources
             .iter()
@@ -128,7 +131,7 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
         .chain(project.targets().flat_map(|target| &target.system))
     {
         match dep {
-            SysDep::Pkg(name) if crate::kde::is_native(name) => {
+            SysDep::Pkg(name) if kde::is_native(name) => {
                 for part in name.split("::") {
                     check_name(part)?;
                 }
@@ -196,14 +199,14 @@ fn cmake(project: &Project, shared: bool) -> Result<String, String> {
         .collect();
     if all_deps
         .iter()
-        .any(|d| matches!(d, SysDep::Pkg(n) if crate::kde::is_native(n)))
+        .any(|d| matches!(d, SysDep::Pkg(n) if kde::is_native(n)))
     {
         qt.insert("Core".into());
     }
     let pkgs: Vec<&String> = all_deps
         .iter()
         .filter_map(|d| match d {
-            SysDep::Pkg(n) if !n.starts_with("Qt6") && !crate::kde::is_native(n) => Some(n),
+            SysDep::Pkg(n) if !n.starts_with("Qt6") && !kde::is_native(n) => Some(n),
             _ => None,
         })
         .collect();
@@ -243,7 +246,7 @@ fn cmake(project: &Project, shared: bool) -> Result<String, String> {
         && let Some(code) = project
             .cuda
             .as_ref()
-            .and_then(crate::cuda::Toolkit::architecture)
+            .and_then(cuda::Toolkit::architecture)
             .and_then(|arch| arch.strip_prefix("sm_"))
     {
         let _ = writeln!(
@@ -256,7 +259,7 @@ fn cmake(project: &Project, shared: bool) -> Result<String, String> {
         let _ = writeln!(
             w,
             "set(CMAKE_CUDA_STANDARD {})\nset(CMAKE_CUDA_STANDARD_REQUIRED ON)\nset(CMAKE_CUDA_SEPARABLE_COMPILATION ON)",
-            crate::cuda::STANDARD
+            cuda::STANDARD
         );
     }
     if project.cuda.is_some() {
@@ -295,15 +298,11 @@ endif()
         let _ = writeln!(
             w,
             "set(EASYPP_WARNINGS \"$<$<COMPILE_LANGUAGE:CUDA>:{}>\" \"$<$<NOT:$<COMPILE_LANGUAGE:CUDA>>:{}>\")\n",
-            crate::cuda::HOST_WARNINGS,
-            crate::builder::WARNINGS.join(";")
+            cuda::HOST_WARNINGS,
+            builder::WARNINGS.join(";")
         );
     } else {
-        let _ = writeln!(
-            w,
-            "set(EASYPP_WARNINGS {})\n",
-            crate::builder::WARNINGS.join(" ")
-        );
+        let _ = writeln!(w, "set(EASYPP_WARNINGS {})\n", builder::WARNINGS.join(" "));
     }
     let _ = writeln!(
         w,
@@ -332,8 +331,8 @@ endif()
         let _ = writeln!(w, "link_directories({})\n", list(lib_dirs.into_iter()));
     }
     if !pkgs.is_empty() {
-        if pkgs.iter().any(|name| crate::conan::provides(name))
-            && let Some(dir) = crate::conan::package_dir()
+        if pkgs.iter().any(|name| conan::provides(name))
+            && let Some(dir) = conan::package_dir()
             && let Ok(dir) = dir.strip_prefix(&project.root)
         {
             check_path(dir)?;
@@ -371,7 +370,7 @@ endif()
     let native: BTreeSet<String> = all_deps
         .iter()
         .filter_map(|d| match d {
-            SysDep::Pkg(n) if crate::kde::is_native(n) => crate::kde::package_name(n),
+            SysDep::Pkg(n) if kde::is_native(n) => kde::package_name(n),
             _ => None,
         })
         .collect();
@@ -399,12 +398,7 @@ endif()
     Ok(out)
 }
 
-fn kconfig_sources(
-    w: &mut String,
-    files: &crate::qt::QtFiles,
-    name: &str,
-    sources: &mut Vec<String>,
-) {
+fn kconfig_sources(w: &mut String, files: &qt::QtFiles, name: &str, sources: &mut Vec<String>) {
     if files.kconfig.is_empty() {
         return;
     }
@@ -439,7 +433,7 @@ fn export_modules(w: &mut String, target: &str, visibility: &str, modules: Vec<S
 }
 
 /// Listed so AUTOMOC and AUTOUIC see every Q_OBJECT header and .ui form.
-fn autogen_sources(files: &crate::qt::QtFiles) -> impl Iterator<Item = String> {
+fn autogen_sources(files: &qt::QtFiles) -> impl Iterator<Item = String> {
     files
         .moc_headers()
         .chain(files.ui.iter().map(PathBuf::as_path))
@@ -467,7 +461,7 @@ fn library(
         let include = lib.dir.join("include");
         path(if include.is_dir() { &include } else { &lib.dir })
     } else {
-        crate::project::LIBS_DIR.to_string()
+        LIBS_DIR.to_string()
     };
 
     let _ = writeln!(w, "# {}", lib.dir.display());
@@ -593,7 +587,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
             w,
             "qt6_add_qml_module({name} URI {} VERSION 1.0 RESOURCE_PREFIX /qt/qml NO_PLUGIN NO_GENERATE_QMLDIR NO_CACHEGEN TYPEINFO {} OUTPUT_DIRECTORY \"${{CMAKE_CURRENT_BINARY_DIR}}/easypp-qml/{name}\")",
             module.uri,
-            crate::qt::QML_TYPEINFO
+            qt::QML_TYPEINFO
         );
     }
     let qml = target.qt.qml.iter().chain(
@@ -618,7 +612,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
     let _ = writeln!(
         w,
         "target_include_directories({name} PRIVATE {} ${{CMAKE_CURRENT_BINARY_DIR}})",
-        crate::project::LIBS_DIR
+        LIBS_DIR
     );
     let _ = writeln!(
         w,
@@ -631,7 +625,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
     if !deps.is_empty() {
         let _ = writeln!(w, "target_link_libraries({name} PRIVATE {})", list(deps));
     }
-    if target.kind == crate::project::Kind::Test {
+    if target.kind == Kind::Test {
         let _ = writeln!(
             w,
             "add_test(NAME {name} COMMAND {name} WORKING_DIRECTORY ${{CMAKE_SOURCE_DIR}})"

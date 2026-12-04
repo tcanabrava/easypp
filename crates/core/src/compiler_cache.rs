@@ -1,6 +1,6 @@
 //! Select a compiler launcher from PATH for compilation jobs.
 
-use crate::system::{executable_in_path, find_in_path};
+use crate::process::{executable_in_path, find_in_path};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -49,8 +49,8 @@ impl CompilerCaches {
     }
 }
 
-pub(crate) struct Launcher {
-    pub(crate) path: PathBuf,
+pub struct Launcher {
+    pub path: PathBuf,
     executable: PathBuf,
     name: &'static str,
     failed: AtomicBool,
@@ -68,7 +68,7 @@ impl Launcher {
         })
     }
 
-    pub(crate) fn report_error(&self, stderr: &[u8]) -> bool {
+    pub fn report_error(&self, stderr: &[u8]) -> bool {
         let diagnostics = String::from_utf8_lossy(stderr);
         let error = diagnostics.lines().find_map(|line| {
             line.strip_prefix(self.name)
@@ -80,7 +80,7 @@ impl Launcher {
         error.is_some()
     }
 
-    pub(crate) fn disable(&self, error: &str) {
+    pub fn disable(&self, error: &str) {
         if !self.failed.swap(true, Ordering::Relaxed) {
             crate::ui::warn(&format!(
                 "{} failed ({error}). Compiling directly.",

@@ -1,0 +1,11 @@
+[package]
+name = "easypp-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared project layout and toolchain support for easypp"
+
+[dependencies]
+rustix.workspace = true
+shlex = "1.3"
+tempfile = "3"

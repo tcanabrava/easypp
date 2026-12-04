@@ -13,6 +13,7 @@
 //! include path of that component and of everything that uses it.
 
 use crate::system::SysDep;
+use easypp_core::{depfile, layout, source::Lang, ui};
 use quick_xml::escape::escape;
 use quick_xml::{Reader, events::Event};
 use std::collections::HashSet;
@@ -24,18 +25,8 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// What `includes()` reports for a file that declares a Qt meta-object.
-pub const MOC_MARKER: &str = "#qt moc";
-pub(crate) const QML_MANIFEST: &str = "easypp_qml.qrc";
-pub(crate) const QML_TYPEINFO: &str = "easypp.qmltypes";
-
-/// Lines that make a file need moc.
-pub fn needs_moc(line: &str) -> bool {
-    let line = line.trim_start();
-    ["Q_OBJECT", "Q_GADGET", "Q_NAMESPACE"]
-        .iter()
-        .any(|m| line.starts_with(m))
-}
+pub const QML_MANIFEST: &str = "easypp_qml.qrc";
+pub const QML_TYPEINFO: &str = "easypp.qmltypes";
 
 /// The Qt inputs of one library or program.
 #[derive(Debug, Default, Clone)]
@@ -75,10 +66,7 @@ impl QtFiles {
         let qrc = with_ext("qrc");
         let module = qml_module(base)?;
         if module.is_some() {
-            for source in moc
-                .iter()
-                .filter(|path| crate::project::Lang::of(path).is_some())
-            {
+            for source in moc.iter().filter(|path| Lang::of(path).is_some()) {
                 let text =
                     fs::read_to_string(source).map_err(|e| format!("{}: {e}", source.display()))?;
                 if text.lines().map(str::trim_start).any(|line| {
@@ -125,7 +113,7 @@ impl QtFiles {
                 prefix: if let Some(module) = &module {
                     format!("/qt/qml/{}", module.uri.replace('.', "/"))
                 } else {
-                    base.strip_prefix(crate::project::LIBS_DIR)
+                    base.strip_prefix(layout::LIBS_DIR)
                         .map_or_else(|_| "/".into(), |lib| format!("/libs/{}", lib.display()))
                 },
                 files,
@@ -163,7 +151,7 @@ impl QtFiles {
     pub fn moc_headers(&self) -> impl Iterator<Item = &Path> {
         self.moc
             .iter()
-            .filter(|path| crate::project::Lang::of(path).is_none())
+            .filter(|path| Lang::of(path).is_none())
             .map(PathBuf::as_path)
     }
 
@@ -196,7 +184,7 @@ impl QtFiles {
 }
 
 fn qml_module(base: &Path) -> Result<Option<QmlModule>, String> {
-    if !base.starts_with(crate::project::BIN_DIR) && !base.starts_with(crate::project::TESTS_DIR) {
+    if !base.starts_with(layout::BIN_DIR) && !base.starts_with(layout::TESTS_DIR) {
         return Ok(None);
     }
     let qmldir = base.join("qml/qmldir");
@@ -309,7 +297,7 @@ pub fn run_qml(command: &mut Command) -> io::Result<ExitStatus> {
         && !status.success()
     {
         for uri in missing {
-            crate::ui::warn(&format!(
+            ui::warn(&format!(
                 "QML module '{uri}' was unavailable at runtime. Install the Qt 6 QML package that provides it, or add its import root to QML_IMPORT_PATH."
             ));
         }
@@ -500,7 +488,7 @@ pub fn plan(tools: &QtTools, files: &QtFiles, gen_dir: &Path, moc_flags: &[Strin
     let module = files.qml.as_ref().and_then(|qml| qml.module.as_ref());
     let mut metatypes = Vec::new();
     for input in &files.moc {
-        let is_source = crate::project::Lang::of(input).is_some();
+        let is_source = Lang::of(input).is_some();
         let output = if is_source {
             gen_dir.join(format!("{}.moc", stem(input)))
         } else {
@@ -600,7 +588,7 @@ pub fn glib_resources(plan: &mut Plan, files: &QtFiles, dir: &Path) {
         let depfile = output.with_extension("d");
         let mut inputs = vec![manifest.clone()];
         if let Ok(text) = fs::read_to_string(&depfile) {
-            inputs.extend(crate::builder::depfile_paths(&text));
+            inputs.extend(depfile::paths(&text));
         }
         plan.resources.push(output.clone());
         plan.generate.push(Step {
@@ -709,15 +697,6 @@ mod tests {
             missing_import("module \"QtQuick\" has no type called Window"),
             None
         );
-    }
-
-    #[test]
-    fn detects_meta_object_macros() {
-        assert!(needs_moc("    Q_OBJECT"));
-        assert!(needs_moc("Q_GADGET"));
-        assert!(needs_moc("  Q_NAMESPACE_EXPORT(X)"));
-        assert!(!needs_moc("// Q_OBJECT"));
-        assert!(!needs_moc("class A : public QObject {"));
     }
 
     #[test]

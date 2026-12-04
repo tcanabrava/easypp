@@ -1,5 +1,5 @@
 //! CUDA toolkit discovery for native builds.
-use crate::project::Lang;
+use easypp_core::{layout::BUILD_DIR, process, source::Lang, ui};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,7 +24,7 @@ pub struct Toolkit {
 
 impl Toolkit {
     pub fn discover() -> Result<Self, String> {
-        let nvcc = crate::system::find_in_path("nvcc")
+        let nvcc = process::find_in_path("nvcc")
             .ok_or("CUDA sources require nvcc from the NVIDIA CUDA Toolkit on PATH. Install the toolkit or add its bin directory to PATH.")?;
         let root = nvcc
             .parent()
@@ -52,7 +52,7 @@ impl Toolkit {
         })
     }
 
-    pub fn restore(&self, cache: &crate::cache::Cache) -> Result<(), String> {
+    pub(crate) fn restore(&self, cache: &crate::cache::Cache) -> Result<(), String> {
         if let Some(value) = cache.cuda_architecture()?
             && (value == "default"
                 || value.strip_prefix("sm_").is_some_and(|code| {
@@ -157,13 +157,13 @@ impl Toolkit {
 }
 
 fn architecture_cache() -> Result<crate::cache::Cache, String> {
-    crate::cache::Cache::open(Path::new(crate::builder::BUILD_DIR))
+    crate::cache::Cache::open(Path::new(BUILD_DIR))
         .map_err(|e| format!("cannot open the project database for CUDA configuration: {e}"))
 }
 
 fn save_architecture(cache: &crate::cache::Cache, architecture: &str) -> Result<(), String> {
     cache.save_cuda_architecture(architecture)?;
-    crate::ui::status("Configured", &format!("CUDA architecture {architecture}"));
+    ui::status("Configured", &format!("CUDA architecture {architecture}"));
     Ok(())
 }
 

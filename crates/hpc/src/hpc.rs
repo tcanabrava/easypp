@@ -1,4 +1,5 @@
 //! Resolve toolchains from the Lmod stack available to the invoking job.
+use easypp_core::{generated, process, source, ui};
 use std::collections::BTreeSet;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -195,8 +196,8 @@ pub fn record(root: &Path) -> Result<(), String> {
         return Ok(());
     }
     let content = format!("[lmod]\n{}\n\n[easybuild]\n", modules.replace(':', "\n"));
-    match crate::generated::publish(&root.join(CONFIG), &content, false) {
-        Ok(()) => crate::ui::status("Wrote", CONFIG),
+    match generated::publish(&root.join(CONFIG), &content, false) {
+        Ok(()) => ui::status("Wrote", CONFIG),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(format!("cannot write {CONFIG}: {error}")),
     }
@@ -213,10 +214,10 @@ pub fn resolve(root: &Path) -> Result<(), String> {
     let Some(lmod) = lmod else {
         return Ok(());
     };
-    if crate::project::uses_cuda(root) && !crate::system::in_path("nvcc") {
+    if source::uses_cuda(root) && !process::in_path("nvcc") {
         return resolve_module(root, &lmod, "CUDA", &["CUDA"]);
     }
-    if !crate::project::uses_mpi(root)
+    if !source::uses_mpi(root)
         || ["ompi-c", "ompi", "ompi-cxx", "mpich", "mpi"]
             .into_iter()
             .any(|name| {
@@ -302,6 +303,6 @@ fn resolve_module(
             )
         });
     };
-    crate::ui::status("Loading", module);
+    ui::status("Loading", module);
     reexec(load(module).arg(root))
 }

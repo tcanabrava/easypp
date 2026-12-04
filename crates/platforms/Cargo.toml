@@ -1,0 +1,10 @@
+[package]
+name = "easypp-platforms"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Linux kernel module and bare-metal firmware support for easypp"
+
+[dependencies]
+easypp-build.workspace = true
+easypp-core.workspace = true

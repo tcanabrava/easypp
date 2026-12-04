@@ -1,4 +1,4 @@
-use crate::{builder::Options, project::Lang, system};
+use crate::{options::Options, process, source::Lang};
 use std::sync::LazyLock;
 
 static C: LazyLock<String> = LazyLock::new(|| select("CC", "clang", "gcc"));
@@ -22,7 +22,7 @@ fn select(variable: &str, clang: &str, gcc: &str) -> String {
         .ok()
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| {
-            if system::in_path(clang) || !system::in_path(gcc) {
+            if process::in_path(clang) || !process::in_path(gcc) {
                 clang
             } else {
                 gcc

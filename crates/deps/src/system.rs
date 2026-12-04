@@ -15,7 +15,11 @@
 //! libraries are linked with `--as-needed`, so a guess that turns out to be
 //! unnecessary is dropped by the linker and costs nothing.
 
-use crate::{project::Lang, toolchain, ui};
+use easypp_core::{
+    cross, process,
+    source::{Lang, OPENMP_PRAGMA},
+    toolchain, ui,
+};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -42,8 +46,6 @@ pub enum SysDep {
 const RULES_VERSION: u32 = 10; // 10: CUDA runtime header classification
 
 /// What `includes()` reports for a `#pragma omp` line.
-pub const OPENMP_PRAGMA: &str = "#pragma omp";
-
 impl SysDep {
     pub fn label(&self) -> String {
         match self {
@@ -153,7 +155,7 @@ impl Snapshot {
             }
         }
 
-        let pkg_config = in_path("pkg-config");
+        let pkg_config = process::in_path("pkg-config");
         let mut snapshot = Snapshot {
             include_dirs,
             builtin_dirs,
@@ -169,7 +171,7 @@ impl Snapshot {
         snapshot
     }
 
-    fn detect_cross(target: &crate::cross::Target) -> Self {
+    fn detect_cross(target: &cross::Target) -> Self {
         let flags = target.flags();
         let include_dirs = compiler_include_dirs(Some(&flags));
         let mut lib_dirs = compiler_lib_dirs("clang", &flags);
@@ -195,13 +197,13 @@ impl Snapshot {
             // the host pkg-config or fall back to unexpanded target .pc files.
             pkg_config: false,
         };
-        if in_path("pkg-config") {
+        if process::in_path("pkg-config") {
             snapshot.load_target_packages(target);
         }
         snapshot
     }
 
-    fn load_target_packages(&mut self, target: &crate::cross::Target) {
+    fn load_target_packages(&mut self, target: &cross::Target) {
         let names: BTreeSet<_> = self
             .pc_dirs
             .iter()
@@ -246,7 +248,7 @@ impl Snapshot {
             toolchain::host(Lang::Cpp),
             "pkg-config",
         ] {
-            parts.push(program_identity(program));
+            parts.push(process::program_identity(program));
         }
         parts.push(toolchain::environment_identity().to_owned());
         let dirs = self
@@ -255,10 +257,18 @@ impl Snapshot {
             .chain(&self.lib_dirs)
             .chain(&self.pc_dirs);
         for dir in dirs {
-            parts.push(format!("{} {}", dir.display(), stamp(Some(dir))));
+            parts.push(format!(
+                "{} {}",
+                dir.display(),
+                process::file_stamp(Some(dir))
+            ));
         }
         for file in crate::conan::metadata_files() {
-            parts.push(format!("{} {}", file.display(), stamp(Some(&file))));
+            parts.push(format!(
+                "{} {}",
+                file.display(),
+                process::file_stamp(Some(&file))
+            ));
         }
         parts.join("\n")
     }
@@ -314,7 +324,7 @@ impl Snapshot {
 
 impl System {
     /// Asks the compiler and pkg-config from scratch.
-    pub fn detect(cross: Option<&crate::cross::Target>) -> System {
+    pub fn detect(cross: Option<&cross::Target>) -> System {
         let snapshot = cross.map_or_else(Snapshot::detect, Snapshot::detect_cross);
         System::new(snapshot, HashMap::new(), HashMap::new())
     }
@@ -866,50 +876,6 @@ fn capture(command: &mut Command) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-pub fn in_path(program: &str) -> bool {
-    find_in_path(program).is_some()
-}
-
-pub(crate) fn find_in_path(program: &str) -> Option<PathBuf> {
-    executable_in_path(program).map(|path| fs::canonicalize(&path).unwrap_or(path))
-}
-
-pub(crate) fn executable_in_path(program: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
-        .map(|dir| dir.join(program))
-        .find(|path| {
-            path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
-        })
-        .and_then(|path| std::path::absolute(path).ok())
-}
-
-pub(crate) fn compiler_identity() -> String {
-    program_identity(toolchain::host(Lang::Cpp))
-}
-
-pub(crate) fn program_identity(program: &str) -> String {
-    let path = if program.contains('/') {
-        fs::canonicalize(program).ok()
-    } else {
-        find_in_path(program)
-    };
-    format!("{program} {path:?} {}", stamp(path.as_deref()))
-}
-
-/// "mtime size" of a file or folder, or "missing".
-fn stamp(path: Option<&Path>) -> String {
-    let Some(meta) = path.and_then(|p| fs::metadata(p).ok()) else {
-        return "missing".into();
-    };
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos());
-    format!("{mtime} {}", meta.len())
 }
 
 /// Minimal `.pc` reader: variables, `Cflags:` and `Libs:`.

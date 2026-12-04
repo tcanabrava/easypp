@@ -560,13 +560,60 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ctrlc",
- "quick-xml",
+ "easypp-build",
+ "easypp-core",
+ "easypp-deps",
+ "easypp-hpc",
+ "easypp-platforms",
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "easypp-build"
+version = "0.1.0"
+dependencies = [
+ "easypp-core",
+ "easypp-deps",
+ "rustix 1.1.6",
+ "serde_json",
+ "turso",
+]
+
+[[package]]
+name = "easypp-core"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
  "shlex 1.3.0",
  "tempfile",
- "turso",
+]
+
+[[package]]
+name = "easypp-deps"
+version = "0.1.0"
+dependencies = [
+ "easypp-core",
+ "quick-xml",
+ "rustix 1.1.6",
+ "serde_json",
+]
+
+[[package]]
+name = "easypp-hpc"
+version = "0.1.0"
+dependencies = [
+ "easypp-core",
+]
+
+[[package]]
+name = "easypp-platforms"
+version = "0.1.0"
+dependencies = [
+ "easypp-build",
+ "easypp-core",
 ]
 
 [[package]]

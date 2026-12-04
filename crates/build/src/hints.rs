@@ -4,6 +4,7 @@
 //! computed from what easypp knows about the project.
 
 use crate::project::Project;
+use easypp_core::source::is_header;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -258,10 +259,6 @@ fn declares_class(text: &str, class: &str) -> bool {
                 after.starts_with('{') || after.starts_with(':') || after.starts_with("final")
             })
     })
-}
-
-pub(crate) fn is_header(path: &Path) -> bool {
-    crate::project::Lang::of(path).is_none()
 }
 
 fn mentions(text: &str, name: &str) -> bool {

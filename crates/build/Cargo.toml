@@ -1,0 +1,13 @@
+[package]
+name = "easypp-build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Project discovery and incremental native builds for easypp"
+
+[dependencies]
+easypp-core.workspace = true
+easypp-deps.workspace = true
+rustix.workspace = true
+serde_json.workspace = true
+turso = { version = "0.8.3", default-features = false }

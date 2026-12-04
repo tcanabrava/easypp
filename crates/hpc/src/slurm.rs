@@ -1,5 +1,5 @@
 //! Launch native programs inside an existing Slurm allocation.
-use crate::{generated, project, ui};
+use easypp_core::{generated, source, ui};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -37,7 +37,7 @@ pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
     }
 
     let program = std::env::current_exe().map_err(|e| format!("cannot locate easypp: {e}"))?;
-    let mode = if project::uses_mpi(root) {
+    let mode = if source::uses_mpi(root) {
         "mpi"
     } else {
         "single"
