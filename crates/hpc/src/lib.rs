@@ -1,5 +1,6 @@
 //! Resolves cluster dependencies and runs programs in Slurm allocations.
 
+mod environment;
 mod hpc;
 pub mod slurm;
 

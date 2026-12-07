@@ -1,0 +1,103 @@
+//! An isolated environment for probing Lmod changes before adopting them.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::{ffi::OsStrExt, process::CommandExt};
+use std::path::Path;
+use std::process::Command;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Environment(BTreeMap<OsString, OsString>);
+
+impl Environment {
+    pub fn current() -> Self {
+        Self(env::vars_os().collect())
+    }
+
+    pub fn get(&self, key: &str) -> Option<&OsStr> {
+        self.0.get(OsStr::new(key)).map(OsString::as_os_str)
+    }
+
+    pub fn text(&self, key: &str) -> &str {
+        self.get(key).and_then(OsStr::to_str).unwrap_or_default()
+    }
+
+    pub fn set(&mut self, key: &str, value: impl AsRef<OsStr>) {
+        self.0.insert(key.into(), value.as_ref().to_owned());
+    }
+
+    pub fn loaded(&self) -> impl Iterator<Item = &str> {
+        self.text("LOADEDMODULES")
+            .split(':')
+            .filter(|name| !name.is_empty())
+    }
+
+    pub fn lmod(&self) -> Option<OsString> {
+        self.get("LMOD_CMD")
+            .filter(|p| Path::new(p).is_absolute())
+            .map(OsStr::to_owned)
+    }
+
+    pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command.env_clear().envs(&self.0);
+        command
+    }
+
+    pub fn apply(
+        &self,
+        lmod: &OsStr,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        quiet: bool,
+    ) -> Result<Self, String> {
+        let output = self
+            .command("bash")
+            .env_remove("BASH_ENV")
+            .args([
+                "--noprofile",
+                "--norc",
+                "-c",
+                include_str!("lmod-env.sh"),
+                "easypp-lmod",
+            ])
+            .arg(lmod)
+            .args(args)
+            .output()
+            .map_err(|e| format!("cannot read Lmod environment: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "Lmod exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        if !quiet && !output.stderr.is_empty() {
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        }
+        let mut values = BTreeMap::new();
+        for entry in output
+            .stdout
+            .strip_suffix(&[0])
+            .ok_or("incomplete Lmod environment")?
+            .split(|byte| *byte == 0)
+        {
+            let index = entry
+                .iter()
+                .position(|byte| *byte == b'=')
+                .filter(|index| *index != 0)
+                .ok_or("invalid entry in Lmod environment")?;
+            values.insert(
+                OsStr::from_bytes(&entry[..index]).to_owned(),
+                OsStr::from_bytes(&entry[index + 1..]).to_owned(),
+            );
+        }
+        Ok(Self(values))
+    }
+
+    pub fn reexec(&self) -> Result<(), String> {
+        let program = env::current_exe().map_err(|e| format!("cannot locate easypp: {e}"))?;
+        let error = self.command(program).args(env::args_os().skip(1)).exec();
+        Err(format!("cannot prepare the HPC environment: {error}"))
+    }
+}

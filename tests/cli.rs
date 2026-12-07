@@ -498,9 +498,12 @@ fn slurm_runs_create_and_reuse_a_launcher() {
         r#"#include <mpi.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 int run_parallel(void) {
     const char *rank = getenv("SLURM_PROCID");
-    if (!rank || !getenv("MPI_FIXTURE") || getenv("EASYPP_SLURM_PLAN")) return 1;
+    const char *value = getenv("MPI_FIXTURE");
+    if (!rank || !value || strcmp(value, "line one\nline two=2")
+        || getenv("MPI_REMOVED") || getenv("EASYPP_SLURM_PLAN")) return 1;
     puts(rank);
     return 0;
 }
@@ -521,7 +524,8 @@ set -eu
 case "$2 $3" in
     '-t avail') printf 'mpi/OpenMPI/1\n' >&2 ;;
     'load mpi/OpenMPI/1')
-        echo 'export LOADEDMODULES=mpi/OpenMPI/1 MPI_FIXTURE=1'
+        echo 'export LOADEDMODULES=mpi/OpenMPI/1'
+        printf '%s\n' "export MPI_FIXTURE=\$'line one\\nline two=2'" 'unset MPI_REMOVED'
         echo 'export PKG_CONFIG_PATH="$PWD/mpi/pkgconfig"'
         ;;
     *) exit 1 ;;
@@ -586,6 +590,7 @@ SLURM_JOB_ID=456 exec "$@"
             .current_dir(&p.dir)
             .env("PATH", &path)
             .env("LMOD_CMD", p.dir.join("tools/lmod"))
+            .env("MPI_REMOVED", "remove me")
             .env("PKG_CONFIG_LIBDIR", p.dir.join("no-system-mpi"))
             .env_remove("PKG_CONFIG_PATH")
             .env_remove("LOADEDMODULES")

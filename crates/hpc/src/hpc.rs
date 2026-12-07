@@ -1,98 +1,13 @@
 //! Resolve toolchains from the Lmod stack available to the invoking job.
-use easypp_core::{generated, process, source, ui};
+use crate::environment::Environment;
+use easypp_core::{generated, source, ui};
 use std::collections::BTreeSet;
-use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{fs, io};
 
 const CONFIG: &str = "hpc.conf";
-
-const REPLAY: &str = r#"
-lmod() {
-    local changes
-    changes=$("$LMOD_CMD" bash "$@") && eval "$changes"
-}
-load_modules() {
-    local name
-    for name in "${modules[@]}"; do
-        if [[ ":${LOADEDMODULES-}:" != *":$name:"* ]]; then
-            printf '     Loading %s\n' "$name" >&2
-            lmod load "$name" || return 1
-        fi
-    done
-    for name in "${modules[@]}"; do
-        if [[ ":${LOADEDMODULES-}:" != *":$name:"* ]]; then
-            printf 'error: %s is not active after loading the HPC module stack\n' "$name" >&2
-            return 1
-        fi
-    done
-}
-modules=()
-recipes=()
-while [[ $1 != -- ]]; do modules+=("$1"); shift; done
-shift
-while [[ $1 != -- ]]; do recipes+=("$1"); shift; done
-shift
-if (( ${#recipes[@]} )); then
-    prefix=${EASYBUILD_PREFIX:-${HOME:+$HOME/.local/easybuild}}
-    if [[ $prefix != /* ]]; then
-        echo 'error: set EASYBUILD_PREFIX or HOME to an absolute path for hpc.conf recipes' >&2
-        exit 1
-    fi
-    module_root=$prefix/modules
-    if [[ -d $module_root/all ]]; then lmod use "$module_root/all" || exit 1; fi
-    if ! (load_modules) >/dev/null 2>&1; then
-        if ! command -v eb >/dev/null; then
-            echo 'error: load EasyBuild to provision the recipes listed in hpc.conf' >&2
-            exit 1
-        fi
-        eb --robot --dry-run --prefix="$prefix" --installpath-modules="$module_root" --suffix-modules-path=all "${recipes[@]}" || exit 1
-        eb --robot --prefix="$prefix" --installpath-modules="$module_root" --suffix-modules-path=all "${recipes[@]}" || exit 1
-        lmod use "$module_root/all" || exit 1
-    fi
-fi
-load_modules || { echo 'error: cannot apply the HPC module stack' >&2; exit 1; }
-exec "$@"
-"#;
-
-const LOAD: &str = r#"
-module_name=$1
-kind=$2
-shift 2
-before=${LOADEDMODULES-}
-changes=$("$LMOD_CMD" bash load "$module_name") || exit 1
-eval "$changes" || exit 1
-IFS=: read -r -a loaded <<< "$before"
-for previous in "${loaded[@]}"; do
-    [[ ":${LOADEDMODULES-}:" == *":$previous:"* ]] || exit 1
-done
-[[ ":${LOADEDMODULES-}:" == *":$module_name:"* ]] || exit 1
-if [[ "$kind" == CUDA ]]; then
-    nvcc --version >/dev/null || exit 1
-else
-    found=false
-    for pc in ompi-c ompi ompi-cxx mpich mpi; do
-        if pkg-config --exists "$pc"; then found=true; break; fi
-    done
-    "$found" || exit 1
-fi
-if (( $# == 0 )); then exit 0; fi
-project_root=$1
-shift
-if [[ ${EASYPP_HPC_PROJECT-} != "$project_root" ]]; then
-    export EASYPP_HPC_PROJECT=$project_root
-    unset EASYPP_HPC_MODULES
-fi
-IFS=: read -r -a loaded <<< "${LOADEDMODULES-}"
-for current in "${loaded[@]}"; do
-    if [[ ":$before:" != *":$current:"* ]]; then
-        EASYPP_HPC_MODULES=${EASYPP_HPC_MODULES:+$EASYPP_HPC_MODULES:}$current
-    fi
-done
-export EASYPP_HPC_MODULES
-exec "$@"
-"#;
 
 #[derive(Default)]
 pub(super) struct Config {
@@ -171,32 +86,87 @@ impl Config {
         Ok(config)
     }
 
-    fn replay(
-        &self,
-        lmod: Option<&std::ffi::OsStr>,
-        module_path: Option<&str>,
-    ) -> Result<(), String> {
-        let loaded = std::env::var("LOADEDMODULES").unwrap_or_default();
+    fn replay(&self, environment: &mut Environment) -> Result<(), String> {
         if self
             .modules
             .iter()
-            .all(|name| loaded.split(':').any(|item| item == name))
+            .all(|name| environment.loaded().any(|item| item == name))
         {
             return Ok(());
         }
-        if lmod.is_none() {
-            return Err("the HPC module stack requires an initialized Lmod environment".into());
+        let lmod = environment
+            .lmod()
+            .ok_or("the HPC module stack requires an initialized Lmod environment")?;
+        let mut prepared = environment.clone();
+        if !self.recipes.is_empty() {
+            let prefix = prepared
+                .get("EASYBUILD_PREFIX")
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    prepared
+                        .get("HOME")
+                        .filter(|p| !p.is_empty())
+                        .map(|home| Path::new(home).join(".local/easybuild"))
+                })
+                .filter(|prefix| prefix.is_absolute())
+                .ok_or("set EASYBUILD_PREFIX or HOME to an absolute path for hpc.conf recipes")?;
+            let module_root = prefix.join("modules");
+            let all = module_root.join("all");
+            if all.is_dir() {
+                prepared = prepared.apply(&lmod, ["use".as_ref(), all.as_os_str()], false)?;
+            }
+            if self.load(&lmod, prepared.clone(), true).is_err() {
+                let mut options = vec![OsString::from("--robot")];
+                for (flag, path) in [
+                    ("--prefix=", &prefix),
+                    ("--installpath-modules=", &module_root),
+                ] {
+                    let mut option = OsString::from(flag);
+                    option.push(path);
+                    options.push(option);
+                }
+                options.push("--suffix-modules-path=all".into());
+                options.extend(self.recipes.iter().map(OsString::from));
+                for dry_run in [true, false] {
+                    let mut command = prepared.command("eb");
+                    if dry_run {
+                        command.arg("--dry-run");
+                    }
+                    let status = command
+                        .args(&options)
+                        .status()
+                        .map_err(|e| format!("cannot run EasyBuild for hpc.conf recipes: {e}"))?;
+                    if !status.success() {
+                        return Err(format!("EasyBuild exited with {status}"));
+                    }
+                }
+                prepared = prepared.apply(&lmod, ["use".as_ref(), all.as_os_str()], false)?;
+            }
         }
-        let mut command = shell(REPLAY);
-        if let Some(path) = module_path {
-            command.env("MODULEPATH", path);
+        *environment = self.load(&lmod, prepared, false)?;
+        Ok(())
+    }
+
+    fn load(&self, lmod: &OsStr, mut env: Environment, quiet: bool) -> Result<Environment, String> {
+        for name in &self.modules {
+            if !env.loaded().any(|item| item == name) {
+                if !quiet {
+                    ui::status("Loading", name);
+                }
+                env = env.apply(lmod, ["load", name], quiet)?;
+            }
         }
-        command
-            .args(&self.modules)
-            .arg("--")
-            .args(&self.recipes)
-            .arg("--");
-        reexec(&mut command)
+        if let Some(name) = self
+            .modules
+            .iter()
+            .find(|name| !env.loaded().any(|item| item == *name))
+        {
+            return Err(format!(
+                "{name} is not active after loading the HPC module stack"
+            ));
+        }
+        Ok(env)
     }
 }
 
@@ -204,28 +174,23 @@ pub(super) fn replay_stack(modules: Vec<String>, path: Option<&str>) -> Result<(
     if modules.iter().any(|name| !valid_name(name)) {
         return Err("invalid module name in the Slurm launch plan".into());
     }
-    let lmod = std::env::var_os("LMOD_CMD").filter(|p| Path::new(p).is_absolute());
+    let initial = Environment::current();
+    if modules
+        .iter()
+        .all(|name| initial.loaded().any(|item| item == name))
+    {
+        return Ok(());
+    }
+    let mut environment = initial.clone();
+    if let Some(path) = path {
+        environment.set("MODULEPATH", path);
+    }
     Config {
         modules,
         ..Config::default()
     }
-    .replay(lmod.as_deref(), path)
-}
-
-fn shell(script: &str) -> Command {
-    let mut command = Command::new("bash");
-    command.args(["--noprofile", "--norc", "-c", script, "easypp-module"]);
-    command.env_remove("BASH_ENV");
-    command
-}
-
-fn reexec(command: &mut Command) -> Result<(), String> {
-    let program = std::env::current_exe().map_err(|e| format!("cannot locate easypp: {e}"))?;
-    let error = command
-        .arg(program)
-        .args(std::env::args_os().skip(1))
-        .exec();
-    Err(format!("cannot prepare the HPC environment: {error}"))
+    .replay(&mut environment)?;
+    environment.reexec()
 }
 
 pub fn record(root: &Path) -> Result<(), String> {
@@ -250,48 +215,79 @@ pub fn record(root: &Path) -> Result<(), String> {
 }
 
 pub fn resolve(root: &Path) -> Result<(), String> {
-    let lmod = std::env::var_os("LMOD_CMD").filter(|p| Path::new(p).is_absolute());
+    let initial = Environment::current();
+    let mut environment = initial.clone();
     if let Some(config) = Config::read(root)? {
-        config.replay(lmod.as_deref(), None)?;
+        config.replay(&mut environment)?;
     }
-    let Some(lmod) = lmod else {
-        return Ok(());
-    };
-    if source::uses_cuda(root) && !process::in_path("nvcc") {
-        return resolve_module(root, &lmod, "CUDA", &["CUDA"]);
+    if let Some(lmod) = environment.lmod() {
+        let before = environment.clone();
+        if source::uses_cuda(root) && !tool_works(environment.command("nvcc").arg("--version")) {
+            environment = resolve_module(&environment, &lmod, "CUDA", &["CUDA"], |env| {
+                tool_works(env.command("nvcc").arg("--version"))
+            })?;
+        }
+        if source::uses_mpi(root) && !has_mpi(&environment) {
+            // PMIx launches use Open MPI on Aion. Outside such a job,
+            // leave competing implementations ambiguous.
+            let packages: &[&str] = if crate::slurm::uses_pmix() {
+                &["OpenMPI"]
+            } else {
+                &["OpenMPI", "MPICH"]
+            };
+            environment = resolve_module(&environment, &lmod, "MPI", packages, has_mpi)?;
+        }
+        if environment != before {
+            let mut modules = Vec::new();
+            if before.get("EASYPP_HPC_PROJECT") == Some(root.as_os_str()) {
+                modules.extend(
+                    before
+                        .text("EASYPP_HPC_MODULES")
+                        .split(':')
+                        .filter(|name| !name.is_empty()),
+                );
+            }
+            modules.extend(
+                environment
+                    .loaded()
+                    .filter(|name| !before.loaded().any(|old| old == *name)),
+            );
+            let modules = modules.join(":");
+            environment.set("EASYPP_HPC_PROJECT", root);
+            environment.set("EASYPP_HPC_MODULES", modules);
+        }
     }
-    if !source::uses_mpi(root)
-        || source::MPI_PACKAGES.iter().any(|name| {
-            Command::new("pkg-config")
-                .args(["--exists", name])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        })
-    {
-        return Ok(());
+    if environment != initial {
+        environment.reexec()?;
     }
+    Ok(())
+}
 
-    // The PMIx launch path is validated with Open MPI on Aion. Outside
-    // such a job, leave competing MPI implementations ambiguous.
-    let packages: &[&str] = if crate::slurm::uses_pmix() {
-        &["OpenMPI"]
-    } else {
-        &["OpenMPI", "MPICH"]
-    };
-    resolve_module(root, &lmod, "MPI", packages)
+fn tool_works(command: &mut Command) -> bool {
+    command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn has_mpi(environment: &Environment) -> bool {
+    source::MPI_PACKAGES
+        .iter()
+        .any(|name| tool_works(environment.command("pkg-config").args(["--exists", name])))
 }
 
 fn resolve_module(
-    root: &Path,
-    lmod: &std::ffi::OsStr,
+    environment: &Environment,
+    lmod: &OsStr,
     kind: &str,
     packages: &[&str],
-) -> Result<(), String> {
+    works: impl Fn(&Environment) -> bool,
+) -> Result<Environment, String> {
     let mut candidates = BTreeSet::new();
     for &package in packages {
-        let output = Command::new(lmod)
+        let output = environment
+            .command(lmod)
             .args(["bash", "-t", "avail", package])
             .output()
             .map_err(|e| format!("cannot list Lmod modules: {e}"))?;
@@ -314,23 +310,19 @@ fn resolve_module(
             }
         }
     }
-    let load = |name: &str| {
-        let mut command = shell(LOAD);
-        command.args([name, kind]);
-        command
-    };
-    let mut compatible = Vec::new();
-    for candidate in candidates {
-        let status = load(&candidate)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|e| format!("cannot probe {kind} modules: {e}"))?;
-        if status.success() {
-            compatible.push(candidate);
-        }
-    }
-    let [module] = compatible.as_slice() else {
+    let compatible: Vec<_> = candidates
+        .into_iter()
+        .filter_map(|name| {
+            let proposed = environment.apply(lmod, ["load", &name], true).ok()?;
+            (proposed.loaded().any(|item| item == name)
+                && environment
+                    .loaded()
+                    .all(|old| proposed.loaded().any(|item| item == old))
+                && works(&proposed))
+            .then_some((name, proposed))
+        })
+        .collect();
+    let [(module, _)] = compatible.as_slice() else {
         return Err(if compatible.is_empty() {
             format!(
                 "No visible {kind} module works with the current stack. Check module spider {}.",
@@ -339,12 +331,16 @@ fn resolve_module(
         } else {
             format!(
                 "Several {kind} modules match the current stack. Load one of {}.",
-                compatible.join(", ")
+                compatible
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         });
     };
     ui::status("Loading", module);
-    reexec(load(module).arg(root))
+    Ok(compatible.into_iter().next().unwrap().1)
 }
 
 #[cfg(test)]
