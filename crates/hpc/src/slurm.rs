@@ -1,5 +1,6 @@
 //! Build on one compute task, then launch the chosen program with Slurm.
-use crate::hpc::{Config, replay_stack};
+use crate::config::{Config, Profile};
+use crate::hpc::replay_stack;
 use easypp_core::{generated, ui};
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -19,70 +20,9 @@ const PHASE: &str = "EASYPP_SLURM_PHASE";
 const JOB: &str = "EASYPP_SLURM_LAUNCHED";
 const ALLOCATING: &str = "EASYPP_SLURM_ALLOCATING";
 const MPI_TYPE: &str = "EASYPP_SLURM_MPI_TYPE";
-
-pub(super) struct Profile {
-    nodes: u32,
-    tasks_per_node: u32,
-    cpus_per_task: u32,
-    gpus_per_node: u32,
-    partition: Option<String>,
-    qos: Option<String>,
-    constraint: Option<String>,
-    time: Option<String>,
-}
-
-impl Default for Profile {
-    fn default() -> Self {
-        Self {
-            nodes: 1,
-            tasks_per_node: 1,
-            cpus_per_task: 1,
-            gpus_per_node: 0,
-            partition: None,
-            qos: None,
-            constraint: None,
-            time: None,
-        }
-    }
-}
+const EASYBUILD_PREFIX: &str = "EASYPP_SLURM_EASYBUILD_PREFIX";
 
 impl Profile {
-    pub(super) fn entry(&mut self, line: &str) -> Result<(), String> {
-        let invalid = || format!("invalid [slurm] entry {line:?}");
-        let (key, value) = line.split_once('=').ok_or_else(invalid)?;
-        let value = value.trim();
-        let positive = || {
-            value
-                .parse::<u32>()
-                .ok()
-                .filter(|n| *n > 0)
-                .ok_or_else(invalid)
-        };
-        let text = || {
-            (!value.is_empty() && !value.contains('\0'))
-                .then(|| value.to_owned())
-                .ok_or_else(invalid)
-        };
-        match key.trim() {
-            "nodes" => self.nodes = positive()?,
-            "tasks_per_node" => self.tasks_per_node = positive()?,
-            "cpus_per_task" => self.cpus_per_task = positive()?,
-            "gpus_per_node" => self.gpus_per_node = value.parse().map_err(|_| invalid())?,
-            "partition" => self.partition = Some(text()?),
-            "qos" => self.qos = Some(text()?),
-            "constraint" => self.constraint = Some(text()?),
-            "time" => self.time = Some(text()?),
-            _ => return Err(invalid()),
-        }
-        Ok(())
-    }
-
-    pub(super) fn tasks(&self) -> Result<u32, String> {
-        self.nodes.checked_mul(self.tasks_per_node).ok_or_else(|| {
-            "hpc.conf: [slurm] nodes times tasks_per_node exceeds the task count limit".into()
-        })
-    }
-
     fn allocate(&self, program: &Path) -> Result<ExitStatus, String> {
         let mut command = Command::new("salloc");
         command
@@ -163,9 +103,13 @@ pub fn prepared(root: &Path) -> Result<Option<Prepared>, String> {
 }
 
 pub fn clear_launch_environment(command: &mut Command) {
-    for name in [PLAN, PHASE, JOB, ALLOCATING, MPI_TYPE] {
+    for name in [PLAN, PHASE, JOB, ALLOCATING, MPI_TYPE, EASYBUILD_PREFIX] {
         command.env_remove(name);
     }
+}
+
+pub(super) fn easybuild_prefix(root: &Path) -> Result<Option<std::ffi::OsString>, String> {
+    Ok(plan_path(root, "prepare")?.and_then(|_| env::var_os(EASYBUILD_PREFIX)))
 }
 
 fn job_id() -> Option<std::ffi::OsString> {
@@ -243,7 +187,11 @@ pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
         .env(PLAN, &plan_path)
         .env(PHASE, "prepare")
         .env(MPI_TYPE, mpi_type)
+        .env_remove(EASYBUILD_PREFIX)
         .env_remove("BASH_ENV");
+    if let Some(prefix) = env::var_os("EASYBUILD_PREFIX").filter(|prefix| !prefix.is_empty()) {
+        prepare.env(EASYBUILD_PREFIX, prefix);
+    }
     if env::var_os("LMOD_CMD").is_none_or(|value| value.is_empty()) {
         prepare.args(["bash", "--login", "-c", "exec \"$@\"", "easypp-slurm"]);
     }

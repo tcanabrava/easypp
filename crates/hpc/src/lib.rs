@@ -1,7 +1,10 @@
 //! Resolves cluster dependencies and runs programs in Slurm allocations.
 
+mod config;
+mod discovery;
 mod environment;
 mod hpc;
 pub mod slurm;
 
+pub use discovery::probe_headers;
 pub use hpc::{record, resolve};

@@ -394,6 +394,71 @@ impl System {
         dep
     }
 
+    /// Check whether the current compiler and dependency resolver can use a header.
+    pub fn has_header(&self, include: &str) -> bool {
+        let compiler_header = self
+            .snapshot
+            .include_dirs
+            .iter()
+            .any(|dir| dir.join(include).is_file());
+        match self.resolve(include) {
+            Some(SysDep::Pkg(name)) => {
+                (compiler_header
+                    || self.snapshot.packages.iter().any(|package| {
+                        package.name == name
+                            && package
+                                .include_dirs
+                                .iter()
+                                .any(|dir| dir.join(include).is_file())
+                    }))
+                    && (!self.snapshot.pkg_config
+                        || crate::kde::is_native(&name)
+                        || query_pkg_flags(&name, pkg_config_command).is_ok())
+            }
+            _ => compiler_header,
+        }
+    }
+
+    /// Validate an Lmod candidate using the same dependency flags as a build.
+    pub fn links_header(&self, include: &str, scratch: &Path) -> bool {
+        if include.contains(['\n', '\r', '>', '\0']) {
+            return false;
+        }
+        let deps: Vec<_> = self.resolve(include).into_iter().collect();
+        let compile = self.compile_flags(&deps.iter().cloned().collect());
+        let link = self.link_flags(&deps);
+        let output = scratch.join("probe");
+        [
+            (Lang::Cpp, "probe.cpp", "-std=c++23"),
+            (Lang::C, "probe.c", "-std=c17"),
+        ]
+        .into_iter()
+        .any(|(lang, filename, standard)| {
+            let input = scratch.join(filename);
+            if fs::write(
+                &input,
+                format!("#include <{include}>\nint main(void) {{ return 0; }}\n"),
+            )
+            .is_err()
+            {
+                return false;
+            }
+            Command::new(toolchain::host(lang))
+                .arg(standard)
+                .args(toolchain::compile_flags(lang))
+                .args(&compile)
+                .arg(input)
+                .args(toolchain::link_flags())
+                .args(&link)
+                .arg("-o")
+                .arg(&output)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+    }
+
     fn lookup(&self, include: &str) -> Option<SysDep> {
         if include == "mpi.h"
             && let Some(dep) = easypp_core::source::MPI_PACKAGES

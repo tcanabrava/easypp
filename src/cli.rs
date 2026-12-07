@@ -91,6 +91,12 @@ impl TryFrom<BuildArgs> for Options {
 
 #[derive(Subcommand)]
 pub enum Actions {
+    #[command(hide = true)]
+    HpcProbe {
+        #[arg(long)]
+        link: bool,
+        headers: Vec<String>,
+    },
     /// Create a new project with an example program and test.
     #[command(after_help = "Example: easypp new hello")]
     New {

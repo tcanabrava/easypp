@@ -66,6 +66,14 @@ fn run() -> Result<ExitCode, String> {
     if opts.cross.is_none() {
         toolchain::validate_flags()?;
     }
+    if let Actions::HpcProbe { link, headers } = &action {
+        let available = hpc::probe_headers(headers, *link)?;
+        println!(
+            "{}",
+            serde_json::to_string(&available).map_err(|error| error.to_string())?
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     if opts.board.is_some() && !matches!(action, Actions::Build | Actions::Run(_)) {
         return Err("--board selects firmware for easypp build or easypp run".into());
     }

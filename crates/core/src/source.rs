@@ -1,7 +1,8 @@
 //! Source classification and lightweight scanning for project conventions.
 
 use crate::cond::Conditions;
-use crate::layout::{BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, walk};
+use crate::layout::{BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, sorted_entries, walk};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -157,6 +158,31 @@ pub fn uses_mpi(root: &Path) -> bool {
             fs::read_to_string(file)
                 .is_ok_and(|source| includes(&source).iter().any(|header| header == "mpi.h"))
         })
+}
+
+pub fn project_includes(root: &Path) -> BTreeSet<String> {
+    let thirdparty = root.join(THIRDPARTY_DIR);
+    let mut local = vec![root.join(LIBS_DIR), thirdparty.clone()];
+    local.extend(
+        sorted_entries(&thirdparty)
+            .into_iter()
+            .filter(|dir| dir.is_dir())
+            .map(|dir| {
+                let include = dir.join("include");
+                if include.is_dir() { include } else { dir }
+            }),
+    );
+    let mut external = BTreeSet::new();
+    for file in project_sources(root) {
+        if let (Ok(text), Some(parent)) = (fs::read_to_string(&file), file.parent()) {
+            external.extend(includes(&text).into_iter().filter(|name| {
+                !name.starts_with('#')
+                    && !parent.join(name).is_file()
+                    && !local.iter().any(|dir| dir.join(name).is_file())
+            }));
+        }
+    }
+    external
 }
 
 pub const MPI_PACKAGES: &[&str] = &["ompi-c", "ompi", "ompi-cxx", "mpich", "mpi"];

@@ -7,16 +7,16 @@ its pixels with OpenMP. Rank zero writes a binary PPM image.
 On Iris, make easypp available on `PATH`. Save these settings in `hpc.conf`
 in this directory to request an interactive GPU allocation.
 
-```ini
+```toml
 [slurm]
-partition = interactive
-qos = debug
-constraint = gpu
+partition = "interactive"
+qos = "debug"
+constraint = "gpu"
 gpus_per_node = 1
 nodes = 1
 tasks_per_node = 2
 cpus_per_task = 2
-time = 00:05:00
+time = "00:05:00"
 ```
 
 Run from this directory on the login node or from an existing allocation.

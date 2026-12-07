@@ -471,8 +471,14 @@ module when it finds `.cu` sources and `nvcc` is missing. Build and run from
 the GPU allocation to use automatic GPU architecture detection. At ULHPC,
 use an Iris GPU allocation for CUDA kernel execution.
 
-The [distributed Mandelbrot example](examples/hpc-fractal) combines Open MPI,
-OpenMP, and CUDA. In a Slurm allocation, `easypp run` builds the selected
+The HPC examples cover communication and dependency setup.
+
+- [Estimating pi](examples/hpc-pi) combines independent partial sums with an MPI reduction.
+- [Heat diffusion](examples/hpc-stencil) exchanges boundary values between neighboring MPI ranks at every step.
+- [Distributed Mandelbrot](examples/hpc-fractal) combines MPI, OpenMP, and CUDA to render and gather an image.
+- [Spectral heat diffusion](examples/hpc-spectral) combines MPI, FFTW, HDF5, and xxHash and exercises Lmod and EasyBuild.
+
+In a Slurm allocation, `easypp run` builds the selected
 executable once on a compute task, then launches it in a separate step.
 An executable that links MPI, including through an internal library, uses the
 allocation's task count. Other executables use one task. OpenMP defaults to
@@ -483,12 +489,12 @@ customize the application step.
 To run from a Slurm login node, add a `[slurm]` section to `hpc.conf`. For
 example, this requests one node and two tasks.
 
-```ini
+```toml
 [slurm]
 nodes = 1
 tasks_per_node = 2
 cpus_per_task = 2
-time = 00:05:00
+time = "00:05:00"
 ```
 
 `easypp run` requests those resources via `salloc` when no allocation is active.
@@ -497,22 +503,30 @@ needs them. An existing allocation supplies the task and CPU counts. Without
 `[slurm]` or an active allocation, `easypp run` runs locally. Invoke easypp from
 the allocation shell to let it manage the build and launch steps.
 
+For unresolved headers in an Lmod environment, easypp looks for visible module
+families with matching names. It probes each candidate with the compiler and
+linker and rejects candidates that would unload an active module. If more than one
+module works, list your choice in `hpc.conf`. Installed EasyBuild modules in
+`EASYBUILD_PREFIX/modules/all` are also available for discovery. EasyBuild
+installs packages only when recipes are listed explicitly.
+
 After a successful build that automatically loaded modules, easypp records
 the modules added during discovery in `hpc.conf`. Keep the site's base
 toolchain available when replaying the file. Edit the listed modules to
 choose a different provider. easypp uses an existing file for builds and runs
 and preserves your edits.
 
-```ini
+```toml
 [lmod]
-mpi/OpenMPI/4.1.6-GCC-13.2.0
-system/CUDA/12.6.0
+modules = ["mpi/OpenMPI/4.1.6-GCC-13.2.0", "system/CUDA/12.6.0"]
 
 [easybuild]
+recipes = []
 ```
 
 For modules you want EasyBuild to provision, list the exact `.eb` recipe
-filenames in `[easybuild]` and their resulting module names in `[lmod]`.
+filenames in `easybuild.recipes` and their resulting module names in
+`lmod.modules`.
 If the module stack cannot be loaded, easypp runs an EasyBuild dry run and
 builds the recipes in `EASYBUILD_PREFIX` (default `~/.local/easybuild`).
 EasyBuild must be available in the invoking environment.

@@ -524,6 +524,7 @@ set -eu
 case "$2 $3" in
     '-t avail') printf 'mpi/OpenMPI/1\n' >&2 ;;
     'load mpi/OpenMPI/1')
+        test "$EASYBUILD_PREFIX" = "$PWD/requested-prefix"
         echo 'export LOADEDMODULES=mpi/OpenMPI/1'
         printf '%s\n' "export MPI_FIXTURE=\$'line one\\nline two=2'" 'unset MPI_REMOVED'
         echo 'export PKG_CONFIG_PATH="$PWD/mpi/pkgconfig"'
@@ -546,7 +547,7 @@ while [ "${1#--}" != "$1" ]; do
 done
 if [ "$EASYPP_SLURM_PHASE" = prepare ]; then
     test "$tasks" -eq 1
-    SLURM_STEP_ID=0 SLURM_NTASKS=1 exec "$@"
+    SLURM_STEP_ID=0 SLURM_NTASKS=1 EASYBUILD_PREFIX="$PWD/site-prefix" exec "$@"
 fi
 printf '%s\n' "$OMP_NUM_THREADS" >> openmp-threads
 rank=0
@@ -591,6 +592,7 @@ SLURM_JOB_ID=456 exec "$@"
             .env("PATH", &path)
             .env("LMOD_CMD", p.dir.join("tools/lmod"))
             .env("MPI_REMOVED", "remove me")
+            .env("EASYBUILD_PREFIX", p.dir.join("requested-prefix"))
             .env("PKG_CONFIG_LIBDIR", p.dir.join("no-system-mpi"))
             .env_remove("PKG_CONFIG_PATH")
             .env_remove("LOADEDMODULES")
@@ -616,7 +618,7 @@ SLURM_JOB_ID=456 exec "$@"
     assert!(!p.exists("run.slurm"));
     p.remove("hpc.conf");
     p.remove("build");
-    let profile = "[slurm]\nnodes = 2\ntasks_per_node = 2\ncpus_per_task = 3\ngpus_per_node = 1\npartition = interactive\nqos = debug\nconstraint = gpu\ntime = 00:05:00\n";
+    let profile = "[slurm]\nnodes = 2\ntasks_per_node = 2\ncpus_per_task = 3\ngpus_per_node = 1\npartition = \"interactive\"\nqos = \"debug\"\nconstraint = \"gpu\"\ntime = \"00:05:00\"\n";
     p.write("hpc.conf", profile);
     let first = run(true, &serial);
     assert!(first.status.success(), "{}", text(&first));
@@ -793,9 +795,11 @@ touch "$EASYBUILD_PREFIX/modules/all/provisioned"
     let first = run(1);
     assert!(first.status.success(), "{}", text(&first));
     let generated = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
-    assert_eq!(generated, "[lmod]\nmpi/OpenMPI/1\n\n[easybuild]\n");
+    assert!(generated.contains("modules = ["), "{generated}");
+    let replayed = run(1);
+    assert!(replayed.status.success(), "{}", text(&replayed));
 
-    let edited = "# use a different installation\n[lmod]\nmpi/OpenMPI/2\n\n[easybuild]\n";
+    let edited = "# use a different installation\n[lmod]\nmodules = [\"mpi/OpenMPI/2\"]\n";
     p.write("hpc.conf", edited);
     let replayed = run(2);
     assert!(replayed.status.success(), "{}", text(&replayed));
@@ -803,7 +807,7 @@ touch "$EASYBUILD_PREFIX/modules/all/provisioned"
 
     p.write(
         "hpc.conf",
-        "[lmod]\nmpi/OpenMPI/3\n\n[easybuild]\nOpenMPI-3.eb\n",
+        "[lmod]\nmodules = [\"mpi/OpenMPI/3\"]\n\n[easybuild]\nrecipes = [\"OpenMPI-3.eb\"]\n",
     );
     for _ in 0..2 {
         let provisioned = run(2);
@@ -814,10 +818,115 @@ touch "$EASYBUILD_PREFIX/modules/all/provisioned"
         "dry-run\ninstall\n"
     );
 
-    p.write("hpc.conf", "[lmod]\n../unsafe\n");
+    p.write("hpc.conf", "[lmod]\nmodules = [\"../unsafe\"]\n");
     let invalid = run(2);
     assert!(!invalid.status.success());
-    assert!(text(&invalid).contains("hpc.conf:2: invalid entry"));
+    assert!(text(&invalid).contains("hpc.conf: invalid Lmod module name"));
+}
+
+#[test]
+fn discovers_multiple_lmod_dependencies_without_a_config() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("lmod-discovery");
+    p.write("prefix/modules/all/.fixture", "");
+    p.write(
+        "src/bin/example.cpp",
+        "#include <transform3.h>\n#include <archive.hpc>\nint main() { return TRANSFORM + ARCHIVE != 42; }\n",
+    );
+    for (name, header, definition) in [
+        ("transform3", "transform3.h", "#define TRANSFORM 23\n"),
+        ("archive", "archive.hpc", "#define ARCHIVE 19\n"),
+    ] {
+        p.write(&format!("{name}/include/{header}"), definition);
+        p.write(
+            &format!("{name}/pkgconfig/{name}.pc"),
+            &format!(
+                "Name: {name}\nDescription: fixture\nVersion: 1\nCflags: -I{}/{name}/include\n",
+                p.dir.display(),
+            ),
+        );
+    }
+    p.write(
+        "broken/pkgconfig/transform3.pc",
+        &format!("Name: transform3\nDescription: fixture\nVersion: 3\nCflags: -I{}/transform3/include\nLibs: -lmissing-transform-fixture\n", p.dir.display()),
+    );
+    p.write(
+        "lmod",
+        r#"#!/bin/bash
+set -eu
+case "$2 $3" in
+    '-t avail')
+        printf '%s\n' math/Transform/1 math/Transform/2 math/Transform/3 >&2
+        if [[ ${MODULEPATH-} == "$PWD/prefix/modules/all" ]]; then
+            printf '%s\n' io/Archive/1 >&2
+        fi
+        ;;
+    'use '*)
+        printf 'export MODULEPATH=%q\n' "$3"
+        ;;
+    'load math/Transform/1'|'load math/Transform/2')
+        if [[ $3 == math/Transform/2 && ! -f allow-second ]]; then
+            echo 'export LOADEDMODULES=math/Transform/2'
+        else
+            printf 'export LOADEDMODULES="$LOADEDMODULES:%s"\n' "$3"
+        fi
+        echo 'export PKG_CONFIG_PATH="$PWD/transform3/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"'
+        ;;
+    'load math/Transform/3')
+        echo 'export LOADEDMODULES="$LOADEDMODULES:math/Transform/3"'
+        echo 'export PKG_CONFIG_PATH="$PWD/broken/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"'
+        ;;
+    'load io/Archive/1')
+        test "${MODULEPATH-}" = "$PWD/prefix/modules/all"
+        echo 'export LOADEDMODULES="$LOADEDMODULES:io/Archive/1"'
+        echo 'export PKG_CONFIG_PATH="$PWD/archive/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"'
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    fs::set_permissions(p.dir.join("lmod"), fs::Permissions::from_mode(0o755)).unwrap();
+    let run = || {
+        Command::new(easypp())
+            .args(["run", "--release"])
+            .current_dir(&p.dir)
+            .env("LMOD_CMD", p.dir.join("lmod"))
+            .env("LOADEDMODULES", "compiler/Base/1")
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("no-system-packages"))
+            .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
+            .env_remove("MODULEPATH")
+            .env_remove("PKG_CONFIG_PATH")
+            .env_remove("SLURM_JOB_ID")
+            .output()
+            .unwrap()
+    };
+    let output = run();
+    assert!(output.status.success(), "{}", text(&output));
+    let recorded = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
+    assert!(recorded.contains("io/Archive/1"), "{recorded}");
+    assert!(recorded.contains("math/Transform/1"), "{recorded}");
+    assert!(!recorded.contains("math/Transform/2"), "{recorded}");
+    let replayed = run();
+    assert!(replayed.status.success(), "{}", text(&replayed));
+
+    p.remove("hpc.conf");
+    p.write("allow-second", "");
+    let output = run();
+    assert!(!output.status.success(), "{}", text(&output));
+    let output = text(&output);
+    assert!(
+        output.contains("Several Lmod modules supply <transform3.h>"),
+        "{output}"
+    );
+    assert!(
+        output.contains("math/Transform/1, math/Transform/2"),
+        "{output}"
+    );
+    assert!(!p.exists("hpc.conf"));
 }
 
 #[test]
