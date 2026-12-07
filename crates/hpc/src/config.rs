@@ -67,6 +67,49 @@ pub(super) fn valid_name(name: &str) -> bool {
 }
 
 impl Config {
+    pub fn merge_discovery(&self, path: &Path) -> Result<(String, bool), String> {
+        use toml_edit::{Array, DocumentMut, Item, Table, value};
+
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let text = toml::to_string_pretty(self)
+                    .map_err(|error| format!("cannot serialize {CONFIG}: {error}"))?;
+                return Ok((text, false));
+            }
+            Err(error) => return Err(format!("cannot read {CONFIG}: {error}")),
+        };
+        let mut document = text
+            .parse::<DocumentMut>()
+            .map_err(|error| format!("cannot edit {CONFIG}: {error}"))?;
+        for (section, key, additions) in [
+            ("lmod", "modules", &self.lmod.modules),
+            ("easybuild", "recipes", &self.easybuild.recipes),
+        ] {
+            let table = document
+                .entry(section)
+                .or_insert(Item::Table(Table::new()))
+                .as_table_like_mut()
+                .ok_or_else(|| format!("{CONFIG}: {section} must be a table"))?;
+            if !table.contains_key(key) {
+                table.insert(key, value(Array::new()));
+            }
+            let entries = table
+                .get_mut(key)
+                .and_then(Item::as_array_mut)
+                .ok_or_else(|| format!("{CONFIG}: {section}.{key} must be an array"))?;
+            for entry in additions {
+                if !entries
+                    .iter()
+                    .any(|current| current.as_str() == Some(entry))
+                {
+                    entries.push(entry.as_str());
+                }
+            }
+        }
+        Ok((document.to_string(), true))
+    }
+
     pub fn read(root: &Path) -> Result<Option<Self>, String> {
         match fs::read_to_string(root.join(CONFIG)) {
             Ok(text) => Self::parse(&text).map(Some),

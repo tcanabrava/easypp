@@ -1,8 +1,9 @@
 //! Resolve toolchains from the Lmod stack available to the invoking job.
-use crate::config::{CONFIG, Config, Lmod, valid_name};
+use crate::config::{CONFIG, Config, EasyBuild as Recipes, Lmod, valid_name};
+use crate::easybuild::EasyBuild;
 use crate::environment::Environment;
 use easypp_core::{generated, ui};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -29,37 +30,15 @@ impl Config {
             prepared = prepared.apply(&lmod, [OsStr::new("use"), path.as_os_str()], false)?;
         }
         if !self.easybuild.recipes.is_empty() {
-            let prefix = prefix
-                .ok_or("set EASYBUILD_PREFIX or HOME to an absolute path for hpc.conf recipes")?;
-            let module_root = prefix.join("modules");
-            let all = module_root.join("all");
+            let root = std::env::current_dir().map_err(|error| error.to_string())?;
             if self.load(&lmod, prepared.clone(), true).is_err() {
-                let mut options = vec![OsString::from("--robot")];
-                for (flag, path) in [
-                    ("--prefix=", &prefix),
-                    ("--installpath-modules=", &module_root),
-                ] {
-                    let mut option = OsString::from(flag);
-                    option.push(path);
-                    options.push(option);
-                }
-                options.push("--suffix-modules-path=all".into());
-                options.extend(self.easybuild.recipes.iter().map(OsString::from));
-                ui::status("Provisioning", &self.easybuild.recipes.join(", "));
-                for dry_run in [true, false] {
-                    let mut command = prepared.command("eb");
-                    if dry_run {
-                        command.arg("--dry-run");
-                    }
-                    let status = command
-                        .args(&options)
-                        .status()
-                        .map_err(|e| format!("cannot run EasyBuild for hpc.conf recipes: {e}"))?;
-                    if !status.success() {
-                        return Err(format!("EasyBuild exited with {status}"));
-                    }
-                }
-                prepared = prepared.apply(&lmod, ["use".as_ref(), all.as_os_str()], false)?;
+                let easybuild = EasyBuild::new(&prepared, &root)?;
+                easybuild.provision(&self.easybuild.recipes)?;
+                prepared = prepared.apply(
+                    &lmod,
+                    [OsStr::new("use"), easybuild.module_path().as_os_str()],
+                    false,
+                )?;
             }
         }
         *environment = self.load(&lmod, prepared, false)?;
@@ -138,14 +117,30 @@ pub fn record(root: &Path) -> Result<(), String> {
     {
         return Ok(());
     }
-    let content = toml::to_string_pretty(&Config {
+    let recipes: Vec<_> = std::env::var("EASYPP_HPC_RECIPES")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|name| valid_name(name) && !name.contains('/') && name.ends_with(".eb"))
+        .map(str::to_owned)
+        .collect();
+    let config = Config {
         lmod: Lmod {
             modules: modules.split(':').map(str::to_owned).collect(),
         },
+        easybuild: Recipes { recipes },
         ..Config::default()
-    })
-    .map_err(|error| format!("cannot serialize {CONFIG}: {error}"))?;
-    match generated::publish(&root.join(CONFIG), &content, false) {
+    };
+    let path = root.join(CONFIG);
+    let (content, replace) = if config.easybuild.recipes.is_empty() {
+        (
+            toml::to_string_pretty(&config)
+                .map_err(|error| format!("cannot serialize {CONFIG}: {error}"))?,
+            false,
+        )
+    } else {
+        config.merge_discovery(&path)?
+    };
+    match generated::publish(&path, &content, replace) {
         Ok(()) => ui::status("Wrote", CONFIG),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(format!("cannot write {CONFIG}: {error}")),
@@ -164,10 +159,18 @@ pub fn resolve(root: &Path) -> Result<(), String> {
     }
     if let Some(lmod) = environment.lmod() {
         let before = environment.clone();
-        environment = crate::discovery::resolve(root, &lmod, environment)?;
+        let recipes;
+        (environment, recipes) = crate::discovery::resolve(root, &lmod, environment)?;
         if environment != before {
             let mut modules = Vec::new();
+            let mut recorded_recipes = Vec::new();
             if before.get("EASYPP_HPC_PROJECT") == Some(root.as_os_str()) {
+                recorded_recipes.extend(
+                    before
+                        .text("EASYPP_HPC_RECIPES")
+                        .split(':')
+                        .filter(|name| !name.is_empty()),
+                );
                 modules.extend(
                     before
                         .text("EASYPP_HPC_MODULES")
@@ -180,7 +183,9 @@ pub fn resolve(root: &Path) -> Result<(), String> {
                     .loaded()
                     .filter(|name| !before.loaded().any(|old| old == *name)),
             );
+            recorded_recipes.extend(recipes.iter().map(String::as_str));
             let modules = modules.join(":");
+            environment.set("EASYPP_HPC_RECIPES", recorded_recipes.join(":"));
             environment.set("EASYPP_HPC_PROJECT", root);
             environment.set("EASYPP_HPC_MODULES", modules);
         }

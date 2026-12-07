@@ -508,11 +508,16 @@ looks for visible module families that can supply them. It checks headers with
 the compiler and linker, and checks tools by running their version command.
 It rejects candidates that would unload an active module. If more than one
 module works, list your choice in `hpc.conf`. Installed EasyBuild modules in
-`EASYBUILD_PREFIX/modules/all` are also available for discovery. EasyBuild
-installs packages only when recipes are listed explicitly.
+`EASYBUILD_PREFIX/modules/all` are also available for discovery.
+
+When no matching Lmod module is visible, easypp searches the configured
+EasyBuild recipe index if `eb` is available. It provisions a unique recipe
+for the active toolchain when the dry run has only that recipe to install.
+Use an explicit recipe in `hpc.conf` to choose between versions or install
+additional missing dependencies.
 
 After a successful build that automatically loaded modules, easypp records
-the modules added during discovery in `hpc.conf`. Keep the site's base
+the modules and any EasyBuild recipes selected during discovery in `hpc.conf`. Keep the site's base
 toolchain available when replaying the file. Edit the listed modules to
 choose a different provider. easypp uses an existing file for builds and runs
 and preserves your edits.

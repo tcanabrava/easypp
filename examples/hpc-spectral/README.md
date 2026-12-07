@@ -16,9 +16,10 @@ the example works with both serial and MPI-enabled HDF5.
 ## Run on ULHPC
 
 Inside a Slurm allocation, run `easypp run --release -- 103 257 heat.h5`.
-When all four dependencies are already installed, easypp can discover the
-visible FFTW, HDF5, and xxHash modules and record them in `hpc.conf`.
-Use the following profile to provision xxHash or pin module versions.
+Easypp can discover the visible FFTW and HDF5 modules and provision xxHash
+through EasyBuild if the compatible recipe is unique and its dependencies are
+installed. It records the choices in `hpc.conf`. Use the following profile
+to request a Slurm allocation from a login node or pin module versions.
 
 For the `2023b` stack, save the following as `hpc.conf` in this directory.
 

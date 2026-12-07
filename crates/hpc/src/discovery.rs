@@ -1,6 +1,7 @@
 //! Find Lmod modules that can supply unresolved headers and tools.
 
 use crate::config::valid_name;
+use crate::easybuild::EasyBuild;
 use crate::environment::Environment;
 use easypp_core::ui;
 use easypp_deps::requirements::{self, Probe, Requirement};
@@ -33,10 +34,10 @@ pub(super) fn resolve(
     root: &Path,
     lmod: &OsStr,
     environment: Environment,
-) -> Result<Environment, String> {
+) -> Result<(Environment, Vec<String>), String> {
     let requirements = requirements::for_project(root, crate::slurm::uses_pmix());
     if requirements.is_empty() {
-        return Ok(environment);
+        return Ok((environment, Vec::new()));
     }
     let program = env::current_exe().map_err(|error| format!("cannot locate easypp: {error}"))?;
     let probe = |environment: &Environment, pending: &BTreeSet<usize>, link: bool| {
@@ -91,7 +92,7 @@ pub(super) fn resolve(
     let available = probe(&environment, &missing, false)?;
     missing.retain(|index| !available.contains(index));
     if missing.is_empty() {
-        return Ok(environment);
+        return Ok((environment, Vec::new()));
     }
 
     let mut active = environment.clone();
@@ -102,27 +103,33 @@ pub(super) fn resolve(
         active = active.apply(lmod, [OsStr::new("use"), path.as_os_str()], false)?;
     }
     let mut adopted = false;
+    let mut recipes = Vec::new();
     let mut modules = catalog(&active, lmod)?;
     while !missing.is_empty() {
         let mut ambiguity = None;
         let mut selected = None;
         let mut unavailable = None;
+        let mut absent = Vec::new();
         for &index in &missing {
             let requirement = &requirements[index];
-            let compatible = modules
+            let visible: Vec<_> = modules
                 .iter()
                 .filter(|module| matches_requirement(module, requirement))
-                .filter_map(|module| {
-                    let proposed = active.apply(lmod, ["load", module], true).ok()?;
-                    if !proposed.loaded().any(|name| name == module)
-                        || !active
-                            .loaded()
-                            .all(|old| proposed.loaded().any(|name| name == old))
-                    {
-                        return None;
-                    }
-                    Some((module, proposed))
-                });
+                .collect();
+            if visible.is_empty() {
+                absent.push(index);
+            }
+            let compatible = visible.into_iter().filter_map(|module| {
+                let proposed = active.apply(lmod, ["load", module], true).ok()?;
+                if !proposed.loaded().any(|name| name == module)
+                    || !active
+                        .loaded()
+                        .all(|old| proposed.loaded().any(|name| name == old))
+                {
+                    return None;
+                }
+                Some((module, proposed))
+            });
             let mut candidates = Vec::new();
             for (module, proposed) in compatible {
                 let found = probe(&proposed, &missing, true)?;
@@ -131,7 +138,9 @@ pub(super) fn resolve(
                 }
             }
             if candidates.len() == 1 {
-                selected = candidates.pop();
+                selected = candidates
+                    .pop()
+                    .map(|(module, proposed, found)| (module.clone(), proposed, found));
                 break;
             }
             if candidates.len() > 1 {
@@ -152,22 +161,72 @@ pub(super) fn resolve(
                 ));
             }
         }
-        let Some((module, proposed, found)) = selected else {
-            if let Some(message) = ambiguity.or(unavailable) {
+        let (module, proposed, found) = if let Some(selected) = selected {
+            selected
+        } else {
+            if let Some(message) = ambiguity {
                 return Err(message);
             }
-            break;
+            let mut installed = None;
+            if let Ok(easybuild) = EasyBuild::new(&active, root) {
+                for index in absent {
+                    let requirement = &requirements[index];
+                    let families = search_families(requirement);
+                    let Some(recipe) = easybuild
+                        .discover(&families, |family| matches_family(family, requirement))?
+                    else {
+                        continue;
+                    };
+                    easybuild.install(&recipe)?;
+                    let proposed = active
+                        .apply(
+                            lmod,
+                            [OsStr::new("use"), easybuild.module_path().as_os_str()],
+                            false,
+                        )?
+                        .apply(lmod, ["load", &recipe.module], false)?;
+                    if !proposed.loaded().any(|name| name == recipe.module)
+                        || !active
+                            .loaded()
+                            .all(|old| proposed.loaded().any(|name| name == old))
+                    {
+                        return Err(format!(
+                            "{} cannot be loaded without changing the active stack",
+                            recipe.module
+                        ));
+                    }
+                    let found = probe(&proposed, &missing, true)?;
+                    if !found.contains(&index) {
+                        return Err(format!(
+                            "{} installed successfully but does not supply {}",
+                            recipe.module,
+                            requirement.label()
+                        ));
+                    }
+                    installed = Some((recipe.module, proposed, found));
+                    recipes.push(recipe.name);
+                    break;
+                }
+            }
+            let Some(installed) = installed else {
+                if let Some(message) = unavailable {
+                    return Err(message);
+                }
+                break;
+            };
+            installed
         };
-        ui::status("Loading", module);
+        ui::status("Loading", &module);
         let paths_changed = active.get("MODULEPATH") != proposed.get("MODULEPATH");
         active = proposed;
         adopted = true;
         missing.retain(|header| !found.contains(header));
+        modules.insert(module);
         if paths_changed && !missing.is_empty() {
             modules = catalog(&active, lmod)?;
         }
     }
-    Ok(if adopted { active } else { environment })
+    Ok((if adopted { active } else { environment }, recipes))
 }
 
 fn catalog(environment: &Environment, lmod: &OsStr) -> Result<BTreeSet<String>, String> {
@@ -195,15 +254,42 @@ fn matches_requirement(module: &str, requirement: &Requirement) -> bool {
         return false;
     };
     let family = family.rsplit('/').next().unwrap_or(family);
+    matches_family(family, requirement)
+}
+
+fn search_families(requirement: &Requirement) -> Vec<&str> {
+    if !requirement.families.is_empty() {
+        return requirement.families.to_vec();
+    }
+    let Probe::Header(header) = &requirement.probe else {
+        return Vec::new();
+    };
+    let path = Path::new(header);
+    let parts = path
+        .components()
+        .next()
+        .and_then(|component| component.as_os_str().to_str())
+        .filter(|_| header.contains('/'))
+        .into_iter()
+        .chain(path.file_stem().and_then(OsStr::to_str));
+    let mut names = BTreeSet::new();
+    for name in parts {
+        names.insert(name);
+        let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        if stem.len() >= 3 {
+            names.insert(stem);
+        }
+    }
+    names.into_iter().collect()
+}
+
+fn matches_family(family: &str, requirement: &Requirement) -> bool {
     if !requirement.families.is_empty() {
         return requirement
             .families
             .iter()
             .any(|name| family.eq_ignore_ascii_case(name));
     }
-    let Probe::Header(header) = &requirement.probe else {
-        return false;
-    };
     let normalize = |name: &str| {
         name.bytes()
             .filter(u8::is_ascii_alphanumeric)
@@ -211,16 +297,7 @@ fn matches_requirement(module: &str, requirement: &Requirement) -> bool {
             .collect::<String>()
     };
     let family = normalize(family);
-    let path = Path::new(header);
-    let names = path
-        .components()
-        .next()
-        .and_then(|component| component.as_os_str().to_str())
-        .filter(|_| header.contains('/'))
+    search_families(requirement)
         .into_iter()
-        .chain(path.file_stem().and_then(OsStr::to_str));
-    names.map(normalize).any(|name| {
-        let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
-        name == family || (stem.len() >= 3 && stem == family)
-    })
+        .any(|name| normalize(name) == family)
 }

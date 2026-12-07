@@ -2,6 +2,7 @@
 
 mod config;
 mod discovery;
+mod easybuild;
 mod environment;
 mod hpc;
 pub mod slurm;
