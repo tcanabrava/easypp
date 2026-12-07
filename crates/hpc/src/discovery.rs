@@ -1,13 +1,15 @@
-//! Find Lmod modules that can supply unresolved project headers.
+//! Find Lmod modules that can supply unresolved headers and tools.
 
 use crate::config::valid_name;
 use crate::environment::Environment;
-use easypp_core::{source, ui};
+use easypp_core::ui;
+use easypp_deps::requirements::{self, Probe, Requirement};
 use easypp_deps::system::System;
 use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;
 use std::path::Path;
+use std::process::Stdio;
 
 pub fn probe_headers(headers: &[String], link: bool) -> Result<Vec<&str>, String> {
     let system = System::detect(None);
@@ -32,37 +34,62 @@ pub(super) fn resolve(
     lmod: &OsStr,
     environment: Environment,
 ) -> Result<Environment, String> {
-    let mut missing = source::project_includes(root);
-    missing.remove("mpi.h");
-    missing.remove("");
-    missing.remove("cuda_runtime.h");
-    missing.remove("cuda_runtime_api.h");
-    if missing.is_empty() {
+    let requirements = requirements::for_project(root, crate::slurm::uses_pmix());
+    if requirements.is_empty() {
         return Ok(environment);
     }
     let program = env::current_exe().map_err(|error| format!("cannot locate easypp: {error}"))?;
-    let probe = |environment: &Environment, headers: &BTreeSet<String>, link: bool| {
-        let mut command = environment.command(&program);
-        command.current_dir(root).arg("hpc-probe");
-        if link {
-            command.arg("--link");
-        }
-        let output = command
-            .arg("--")
-            .args(headers)
-            .output()
-            .map_err(|error| format!("cannot probe HPC headers: {error}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "cannot probe HPC headers: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        serde_json::from_slice::<BTreeSet<String>>(&output.stdout)
-            .map_err(|error| format!("cannot read HPC header probe: {error}"))
+    let probe = |environment: &Environment, pending: &BTreeSet<usize>, link: bool| {
+        let headers: Vec<_> = pending
+            .iter()
+            .filter_map(|&index| match &requirements[index].probe {
+                Probe::Header(header) => Some(header),
+                Probe::Executable(_) => None,
+            })
+            .collect();
+        let available: BTreeSet<String> = if headers.is_empty() {
+            BTreeSet::new()
+        } else {
+            let mut command = environment.command(&program);
+            command.current_dir(root).arg("hpc-probe");
+            if link {
+                command.arg("--link");
+            }
+            let output = command
+                .arg("--")
+                .args(headers)
+                .output()
+                .map_err(|error| format!("cannot probe HPC headers: {error}"))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "cannot probe HPC headers: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+            serde_json::from_slice(&output.stdout)
+                .map_err(|error| format!("cannot read HPC header probe: {error}"))?
+        };
+        Ok::<BTreeSet<usize>, String>(
+            pending
+                .iter()
+                .copied()
+                .filter(|&index| match &requirements[index].probe {
+                    Probe::Header(header) => available.contains(header),
+                    Probe::Executable(tool) => environment
+                        .command(tool)
+                        .current_dir(root)
+                        .arg("--version")
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .is_ok_and(|status| status.success()),
+                })
+                .collect(),
+        )
     };
+    let mut missing: BTreeSet<_> = (0..requirements.len()).collect();
     let available = probe(&environment, &missing, false)?;
-    missing.retain(|header| !available.contains(header));
+    missing.retain(|index| !available.contains(index));
     if missing.is_empty() {
         return Ok(environment);
     }
@@ -79,10 +106,12 @@ pub(super) fn resolve(
     while !missing.is_empty() {
         let mut ambiguity = None;
         let mut selected = None;
-        for header in &missing {
+        let mut unavailable = None;
+        for &index in &missing {
+            let requirement = &requirements[index];
             let compatible = modules
                 .iter()
-                .filter(|module| matches_header(module, header))
+                .filter(|module| matches_requirement(module, requirement))
                 .filter_map(|module| {
                     let proposed = active.apply(lmod, ["load", module], true).ok()?;
                     if !proposed.loaded().any(|name| name == module)
@@ -97,7 +126,7 @@ pub(super) fn resolve(
             let mut candidates = Vec::new();
             for (module, proposed) in compatible {
                 let found = probe(&proposed, &missing, true)?;
-                if found.contains(header) {
+                if found.contains(&index) {
                     candidates.push((module, proposed, found));
                 }
             }
@@ -111,13 +140,20 @@ pub(super) fn resolve(
                     .map(|(name, _, _)| name.as_str())
                     .collect();
                 ambiguity = Some(format!(
-                    "Several Lmod modules supply <{header}>. Load one of {} or list it in hpc.conf.",
+                    "Several Lmod modules supply {}. Load one of {} or list it in hpc.conf.",
+                    requirement.label(),
                     names.join(", ")
+                ));
+            } else if !requirement.families.is_empty() {
+                unavailable = Some(format!(
+                    "No visible Lmod module supplies {} for the current stack. Try module spider {}.",
+                    requirement.label(),
+                    requirement.families.join(" or module spider ")
                 ));
             }
         }
         let Some((module, proposed, found)) = selected else {
-            if let Some(message) = ambiguity {
+            if let Some(message) = ambiguity.or(unavailable) {
                 return Err(message);
             }
             break;
@@ -154,11 +190,20 @@ fn catalog(environment: &Environment, lmod: &OsStr) -> Result<BTreeSet<String>, 
         .collect())
 }
 
-fn matches_header(module: &str, header: &str) -> bool {
+fn matches_requirement(module: &str, requirement: &Requirement) -> bool {
     let Some((family, _)) = module.rsplit_once('/') else {
         return false;
     };
     let family = family.rsplit('/').next().unwrap_or(family);
+    if !requirement.families.is_empty() {
+        return requirement
+            .families
+            .iter()
+            .any(|name| family.eq_ignore_ascii_case(name));
+    }
+    let Probe::Header(header) = &requirement.probe else {
+        return false;
+    };
     let normalize = |name: &str| {
         name.bytes()
             .filter(u8::is_ascii_alphanumeric)

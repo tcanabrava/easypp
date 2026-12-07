@@ -415,7 +415,8 @@ impl System {
                         || crate::kde::is_native(&name)
                         || query_pkg_flags(&name, pkg_config_command).is_ok())
             }
-            _ => compiler_header,
+            // A standalone mpi.h does not identify a usable MPI installation.
+            _ => compiler_header && include != "mpi.h",
         }
     }
 

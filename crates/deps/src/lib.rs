@@ -3,4 +3,5 @@
 pub mod conan;
 pub mod kde;
 pub mod qt;
+pub mod requirements;
 pub mod system;

@@ -1,12 +1,10 @@
 //! Resolve toolchains from the Lmod stack available to the invoking job.
 use crate::config::{CONFIG, Config, Lmod, valid_name};
 use crate::environment::Environment;
-use easypp_core::{generated, source, ui};
-use std::collections::BTreeSet;
+use easypp_core::{generated, ui};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 impl Config {
     fn replay(&self, environment: &mut Environment) -> Result<(), String> {
@@ -166,21 +164,6 @@ pub fn resolve(root: &Path) -> Result<(), String> {
     }
     if let Some(lmod) = environment.lmod() {
         let before = environment.clone();
-        if source::uses_cuda(root) && !tool_works(environment.command("nvcc").arg("--version")) {
-            environment = resolve_module(&environment, &lmod, "CUDA", &["CUDA"], |env| {
-                tool_works(env.command("nvcc").arg("--version"))
-            })?;
-        }
-        if source::uses_mpi(root) && !has_mpi(&environment) {
-            // PMIx launches use Open MPI on Aion. Outside such a job,
-            // leave competing implementations ambiguous.
-            let packages: &[&str] = if crate::slurm::uses_pmix() {
-                &["OpenMPI"]
-            } else {
-                &["OpenMPI", "MPICH"]
-            };
-            environment = resolve_module(&environment, &lmod, "MPI", packages, has_mpi)?;
-        }
         environment = crate::discovery::resolve(root, &lmod, environment)?;
         if environment != before {
             let mut modules = Vec::new();
@@ -206,84 +189,4 @@ pub fn resolve(root: &Path) -> Result<(), String> {
         environment.reexec()?;
     }
     Ok(())
-}
-
-fn tool_works(command: &mut Command) -> bool {
-    command
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-fn has_mpi(environment: &Environment) -> bool {
-    source::MPI_PACKAGES
-        .iter()
-        .any(|name| tool_works(environment.command("pkg-config").args(["--exists", name])))
-}
-
-fn resolve_module(
-    environment: &Environment,
-    lmod: &OsStr,
-    kind: &str,
-    packages: &[&str],
-    works: impl Fn(&Environment) -> bool,
-) -> Result<Environment, String> {
-    let mut candidates = BTreeSet::new();
-    for &package in packages {
-        let output = environment
-            .command(lmod)
-            .args(["bash", "-t", "avail", package])
-            .output()
-            .map_err(|e| format!("cannot list Lmod modules: {e}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "Lmod could not list {package} modules: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        for line in String::from_utf8_lossy(&output.stderr).lines() {
-            let name = line.trim();
-            if name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"/._+-".contains(&c))
-                && name.rsplit_once('/').is_some_and(|(path, version)| {
-                    path.rsplit('/').next() == Some(package) && !version.is_empty()
-                })
-            {
-                candidates.insert(name.to_owned());
-            }
-        }
-    }
-    let compatible: Vec<_> = candidates
-        .into_iter()
-        .filter_map(|name| {
-            let proposed = environment.apply(lmod, ["load", &name], true).ok()?;
-            (proposed.loaded().any(|item| item == name)
-                && environment
-                    .loaded()
-                    .all(|old| proposed.loaded().any(|item| item == old))
-                && works(&proposed))
-            .then_some((name, proposed))
-        })
-        .collect();
-    let [(module, _)] = compatible.as_slice() else {
-        return Err(if compatible.is_empty() {
-            format!(
-                "No visible {kind} module works with the current stack. Check module spider {}.",
-                packages.join(" or module spider ")
-            )
-        } else {
-            format!(
-                "Several {kind} modules match the current stack. Load one of {}.",
-                compatible
-                    .iter()
-                    .map(|(name, _)| name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        });
-    };
-    ui::status("Loading", module);
-    Ok(compatible.into_iter().next().unwrap().1)
 }

@@ -522,7 +522,16 @@ int run_parallel(void) {
         r#"#!/bin/sh
 set -eu
 case "$2 $3" in
-    '-t avail') printf 'mpi/OpenMPI/1\n' >&2 ;;
+    '-t avail')
+        printf 'mpi/OpenMPI/1\n' >&2
+        if [ "${EASYPP_SLURM_PHASE-}" = prepare ]; then
+            printf 'mpi/MPICH/1\n' >&2
+        fi
+        ;;
+    'load mpi/MPICH/1')
+        echo 'export LOADEDMODULES=mpi/MPICH/1'
+        echo 'export PKG_CONFIG_PATH="$PWD/mpi/pkgconfig"'
+        ;;
     'load mpi/OpenMPI/1')
         test "$EASYBUILD_PREFIX" = "$PWD/requested-prefix"
         echo 'export LOADEDMODULES=mpi/OpenMPI/1'
@@ -733,7 +742,7 @@ fn saves_and_replays_hpc_module_choices() {
 set -eu
 case "$2 $3" in
     '-t avail')
-        if [[ $4 == OpenMPI ]]; then echo 'mpi/OpenMPI/1' >&2; fi
+        echo 'mpi/OpenMPI/1' >&2
         ;;
     'load mpi/OpenMPI/1')
         echo 'export LOADEDMODULES=mpi/OpenMPI/1'
@@ -822,6 +831,53 @@ touch "$EASYBUILD_PREFIX/modules/all/provisioned"
     let invalid = run(2);
     assert!(!invalid.status.success());
     assert!(text(&invalid).contains("hpc.conf: invalid Lmod module name"));
+}
+
+#[test]
+fn discovers_cuda_from_a_working_nvcc_provider() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let p = Project::temporary("lmod-cuda");
+    p.write("src/bin/example.cu", "int main() { return 0; }\n");
+    p.write(
+        "lmod",
+        r#"#!/bin/bash
+set -eu
+case "$2 $3" in
+    '-t avail') printf 'system/CUDA/1\nsystem/CUDA/2\n' >&2 ;;
+    'load system/CUDA/1')
+        echo 'export LOADEDMODULES=system/CUDA/1'
+        echo 'export PATH="$PWD/good/bin:$PATH"'
+        ;;
+    'load system/CUDA/2')
+        echo 'export LOADEDMODULES=system/CUDA/2'
+        echo 'export PATH="$PWD/bad/bin:$PATH"'
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    p.write("good/bin/nvcc", "#!/bin/sh\ntest \"$1\" = --version\n");
+    p.write("bad/bin/nvcc", "#!/bin/sh\nexit 1\n");
+    fs::create_dir(p.dir.join("tools")).unwrap();
+    symlink("/bin/bash", p.dir.join("tools/bash")).unwrap();
+    for path in ["lmod", "good/bin/nvcc", "bad/bin/nvcc"] {
+        fs::set_permissions(p.dir.join(path), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let output = Command::new(easypp())
+        .args(["build", "--release"])
+        .current_dir(&p.dir)
+        .env("LMOD_CMD", p.dir.join("lmod"))
+        .env("PATH", p.dir.join("tools"))
+        .env("EASYBUILD_PREFIX", p.dir.join("no-easybuild"))
+        .env_remove("LOADEDMODULES")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let output = text(&output);
+    assert!(output.contains("Loading system/CUDA/1"), "{output}");
+    assert!(output.contains("missing cuda_runtime.h"), "{output}");
 }
 
 #[test]

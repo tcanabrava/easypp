@@ -151,15 +151,6 @@ pub fn uses_cuda(root: &Path) -> bool {
     project_sources(root).any(|file| Lang::of(&file) == Some(Lang::Cuda))
 }
 
-pub fn uses_mpi(root: &Path) -> bool {
-    project_sources(root)
-        .filter(|file| Lang::of(file).is_some() || is_header(file))
-        .any(|file| {
-            fs::read_to_string(file)
-                .is_ok_and(|source| includes(&source).iter().any(|header| header == "mpi.h"))
-        })
-}
-
 pub fn project_includes(root: &Path) -> BTreeSet<String> {
     let thirdparty = root.join(THIRDPARTY_DIR);
     let mut local = vec![root.join(LIBS_DIR), thirdparty.clone()];

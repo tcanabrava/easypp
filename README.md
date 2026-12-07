@@ -503,9 +503,10 @@ needs them. An existing allocation supplies the task and CPU counts. Without
 `[slurm]` or an active allocation, `easypp run` runs locally. Invoke easypp from
 the allocation shell to let it manage the build and launch steps.
 
-For unresolved headers in an Lmod environment, easypp looks for visible module
-families with matching names. It probes each candidate with the compiler and
-linker and rejects candidates that would unload an active module. If more than one
+For unresolved headers and required build tools in an Lmod environment, easypp
+looks for visible module families that can supply them. It checks headers with
+the compiler and linker, and checks tools by running their version command.
+It rejects candidates that would unload an active module. If more than one
 module works, list your choice in `hpc.conf`. Installed EasyBuild modules in
 `EASYBUILD_PREFIX/modules/all` are also available for discovery. EasyBuild
 installs packages only when recipes are listed explicitly.
