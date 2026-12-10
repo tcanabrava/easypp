@@ -245,7 +245,7 @@ fn pruning_leaves_files_in_linked_directories_alone() {
     p.remove("build");
     p.write("relocated/debug/obj/provided.txt", "keep this file");
     symlink(p.dir.join("relocated"), p.dir.join("build")).unwrap();
-    p.ok(&["build"]);
+    p.fails(&["build"]);
     assert_eq!(
         fs::read_to_string(p.dir.join("relocated/debug/obj/provided.txt")).unwrap(),
         "keep this file"

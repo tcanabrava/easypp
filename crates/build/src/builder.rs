@@ -464,12 +464,8 @@ fn build_targets(
         .required_standard_sources(units.clone().map(|(src, _)| src.as_path()));
     let sanitizer = sanitizer_defaults_source(opts);
     if opts.sanitizers() {
-        let src = &sanitizer;
-        if fs::read_to_string(src).ok().as_deref() != Some(SANITIZER_DEFAULTS) {
-            fs::create_dir_all(src.parent().unwrap())
-                .and_then(|_| fs::write(src, SANITIZER_DEFAULTS))
-                .map_err(|e| format!("cannot write {}: {e}", src.display()))?;
-        }
+        generated::write_if_changed(&sanitizer, SANITIZER_DEFAULTS)
+            .map_err(|e| format!("cannot write {}: {e}", sanitizer.display()))?;
     }
     let sanitizer_unit = opts.sanitizers().then_some((sanitizer.as_path(), &[][..]));
     compile_units(
@@ -927,13 +923,8 @@ fn run_codegen(project: &Project, plans: &[&Component], opts: &Options) -> Resul
         .iter()
         .filter_map(|plan| plan.plan.qml_manifest.as_ref())
     {
-        if fs::read_to_string(path).ok().as_ref() != Some(contents) {
-            fs::create_dir_all(path.parent().unwrap())
-                .and_then(|_| fs::write(path, contents))
-                .map_err(|e| {
-                    format!("cannot write QML resource manifest {}: {e}", path.display())
-                })?;
-        }
+        generated::write_if_changed(path, contents)
+            .map_err(|e| format!("cannot write QML resource manifest {}: {e}", path.display()))?;
     }
     run_generated(
         project,
@@ -1033,11 +1024,8 @@ fn header_unit(
 fn module_compiler_stamp(opts: &Options) -> Result<PathBuf, String> {
     let path = opts.dir().join("module-compiler");
     let identity = process::program_identity(toolchain::host(Lang::Cpp));
-    if fs::read_to_string(&path).ok().as_deref() != Some(identity.as_str()) {
-        fs::create_dir_all(opts.dir())
-            .and_then(|_| fs::write(&path, identity))
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    }
+    generated::write_if_changed(&path, &identity)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(path)
 }
 
@@ -1515,18 +1503,30 @@ fn path_str(p: &Path) -> String {
 
 fn prepare_outputs(output: &Path, additional_outputs: &[PathBuf]) -> Result<(), String> {
     let stamp = stamp_path(output);
-    let stamp_dir = stamp.parent().unwrap();
-    fs::create_dir_all(stamp_dir)
-        .map_err(|e| format!("cannot create {}: {e}", stamp_dir.display()))?;
+    // Validate every directory before removing any previous outputs.
+    let parents = std::iter::once(stamp.as_path())
+        .chain(std::iter::once(output))
+        .chain(additional_outputs.iter().map(PathBuf::as_path))
+        .map(|path| path.parent().unwrap())
+        .collect::<BTreeSet<_>>();
+    for parent in parents {
+        generated::open_directory(parent, true)
+            .map_err(|e| format!("cannot prepare output directory {}: {e}", parent.display()))?;
+    }
     // Invalidate the stamp first. Remove old outputs so they cannot mask a missing
     // file on success, and so `ar r` starts with an empty archive.
     for path in std::iter::once(stamp.as_path())
         .chain(std::iter::once(output))
         .chain(additional_outputs.iter().map(PathBuf::as_path))
     {
-        match fs::remove_file(path) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        let parent = generated::open_directory(path.parent().unwrap(), false)
+            .map_err(|e| format!("cannot open output directory for {}: {e}", path.display()))?;
+        match rustix::fs::unlinkat(
+            &parent,
+            path.file_name().unwrap(),
+            rustix::fs::AtFlags::empty(),
+        ) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => (),
             Err(e) => return Err(format!("cannot remove {}: {e}", path.display())),
         }
     }

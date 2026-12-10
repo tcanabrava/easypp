@@ -125,35 +125,11 @@ pub struct Cache {
 impl Cache {
     /// Opens (or creates) `build_dir/easypp.db`.
     pub fn open(build_dir: &Path) -> Result<Cache, String> {
-        use rustix::fs::{AtFlags, FileType, Mode, OFlags, mkdirat, open, openat, statat};
+        use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
         use rustix::io::Errno;
-        use std::path::Component;
 
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let mut directory = open(
-            if build_dir.is_absolute() { "/" } else { "." },
-            flags,
-            Mode::empty(),
-        )
-        .map_err(|e| e.to_string())?;
-        for component in build_dir.components() {
-            let name = match component {
-                Component::RootDir | Component::CurDir => continue,
-                Component::Normal(name) => name,
-                _ => return Err(format!("invalid cache directory {}", build_dir.display())),
-            };
-            directory = match openat(&directory, name, flags, Mode::empty()) {
-                Err(Errno::NOENT) => {
-                    match mkdirat(&directory, name, Mode::from_raw_mode(0o777)) {
-                        Ok(()) | Err(Errno::EXIST) => {}
-                        Err(error) => return Err(error.to_string()),
-                    }
-                    openat(&directory, name, flags, Mode::empty())
-                }
-                result => result,
-            }
+        let directory = easypp_core::generated::open_directory(build_dir, true)
             .map_err(|e| format!("cannot open cache directory {}: {e}", build_dir.display()))?;
-        }
         // One easypp at a time per project; a second one just runs uncached.
         let lock_path = build_dir.join("easypp.lock");
         let lock = openat(
