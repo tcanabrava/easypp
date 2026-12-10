@@ -5,6 +5,7 @@ mod discovery;
 mod easybuild;
 mod environment;
 mod hpc;
+mod progress;
 pub mod slurm;
 
 pub use discovery::probe_headers;

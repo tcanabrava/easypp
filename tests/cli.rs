@@ -1406,7 +1406,10 @@ esac
 "#,
     );
     p.write("good/bin/nvcc", "#!/bin/sh\ntest \"$1\" = --version\n");
-    p.write("bad/bin/nvcc", "#!/bin/sh\nexit 1\n");
+    p.write(
+        "bad/bin/nvcc",
+        "#!/bin/sh\nprintf 'broken CUDA installation\\n' >&2\nexit 1\n",
+    );
     fs::create_dir(p.dir.join("tools")).unwrap();
     symlink("/bin/bash", p.dir.join("tools/bash")).unwrap();
     for path in ["lmod", "good/bin/nvcc", "bad/bin/nvcc"] {
@@ -1414,7 +1417,7 @@ esac
     }
 
     let output = Command::new(easypp())
-        .args(["build", "--release"])
+        .args(["build", "--release", "--verbose"])
         .current_dir(&p.dir)
         .env("LMOD_CMD", p.dir.join("lmod"))
         .env("PATH", p.dir.join("tools"))
@@ -1425,6 +1428,15 @@ esac
     assert!(!output.status.success());
     let output = text(&output);
     assert!(output.contains("Loading system/CUDA/1"), "{output}");
+    assert!(
+        output.contains("system/CUDA/2 for nvcc: executable version probe failed"),
+        "{output}"
+    );
+    assert!(
+        output.contains("nvcc --version: exit status: 1"),
+        "{output}"
+    );
+    assert!(output.contains("broken CUDA installation"), "{output}");
     assert!(output.contains("missing cuda_runtime.h"), "{output}");
 }
 

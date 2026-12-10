@@ -103,8 +103,11 @@ additional missing dependencies.
 Use `easypp build --verbose` or `easypp run --verbose` to see which Lmod
 candidates were tried, why a candidate was rejected, and when discovery
 falls back to EasyBuild. Failed header probes include a short compiler or
-linker diagnostic. The trace is printed on standard error during automatic
-dependency discovery.
+linker diagnostic. Failed tool probes show the error or exit status from
+the version command. If a version check, header probe, Lmod lookup, or
+EasyBuild search or dry run takes more than 10 seconds, easypp prints what
+it is waiting for and the elapsed time on standard error. These progress
+messages also appear without `--verbose`.
 
 After a successful build that automatically loaded modules, easypp records
 the modules and any EasyBuild recipes selected during discovery in `hpc.conf`. Keep the site's base

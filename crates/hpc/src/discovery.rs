@@ -3,14 +3,17 @@
 use crate::config::valid_name;
 use crate::easybuild::EasyBuild;
 use crate::environment::Environment;
+use crate::progress;
 use easypp_core::{layout::ExecutableSelection, ui};
 use easypp_deps::requirements::{self, Probe, Requirement};
 use easypp_deps::system::System;
 use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;
+use std::io::{Read, Seek};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 pub fn probe_headers<'a>(
     headers: &'a [String],
@@ -63,71 +66,86 @@ pub(super) fn resolve(
         return Ok((environment, Vec::new()));
     }
     let program = env::current_exe().map_err(|error| format!("cannot locate easypp: {error}"))?;
-    let probe = |environment: &Environment, pending: &BTreeSet<usize>, candidate: Option<usize>| {
-        let diagnose =
-            candidate
+    let probe =
+        |environment: &Environment, pending: &BTreeSet<usize>, candidate: Option<(usize, &str)>| {
+            let diagnose = candidate
                 .filter(|_| verbose)
-                .and_then(|index| match &requirements[index].probe {
+                .and_then(|(index, _)| match &requirements[index].probe {
                     Probe::Header(header) => Some(header),
                     Probe::Executable(_) => None,
                 });
-        let headers: Vec<_> = pending
-            .iter()
-            .filter_map(|&index| match &requirements[index].probe {
-                Probe::Header(header) => Some(header),
-                Probe::Executable(_) => None,
-            })
-            .collect();
-        let mut details = String::new();
-        let available: BTreeSet<String> = if headers.is_empty() {
-            BTreeSet::new()
-        } else {
-            let mut command = environment.command(&program);
-            command.current_dir(root).arg("hpc-probe");
-            if candidate.is_some() {
-                command.arg("--link");
-            }
-            if let Some(header) = diagnose {
-                command.arg(format!("--diagnose={header}"));
-            }
-            let output = command
-                .arg("--")
-                .args(headers)
-                .output()
-                .map_err(|error| format!("cannot probe HPC headers: {error}"))?;
-            if !output.status.success() {
-                return Err(format!(
-                    "cannot probe HPC headers: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ));
-            }
-            if diagnose.is_some() {
-                details = String::from_utf8_lossy(&output.stderr)
-                    .trim_end()
-                    .to_owned();
-            }
-            serde_json::from_slice(&output.stdout)
-                .map_err(|error| format!("cannot read HPC header probe: {error}"))?
-        };
-        Ok::<(BTreeSet<usize>, String), String>((
-            pending
+            let headers: Vec<_> = pending
                 .iter()
-                .copied()
-                .filter(|&index| match &requirements[index].probe {
-                    Probe::Header(header) => available.contains(header),
-                    Probe::Executable(tool) => environment
-                        .command(tool)
-                        .current_dir(root)
-                        .arg("--version")
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status()
-                        .is_ok_and(|status| status.success()),
+                .filter_map(|&index| match &requirements[index].probe {
+                    Probe::Header(header) => Some(header),
+                    Probe::Executable(_) => None,
                 })
-                .collect(),
-            details,
-        ))
-    };
+                .collect();
+            let mut details = String::new();
+            let available: BTreeSet<String> = if headers.is_empty() {
+                BTreeSet::new()
+            } else {
+                let mut command = environment.command(&program);
+                command.current_dir(root).arg("hpc-probe");
+                if candidate.is_some() {
+                    command.arg("--link");
+                }
+                if let Some(header) = diagnose {
+                    command.arg(format!("--diagnose={header}"));
+                }
+                let context = match candidate {
+                    Some((_, module)) => format!("a compiler and linker probe using {module}"),
+                    None => "a header probe in the current environment".to_owned(),
+                };
+                let output = progress::output(command.arg("--").args(headers), &context)
+                    .map_err(|error| format!("cannot probe HPC headers: {error}"))?;
+                if !output.status.success() {
+                    return Err(format!(
+                        "cannot probe HPC headers: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    ));
+                }
+                if diagnose.is_some() {
+                    details = String::from_utf8_lossy(&output.stderr)
+                        .trim_end()
+                        .to_owned();
+                }
+                serde_json::from_slice(&output.stdout)
+                    .map_err(|error| format!("cannot read HPC header probe: {error}"))?
+            };
+            let mut found = BTreeSet::new();
+            for &index in pending {
+                let usable = match &requirements[index].probe {
+                    Probe::Header(header) => available.contains(header),
+                    Probe::Executable(tool) => {
+                        let module = candidate
+                            .filter(|(target, _)| *target == index)
+                            .map(|(_, module)| module);
+                        let explain = verbose && module.is_some();
+                        let mut command = environment.command(tool);
+                        command.current_dir(root).arg("--version");
+                        let context = format!(
+                            "{tool} --version in {}",
+                            module.unwrap_or("the current environment")
+                        );
+                        let report = |elapsed| progress::report(&context, elapsed);
+                        match probe_executable(&mut command, explain, progress::INTERVAL, report) {
+                            Ok(()) => true,
+                            Err(error) => {
+                                if explain {
+                                    details = format!("{tool} --version: {error}");
+                                }
+                                false
+                            }
+                        }
+                    }
+                };
+                if usable {
+                    found.insert(index);
+                }
+            }
+            Ok::<_, String>((found, details))
+        };
     let mut missing: BTreeSet<_> = (0..requirements.len()).collect();
     let (available, _) = probe(&environment, &missing, None)?;
     missing.retain(|index| !available.contains(index));
@@ -201,7 +219,7 @@ pub(super) fn resolve(
                     );
                     continue;
                 }
-                let (found, details) = probe(&proposed, &missing, Some(index))?;
+                let (found, details) = probe(&proposed, &missing, Some((index, module)))?;
                 let probe_kind = match requirement.probe {
                     Probe::Header(_) => "compile and link probe",
                     Probe::Executable(_) => "executable version probe",
@@ -295,7 +313,8 @@ pub(super) fn resolve(
                             recipe.module
                         ));
                     }
-                    let (found, details) = probe(&proposed, &missing, Some(index))?;
+                    let (found, details) =
+                        probe(&proposed, &missing, Some((index, &recipe.module)))?;
                     if !found.contains(&index) {
                         trace_details(&details);
                         return Err(format!(
@@ -350,12 +369,50 @@ fn trace_details(details: &str) {
     }
 }
 
+fn probe_executable(
+    command: &mut Command,
+    explain: bool,
+    progress_interval: Duration,
+    progress: impl FnMut(Duration),
+) -> Result<(), String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut capture = explain.then(tempfile::tempfile).and_then(Result::ok);
+    if let Some(file) = &capture
+        && let (Ok(stdout), Ok(stderr)) = (file.try_clone(), file.try_clone())
+    {
+        command.stdout(stdout).stderr(stderr);
+    }
+
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let status = progress::wait(&mut child, progress_interval, progress)
+        .map_err(|error| format!("cannot wait for version command: {error}"))?;
+    if status.success() {
+        return Ok(());
+    }
+    let mut bytes = Vec::new();
+    if let Some(file) = &mut capture
+        && file.rewind().is_ok()
+    {
+        let _ = file.take(4096).read_to_end(&mut bytes);
+    }
+    let output = String::from_utf8_lossy(&bytes);
+    let output = output.trim();
+    if output.is_empty() {
+        Err(status.to_string())
+    } else {
+        Err(format!("{status}\n{output}"))
+    }
+}
+
 fn catalog(environment: &Environment, lmod: &OsStr) -> Result<BTreeSet<String>, String> {
-    let output = environment
-        .command(lmod)
-        .args(["bash", "-t", "avail"])
-        .output()
-        .map_err(|error| format!("cannot list Lmod modules: {error}"))?;
+    let output = progress::output(
+        environment.command(lmod).args(["bash", "-t", "avail"]),
+        "Lmod to list available modules",
+    )
+    .map_err(|error| format!("cannot list Lmod modules: {error}"))?;
     if !output.status.success() {
         return Err(format!(
             "cannot list Lmod modules: {}",
@@ -421,4 +478,26 @@ fn matches_family(family: &str, requirement: &Requirement) -> bool {
     search_families(requirement)
         .into_iter()
         .any(|name| normalize(name) == family)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "spawns external commands")]
+    fn reports_progress_and_accepts_a_slow_tool_probe() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 0.5"]);
+        let interval = Duration::from_millis(75);
+        let mut updates = Vec::new();
+        probe_executable(&mut command, true, interval, |elapsed| {
+            updates.push(elapsed)
+        })
+        .unwrap();
+        assert!(
+            updates.first().is_some_and(|elapsed| *elapsed >= interval),
+            "{updates:?}"
+        );
+    }
 }

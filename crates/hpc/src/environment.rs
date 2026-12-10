@@ -51,8 +51,17 @@ impl Environment {
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
         quiet: bool,
     ) -> Result<Self, String> {
-        let output = self
-            .command("bash")
+        let args: Vec<OsString> = args
+            .into_iter()
+            .map(|arg| arg.as_ref().to_owned())
+            .collect();
+        let operation = args
+            .iter()
+            .map(|arg| arg.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut command = self.command("bash");
+        command
             .env_remove("BASH_ENV")
             .args([
                 "--noprofile",
@@ -62,8 +71,8 @@ impl Environment {
                 "easypp-lmod",
             ])
             .arg(lmod)
-            .args(args)
-            .output()
+            .args(&args);
+        let output = crate::progress::output(&mut command, &format!("Lmod to {operation}"))
             .map_err(|e| format!("cannot read Lmod environment: {e}"))?;
         if !output.status.success() {
             return Err(format!(

@@ -99,18 +99,15 @@ impl<'a> EasyBuild<'a> {
             return Ok(None);
         }
         let query = format!("(^|/)({})-[0-9]", families.join("|"));
-        let output = match self
-            .environment
-            .command("eb")
-            .current_dir(self.root)
-            .args([
+        let output = match crate::progress::output(
+            self.environment.command("eb").current_dir(self.root).args([
                 "--detect-loaded-modules=ignore",
                 "--terse",
                 "--search",
                 &query,
-            ])
-            .output()
-        {
+            ]),
+            "EasyBuild to search for recipes",
+        ) {
             Ok(output) => output,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("cannot search EasyBuild recipes: {error}")),
@@ -161,11 +158,11 @@ impl<'a> EasyBuild<'a> {
         };
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         ui::status("Planning", &name);
-        let output = self
-            .command(true)
-            .arg(&path)
-            .output()
-            .map_err(|error| format!("cannot plan EasyBuild provisioning: {error}"))?;
+        let output = crate::progress::output(
+            self.command(true).arg(&path),
+            &format!("EasyBuild to plan {name}"),
+        )
+        .map_err(|error| format!("cannot plan EasyBuild provisioning: {error}"))?;
         if !output.status.success() {
             return Err(format!(
                 "EasyBuild dry run failed: {}",
