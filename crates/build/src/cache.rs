@@ -125,12 +125,69 @@ pub struct Cache {
 impl Cache {
     /// Opens (or creates) `build_dir/easypp.db`.
     pub fn open(build_dir: &Path) -> Result<Cache, String> {
-        fs::create_dir_all(build_dir).map_err(|e| e.to_string())?;
+        use rustix::fs::{AtFlags, FileType, Mode, OFlags, mkdirat, open, openat, statat};
+        use rustix::io::Errno;
+        use std::path::Component;
+
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut directory = open(
+            if build_dir.is_absolute() { "/" } else { "." },
+            flags,
+            Mode::empty(),
+        )
+        .map_err(|e| e.to_string())?;
+        for component in build_dir.components() {
+            let name = match component {
+                Component::RootDir | Component::CurDir => continue,
+                Component::Normal(name) => name,
+                _ => return Err(format!("invalid cache directory {}", build_dir.display())),
+            };
+            directory = match openat(&directory, name, flags, Mode::empty()) {
+                Err(Errno::NOENT) => {
+                    match mkdirat(&directory, name, Mode::from_raw_mode(0o777)) {
+                        Ok(()) | Err(Errno::EXIST) => {}
+                        Err(error) => return Err(error.to_string()),
+                    }
+                    openat(&directory, name, flags, Mode::empty())
+                }
+                result => result,
+            }
+            .map_err(|e| format!("cannot open cache directory {}: {e}", build_dir.display()))?;
+        }
         // One easypp at a time per project; a second one just runs uncached.
-        let lock = File::create(build_dir.join("easypp.lock")).map_err(|e| e.to_string())?;
+        let lock_path = build_dir.join("easypp.lock");
+        let lock = openat(
+            &directory,
+            "easypp.lock",
+            OFlags::CREATE | OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::from_raw_mode(0o600),
+        )
+        .map(File::from)
+        .map_err(|e| format!("cannot open cache lock {}: {e}", lock_path.display()))?;
+        if !lock.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err(format!(
+                "cache lock {} must be a regular file",
+                lock_path.display()
+            ));
+        }
         lock.try_lock()
             .map_err(|_| "another easypp is using this project's cache".to_string())?;
 
+        for name in ["easypp.db", "easypp.db-wal", "easypp.db-shm"] {
+            match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat)
+                    if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+                        && stat.st_nlink == 1 => {}
+                Err(Errno::NOENT) => {}
+                Ok(_) => {
+                    return Err(format!(
+                        "{} must be a regular, unlinked cache file",
+                        build_dir.join(name).display()
+                    ));
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
         let path = build_dir.join("easypp.db");
         match Cache::open_db(&path, lock) {
             Ok(cache) => Ok(cache),
@@ -452,6 +509,27 @@ fn join_paths(paths: &[PathBuf]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn refuses_linked_cache_paths_without_changing_their_targets() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path().join("build");
+        fs::create_dir(&build).unwrap();
+        let sentinel = dir.path().join("notes");
+        fs::write(&sentinel, "keep").unwrap();
+        for name in ["easypp.lock", "easypp.db"] {
+            let link = build.join(name);
+            symlink(&sentinel, &link).unwrap();
+            assert!(Cache::open(&build).is_err());
+            assert_eq!(fs::read_to_string(&sentinel).unwrap(), "keep");
+            fs::remove_file(link).unwrap();
+        }
+        let alias = dir.path().join("alias");
+        symlink(&build, &alias).unwrap();
+        assert!(Cache::open(&alias).is_err());
+    }
+
     use super::*;
 
     #[test]
