@@ -251,3 +251,21 @@ fn pruning_leaves_files_in_linked_directories_alone() {
         "keep this file"
     );
 }
+
+#[test]
+fn build_rejects_linked_object_directories() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::temporary("linked-object-directory");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n");
+    p.write("keep/main.c.o", "keep this file");
+    fs::create_dir_all(p.dir.join("build/debug/obj")).unwrap();
+    symlink(p.dir.join("keep"), p.dir.join("build/debug/obj/bin")).unwrap();
+
+    let error = p.fails(&["build"]);
+    assert!(error.contains("cannot prepare output directory"), "{error}");
+    assert_eq!(
+        fs::read_to_string(p.dir.join("keep/main.c.o")).unwrap(),
+        "keep this file"
+    );
+}

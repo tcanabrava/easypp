@@ -336,6 +336,7 @@ fn mask_source(mut text: &str, keep_includes: bool) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn dependency_discovery_skips_vendored_examples() {
         let project = tempfile::tempdir().unwrap();
         let vendor = project.path().join(THIRDPARTY_DIR).join("vendor");
