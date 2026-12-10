@@ -78,7 +78,10 @@ at the project root. [Cache](crates/build/src/cache.rs) · [Build directories](c
   [workspace manifest](Cargo.toml).
 - The CLI integration suite runs the built `easypp` binary in temporary
   projects. `examples_build_and_pass_their_tests` copies each project under
-  `examples/`, builds it from scratch, and runs its tests. [CLI integration tests](tests/cli.rs)
+  `examples/`, builds it from scratch, and runs its tests. The
+  [CLI integration suite](tests/cli/) groups tests by feature and keeps
+  temporary project helpers in [support.rs](tests/cli/support.rs).
+  To run one group, use a filter such as `cargo test --test cli doctor::`.
 - The [CI workflow](.github/workflows/ci.yml) lists the toolchain and example
   dependencies and runs the workspace suite with `--include-ignored`.
 

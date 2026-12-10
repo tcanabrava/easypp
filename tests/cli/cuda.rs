@@ -1,0 +1,186 @@
+use super::support::*;
+
+#[test]
+fn cuda_setup_errors_explain_how_to_fix_the_toolchain() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new("cuda-setup");
+    p.remove("src");
+    p.write("src/bin/demo.cu", "int main() { return 0; }\n");
+    fs::create_dir_all(p.dir.join("toolkit/bin")).unwrap();
+    let build = || {
+        let out = Command::new(easypp())
+            .args(["build", "--release"])
+            .current_dir(&p.dir)
+            .env("PATH", p.dir.join("toolkit/bin"))
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let missing = build();
+    assert!(
+        missing.contains("Install the toolkit or add its bin directory to PATH"),
+        "{missing}"
+    );
+    p.write(
+        "toolkit/bin/nvcc",
+        r#"#!/bin/sh
+if [ "$1" = --list-gpu-code ]; then
+  printf 'sm_75\n'
+  exit 0
+fi
+printf 'crt/host_config.h:42: error: #error -- unsupported GNU version!\n' >&2
+exit 1
+"#,
+    );
+    fs::set_permissions(
+        p.dir.join("toolkit/bin/nvcc"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let incomplete = build();
+    assert!(
+        incomplete.contains("missing cuda_runtime.h")
+            && incomplete.contains("CUDA development files"),
+        "{incomplete}"
+    );
+    p.write("toolkit/include/cuda_runtime.h", "");
+    let incomplete = build();
+    assert!(
+        incomplete.contains("missing libcudart.so")
+            && incomplete.contains("CUDA development files"),
+        "{incomplete}"
+    );
+    p.write("toolkit/lib64/libcudart.so", "");
+    let unsupported = build();
+    assert!(
+        unsupported.contains("unsupported GNU version"),
+        "{unsupported}"
+    );
+    assert!(unsupported.contains("set NVCC_CCBIN"), "{unsupported}");
+}
+
+#[test]
+fn cuda_builds_a_library_and_rebuilds_when_a_header_changes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !have("nvcc") {
+        eprintln!("Skipping CUDA smoke test: nvcc is not on PATH");
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cuda");
+    let p = Project::copy_example(&fixture);
+    assert!(p.ok(&["info"]).contains("choose on first CUDA build"));
+    let output = Command::new("nvcc")
+        .arg("--list-gpu-code")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    let capability: u16 = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .filter_map(|code| code.strip_prefix("sm_")?.parse().ok())
+        .min()
+        .unwrap();
+    let architecture = format!("sm_{capability}");
+    p.write(
+        "tools/nvidia-smi",
+        &format!(
+            "#!/bin/sh\nprintf 'Fixture GPU, {}.{}\\n'\n",
+            capability / 10,
+            capability % 10
+        ),
+    );
+    fs::set_permissions(
+        p.dir.join("tools/nvidia-smi"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let first = Command::new(easypp())
+        .args(["run", "-j4", "-v"])
+        .current_dir(&p.dir)
+        .env("PATH", path)
+        .env_remove("CUDA_VISIBLE_DEVICES")
+        .output()
+        .unwrap();
+    assert!(first.status.success(), "{}", text(&first));
+    let first = text(&first);
+    assert!(first.contains("CUDA runtime"), "{first}");
+    assert!(first.contains(&format!("-arch={architecture}")), "{first}");
+    assert!(first.contains("Device linking demo"), "{first}");
+    assert!(
+        p.ok(&["info", "--no-cache"])
+            .contains(&format!("CUDA architecture: {architecture}"))
+    );
+    let invalid_architecture = p.fails(&["cuda-arch", "sm_9999"]);
+    assert!(
+        invalid_architecture.contains("unsupported CUDA architecture"),
+        "{invalid_architecture}"
+    );
+    assert!(
+        p.ok(&["info"])
+            .contains(&format!("CUDA architecture: {architecture}"))
+    );
+    let noop = p.ok(&["build", "-j4"]);
+    assert!(
+        !noop.contains("Compiling") && !noop.contains("Device linking"),
+        "{noop}"
+    );
+    p.write(
+        "src/libs/device/answer.cuh",
+        "#pragma once\nconstexpr int answer = 40 + 2;\n",
+    );
+    let rebuilt = p.ok(&["run", "-j4"]);
+    assert!(rebuilt.contains("Compiling src/libs/device/device.cu"));
+    assert!(rebuilt.contains("Device linking demo"));
+    assert!(rebuilt.contains("CUDA runtime"));
+    let host_source = "src/bin/demo.cpp";
+    let host_text = fs::read_to_string(p.dir.join(host_source)).unwrap();
+    p.write(host_source, &format!("{host_text}\n// Host-only edit.\n"));
+    let rebuilt = p.ok(&["build", "-j4"]);
+    assert!(
+        rebuilt.contains("Compiling src/bin/demo.cpp") && !rebuilt.contains("Device linking"),
+        "{rebuilt}"
+    );
+    if have("cmake") && have("ninja") {
+        p.ok(&["export-cmake"]);
+        let cmake = fs::read_to_string(p.dir.join("CMakeLists.txt")).unwrap();
+        assert!(cmake.contains(&format!("CMAKE_CUDA_ARCHITECTURES {capability}")));
+        for args in [
+            &["-S", ".", "-B", "build-cmake", "-G", "Ninja"][..],
+            &["--build", "build-cmake", "-j4"],
+        ] {
+            let out = Command::new("cmake")
+                .args(args)
+                .current_dir(&p.dir)
+                .env("CC", "clang")
+                .env("CXX", "clang++")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "cmake {args:?}:\n{}", text(&out));
+        }
+        let out = Command::new(p.dir.join("build-cmake/demo"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && text(&out).contains("CUDA runtime"),
+            "{}",
+            text(&out)
+        );
+    }
+    let configured = p.ok(&["cuda-arch", "default"]);
+    assert!(configured.contains("CUDA architecture default") && !configured.contains("Compiling"));
+    assert!(p.ok(&["info"]).contains("CUDA architecture: default"));
+    let rebuilt = p.ok(&["build", "-j4"]);
+    assert!(
+        rebuilt.contains("Compiling src/libs/device/device.cu"),
+        "{rebuilt}"
+    );
+    assert!(rebuilt.contains("Device linking demo"), "{rebuilt}");
+    assert!(!rebuilt.contains("Compiling src/bin/demo.cpp"), "{rebuilt}");
+}

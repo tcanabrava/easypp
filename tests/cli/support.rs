@@ -1,0 +1,134 @@
+pub(super) use std::fs;
+pub(super) use std::path::{Path, PathBuf};
+pub(super) use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub(super) struct Project {
+    pub(super) dir: PathBuf,
+}
+
+impl Project {
+    pub(super) fn temporary(test: &str) -> Project {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let parent = std::env::temp_dir().join(format!(
+            "easypp-it-{}-{}-{}",
+            std::process::id(),
+            test,
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&parent).unwrap();
+        Project {
+            dir: parent.join("p"),
+        }
+    }
+
+    /// `easypp new` in a fresh temporary folder.
+    pub(super) fn new(test: &str) -> Project {
+        let project = Self::temporary(test);
+        let out = Command::new(easypp())
+            .arg("new")
+            .arg("p")
+            .current_dir(project.dir.parent().unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "easypp new failed: {}", text(&out));
+        project
+    }
+
+    pub(super) fn copy_example(example: &Path) -> Project {
+        let project = Self::temporary(&example.file_name().unwrap().to_string_lossy());
+        fs::create_dir(&project.dir).unwrap();
+        let mut copy = Command::new("cp");
+        copy.arg("-a");
+        for entry in fs::read_dir(example).unwrap() {
+            let entry = entry.unwrap();
+            if !matches!(
+                entry.file_name().to_str(),
+                Some("build" | "compile_commands.json" | "build-cmake")
+            ) {
+                copy.arg(entry.path());
+            }
+        }
+        let out = copy.arg(&project.dir).output().unwrap();
+        assert!(
+            out.status.success(),
+            "copy {}: {}",
+            example.display(),
+            text(&out)
+        );
+        project
+    }
+
+    pub(super) fn write(&self, path: &str, content: &str) -> &Self {
+        let path = self.dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+        self
+    }
+
+    pub(super) fn remove(&self, path: &str) {
+        let path = self.dir.join(path);
+        if path.is_dir() {
+            fs::remove_dir_all(path).unwrap();
+        } else {
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    pub(super) fn run(&self, args: &[&str]) -> Output {
+        Command::new(easypp())
+            .args(args)
+            .current_dir(&self.dir)
+            .output()
+            .unwrap()
+    }
+
+    pub(super) fn ok(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(
+            out.status.success(),
+            "easypp {args:?} failed:\n{}",
+            text(&out)
+        );
+        text(&out)
+    }
+
+    pub(super) fn fails(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(
+            !out.status.success(),
+            "easypp {args:?} should have failed:\n{}",
+            text(&out)
+        );
+        text(&out)
+    }
+
+    pub(super) fn exists(&self, path: &str) -> bool {
+        self.dir.join(path).exists()
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(self.dir.parent().unwrap());
+    }
+}
+
+pub(super) fn easypp() -> &'static str {
+    env!("CARGO_BIN_EXE_easypp")
+}
+
+pub(super) fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+pub(super) fn have(tool: &str) -> bool {
+    Command::new(tool)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}

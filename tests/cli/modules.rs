@@ -1,0 +1,173 @@
+use super::support::*;
+
+#[test]
+fn named_modules_link_and_rebuild_importers() {
+    let p = Project::new("cpp-modules");
+    p.remove("src");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/modules/src");
+    assert!(
+        Command::new("cp")
+            .arg("-R")
+            .arg(example)
+            .arg(&p.dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let first = p.ok(&["run", "--release", "-j4"]);
+    assert!(first.lines().any(|line| line == "35"), "{first}");
+    assert!(!p.ok(&["build", "--release"]).contains("Compiling"));
+
+    let interface = "src/libs/arithmetic/operations.cppm";
+    p.write(
+        interface,
+        "export module arithmetic:operations;\nexport int double_value(int n) { return 3*n; }\n",
+    );
+    let updated = p.ok(&["run", "--release", "-j4"]);
+    assert!(updated.lines().any(|line| line == "49"), "{updated}");
+    assert!(updated.contains("Compiling src/bin/demo.cpp"), "{updated}");
+
+    let bmi = "build/release/obj/libs/arithmetic/operations.cppm.o.pcm";
+    p.remove(bmi);
+    p.ok(&["build", "--release"]);
+    assert!(p.exists(bmi));
+
+    p.write(
+        interface,
+        "export module arithmetic:operations;\nimport report;\n",
+    );
+    assert!(
+        p.fails(&["build", "--release"])
+            .contains("module import cycle")
+    );
+}
+
+#[test]
+fn header_units_rebuild_and_share_with_named_modules() {
+    let p = Project::new("header-units");
+    p.remove("src");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/header-units/src");
+    assert!(
+        Command::new("cp")
+            .arg("-R")
+            .arg(example)
+            .arg(&p.dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    p.write(
+        "src/libs/scale/arrays.cppm",
+        "export module arrays;\nexport import <array>;\n",
+    );
+    let source = "src/bin/demo/main.cpp";
+    let main = fs::read_to_string(p.dir.join(source))
+        .unwrap()
+        .replace("import <array>;", "import \"array\";");
+    p.write(source, &format!("import arrays;\n{main}"));
+    let header = "src/bin/demo/input.hpp";
+    p.write(header, "inline constexpr int input = 21;\n");
+    p.write("src/bin/demo/constants.hpp", "#include \"input.hpp\"\n");
+
+    let first = p.ok(&["run", "--release", "-j4"]);
+    assert_eq!(first.matches("Precompiling header unit array").count(), 1);
+    assert!(!p.ok(&["build", "--release"]).contains("Precompiling"));
+
+    p.write(header, "inline constexpr int input = 20 + 1;\n");
+    let updated = p.ok(&["run", "--release", "-j4"]);
+    assert!(updated.contains("Precompiling header unit constants.hpp"));
+    assert!(updated.contains("Compiling src/bin/demo/main.cpp"));
+    assert!(!updated.contains("Precompiling header unit array"));
+
+    assert!(p.fails(&["export-cmake"]).contains("header units"));
+}
+
+#[test]
+#[ignore = "requires a Clang-compatible standard library module manifest"]
+fn standard_library_modules_build_on_demand() {
+    let p = Project::new("std-module");
+    p.remove("src");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/std-module/src");
+    assert!(
+        Command::new("cp")
+            .arg("-R")
+            .arg(example)
+            .arg(&p.dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let demo = p.ok(&["run", "--release", "-j4"]);
+    assert!(demo.lines().any(|line| line == "42"), "{demo}");
+    let outputs = || {
+        fs::read_dir(p.dir.join("build/release/obj/standard-modules"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "pcm"))
+            .count()
+    };
+    assert_eq!(outputs(), 1);
+    assert!(p.ok(&["test", "--release", "-j4"]).contains("1 passed"));
+    assert_eq!(outputs(), 2);
+    assert!(!p.ok(&["build", "--release"]).contains("Compiling"));
+}
+
+#[test]
+#[ignore = "requires clang-scan-deps"]
+fn module_scanner_follows_headers_and_compiler_changes_rebuild_modules() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new("module-scanner");
+    p.remove("src/bin/hello.cpp");
+    p.write(
+        "src/libs/math/math.cppm",
+        "export module math;\nexport int answer() { return 42; }\n",
+    );
+    p.write(
+        "src/bin/imports.hpp",
+        "#ifdef NDEBUG\nimport math;\n#else\nimport debug_only;\n#endif\n",
+    );
+    p.write(
+        "src/bin/check.cpp",
+        "#include \"imports.hpp\"\nint main() { return answer() != 42; }\n",
+    );
+    p.ok(&["run", "--release"]);
+    assert!(!p.ok(&["build", "--release"]).contains("Compiling"));
+    assert!(p.fails(&["build"]).contains("debug_only"));
+
+    let old = fs::read_to_string(p.dir.join("build/release/module-compiler")).unwrap();
+    let compiler = Command::new("sh")
+        .args(["-c", "command -v clang++"])
+        .output()
+        .unwrap();
+    assert!(compiler.status.success());
+    let compiler = std::str::from_utf8(&compiler.stdout).unwrap().trim();
+    p.write(
+        "tools/clang++",
+        &format!("#!/bin/sh\nexec '{compiler}' \"$@\"\n"),
+    );
+    fs::set_permissions(
+        p.dir.join("tools/clang++"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let original_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools")).chain(std::env::split_paths(&original_path)),
+    )
+    .unwrap();
+    let out = Command::new(easypp())
+        .args(["build", "--release"])
+        .current_dir(&p.dir)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("Compiling src/libs/math/math.cppm"));
+    assert!(text(&out).contains("Compiling src/bin/check.cpp"));
+    assert_ne!(
+        fs::read_to_string(p.dir.join("build/release/module-compiler")).unwrap(),
+        old
+    );
+}

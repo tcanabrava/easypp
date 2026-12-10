@@ -1,0 +1,321 @@
+use super::support::*;
+
+#[test]
+fn saves_and_replays_hpc_module_choices() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("hpc-config");
+    p.write(
+        "src/bin/check.cpp",
+        "#include <mpi.h>\nint main() { return VALUE != EXPECTED; }\n",
+    );
+    p.write("first/include/mpi.h", "#define VALUE 1\n");
+    p.write("second/include/mpi.h", "#define VALUE 2\n");
+    for package in ["first", "second"] {
+        let directory = p.dir.join(package);
+        p.write(
+            &format!("{package}/pkgconfig/ompi-c.pc"),
+            &format!(
+                "Name: MPI fixture\nDescription: MPI fixture\nVersion: 1\nCflags: -I{}/include\n",
+                directory.display()
+            ),
+        );
+    }
+    p.write(
+        "tools/lmod",
+        r#"#!/bin/bash
+set -eu
+case "$2 $3" in
+    '-t avail')
+        echo 'mpi/OpenMPI/1' >&2
+        ;;
+    'load mpi/OpenMPI/1')
+        echo 'export LOADEDMODULES=mpi/OpenMPI/1'
+        echo 'export PKG_CONFIG_PATH="$PWD/first/pkgconfig"'
+        ;;
+    'load mpi/OpenMPI/2')
+        echo 'export LOADEDMODULES=mpi/OpenMPI/2'
+        echo 'export PKG_CONFIG_PATH="$PWD/second/pkgconfig"'
+        ;;
+    'use '*)
+        printf 'export MODULEPATH=%q\n' "$3"
+        ;;
+    'load mpi/OpenMPI/3')
+        test -f "${MODULEPATH-}/provisioned"
+        echo 'export LOADEDMODULES=mpi/OpenMPI/3'
+        echo 'export PKG_CONFIG_PATH="$PWD/second/pkgconfig"'
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    fs::set_permissions(p.dir.join("tools/lmod"), fs::Permissions::from_mode(0o755)).unwrap();
+    p.write(
+        "tools/eb",
+        r#"#!/bin/sh
+set -eu
+for arg do
+    if [ "$arg" = --dry-run ]; then
+        echo dry-run >> easybuild-calls
+        exit 0
+    fi
+done
+echo install >> easybuild-calls
+mkdir -p "$EASYBUILD_PREFIX/modules/all"
+touch "$EASYBUILD_PREFIX/modules/all/provisioned"
+"#,
+    );
+    fs::set_permissions(p.dir.join("tools/eb"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |expected| {
+        Command::new(easypp())
+            .args(["run", "--release"])
+            .current_dir(&p.dir)
+            .env("LMOD_CMD", p.dir.join("tools/lmod"))
+            .env("PATH", &path)
+            .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
+            .env_remove("LOADEDMODULES")
+            .env_remove("MODULEPATH")
+            .env_remove("PKG_CONFIG_PATH")
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("missing"))
+            .env("CPPFLAGS", format!("-DEXPECTED={expected}"))
+            .output()
+            .unwrap()
+    };
+    let first = run(1);
+    assert!(first.status.success(), "{}", text(&first));
+    let generated = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
+    assert!(generated.contains("modules = ["), "{generated}");
+    let replayed = run(1);
+    assert!(replayed.status.success(), "{}", text(&replayed));
+
+    let edited = "# use a different installation\n[lmod]\nmodules = [\"mpi/OpenMPI/2\"]\n";
+    p.write("hpc.conf", edited);
+    let replayed = run(2);
+    assert!(replayed.status.success(), "{}", text(&replayed));
+    assert_eq!(fs::read_to_string(p.dir.join("hpc.conf")).unwrap(), edited);
+
+    p.write(
+        "hpc.conf",
+        "[lmod]\nmodules = [\"mpi/OpenMPI/3\"]\n\n[easybuild]\nrecipes = [\"OpenMPI-3.eb\"]\n",
+    );
+    for _ in 0..2 {
+        let provisioned = run(2);
+        assert!(provisioned.status.success(), "{}", text(&provisioned));
+    }
+    assert_eq!(
+        fs::read_to_string(p.dir.join("easybuild-calls")).unwrap(),
+        "dry-run\ninstall\n"
+    );
+
+    p.write("hpc.conf", "[lmod]\nmodules = [\"../unsafe\"]\n");
+    let invalid = run(2);
+    assert!(!invalid.status.success());
+    assert!(text(&invalid).contains("hpc.conf: invalid Lmod module name"));
+}
+
+#[test]
+fn discovers_cuda_from_a_working_nvcc_provider() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let p = Project::temporary("lmod-cuda");
+    p.write("src/bin/example.cu", "int main() { return 0; }\n");
+    p.write(
+        "lmod",
+        r#"#!/bin/bash
+set -eu
+case "$2 $3" in
+    '-t avail') printf 'system/CUDA/1\nsystem/CUDA/2\n' >&2 ;;
+    'load system/CUDA/1')
+        echo 'export LOADEDMODULES=system/CUDA/1'
+        echo 'export PATH="$PWD/good/bin:$PATH"'
+        ;;
+    'load system/CUDA/2')
+        echo 'export LOADEDMODULES=system/CUDA/2'
+        echo 'export PATH="$PWD/bad/bin:$PATH"'
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    p.write("good/bin/nvcc", "#!/bin/sh\ntest \"$1\" = --version\n");
+    p.write(
+        "bad/bin/nvcc",
+        "#!/bin/sh\nprintf 'broken CUDA installation\\n' >&2\nexit 1\n",
+    );
+    fs::create_dir(p.dir.join("tools")).unwrap();
+    symlink("/bin/bash", p.dir.join("tools/bash")).unwrap();
+    for path in ["lmod", "good/bin/nvcc", "bad/bin/nvcc"] {
+        fs::set_permissions(p.dir.join(path), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let output = Command::new(easypp())
+        .args(["build", "--release", "--verbose"])
+        .current_dir(&p.dir)
+        .env("LMOD_CMD", p.dir.join("lmod"))
+        .env("PATH", p.dir.join("tools"))
+        .env("EASYBUILD_PREFIX", p.dir.join("no-easybuild"))
+        .env_remove("LOADEDMODULES")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let output = text(&output);
+    assert!(output.contains("Loading system/CUDA/1"), "{output}");
+    assert!(
+        output.contains("system/CUDA/2 for nvcc: executable version probe failed"),
+        "{output}"
+    );
+    assert!(
+        output.contains("nvcc --version: exit status: 1"),
+        "{output}"
+    );
+    assert!(output.contains("broken CUDA installation"), "{output}");
+    assert!(output.contains("missing cuda_runtime.h"), "{output}");
+}
+
+#[test]
+fn discovers_multiple_lmod_dependencies_without_a_config() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("lmod-discovery");
+    p.write("prefix/modules/all/.fixture", "");
+    p.write(
+        "src/bin/example.cpp",
+        "#include <transform3.h>\n#include <archive.hpc>\nint main() { return TRANSFORM + ARCHIVE != 42; }\n",
+    );
+    for (name, header, definition) in [
+        ("transform3", "transform3.h", "#define TRANSFORM 23\n"),
+        ("archive", "archive.hpc", "#define ARCHIVE 19\n"),
+    ] {
+        p.write(&format!("{name}/include/{header}"), definition);
+        p.write(
+            &format!("{name}/pkgconfig/{name}.pc"),
+            &format!(
+                "Name: {name}\nDescription: fixture\nVersion: 1\nCflags: -I{}/{name}/include\n",
+                p.dir.display(),
+            ),
+        );
+    }
+    p.write(
+        "broken/pkgconfig/transform3.pc",
+        &format!("Name: transform3\nDescription: fixture\nVersion: 3\nCflags: -I{}/transform3/include\nLibs: -lmissing-transform-fixture\n", p.dir.display()),
+    );
+    p.write(
+        "lmod",
+        r#"#!/bin/bash
+set -eu
+case "$2 $3" in
+    '-t avail')
+        printf '%s\n' math/Transform/1 math/Transform/2 math/Transform/3 >&2
+        if [[ ${MODULEPATH-} == "$PWD/prefix/modules/all" ]]; then
+            printf '%s\n' io/Archive/1 >&2
+        fi
+        ;;
+    'use '*)
+        printf 'export MODULEPATH=%q\n' "$3"
+        ;;
+    'load math/Transform/1'|'load math/Transform/2')
+        if [[ $3 == math/Transform/2 && ! -f allow-second ]]; then
+            echo 'export LOADEDMODULES=math/Transform/2'
+        else
+            printf 'export LOADEDMODULES="$LOADEDMODULES:%s"\n' "$3"
+        fi
+        echo 'export PKG_CONFIG_PATH="$PWD/transform3/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"'
+        ;;
+    'load math/Transform/3')
+        echo 'export LOADEDMODULES="$LOADEDMODULES:math/Transform/3"'
+        echo 'export PKG_CONFIG_PATH="$PWD/broken/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"'
+        ;;
+    'load io/Archive/1')
+        test "${MODULEPATH-}" = "$PWD/prefix/modules/all"
+        echo 'export LOADEDMODULES="$LOADEDMODULES:io/Archive/1"'
+        echo 'export PKG_CONFIG_PATH="$PWD/archive/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"'
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    fs::set_permissions(p.dir.join("lmod"), fs::Permissions::from_mode(0o755)).unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(easypp())
+            .args(args)
+            .current_dir(&p.dir)
+            .env("LMOD_CMD", p.dir.join("lmod"))
+            .env("LOADEDMODULES", "compiler/Base/1")
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("no-system-packages"))
+            .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
+            .env_remove("MODULEPATH")
+            .env_remove("PKG_CONFIG_PATH")
+            .env_remove("SLURM_JOB_ID")
+            .output()
+            .unwrap()
+    };
+    let run = || invoke(&["run", "--release"]);
+    let output = invoke(&["run", "--release", "--verbose"]);
+    assert!(output.status.success(), "{}", text(&output));
+    let diagnostics = text(&output);
+    for line in [
+        "math/Transform/1 supplies <transform3.h>: compile and link probe passed",
+        "rejecting math/Transform/2 for <transform3.h>: it would unload part of the active stack",
+        "rejecting math/Transform/3 for <transform3.h>: compile and link probe failed",
+        "missing-transform-fixture",
+    ] {
+        assert!(diagnostics.contains(line), "{diagnostics}");
+    }
+    let recorded = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
+    assert!(recorded.contains("io/Archive/1"), "{recorded}");
+    assert!(recorded.contains("math/Transform/1"), "{recorded}");
+    assert!(!recorded.contains("math/Transform/2"), "{recorded}");
+    let replayed = run();
+    assert!(replayed.status.success(), "{}", text(&replayed));
+
+    p.remove("hpc.conf");
+    p.write("allow-second", "");
+    let output = run();
+    assert!(!output.status.success(), "{}", text(&output));
+    let output = text(&output);
+    assert!(
+        output.contains("Several Lmod modules supply <transform3.h>"),
+        "{output}"
+    );
+    assert!(
+        output.contains("math/Transform/1, math/Transform/2"),
+        "{output}"
+    );
+    assert!(!output.contains("HPC:"), "{output}");
+    assert!(!output.contains("missing-transform-fixture"), "{output}");
+    assert!(!p.exists("hpc.conf"));
+
+    p.write(
+        "src/libs/helper/helper.c",
+        "int helper(void) { return 0; }\n",
+    );
+    p.write("src/tests/smoke.c", "int main(void) { return 0; }\n");
+    let output = invoke(&["test", "--release"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("1 passed; 0 failed"));
+    assert!(!p.exists("hpc.conf"));
+    fs::rename(
+        p.dir.join("src/bin/example.cpp"),
+        p.dir.join("src/tests/example.cpp"),
+    )
+    .unwrap();
+    let output = invoke(&["build", "--release", "--libs"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(p.exists("build/release/lib/libhelper.a"));
+    assert!(!p.exists("hpc.conf"));
+
+    let output = invoke(&["build", "--release", "--test"]);
+    assert!(!output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("Several Lmod modules supply <transform3.h>"));
+}

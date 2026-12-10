@@ -1,0 +1,253 @@
+use super::support::*;
+
+#[test]
+fn removes_stale_outputs() {
+    let p = Project::new("stale");
+    p.write("src/bin/other.cpp", "int main() { return 0; }\n");
+    p.ok(&["build"]);
+    assert!(p.exists("build/debug/bin/other"));
+    p.remove("src/bin/other.cpp");
+    assert!(p.ok(&["build"]).contains("Removed"));
+    assert!(!p.exists("build/debug/bin/other"));
+    assert!(p.exists("build/debug/bin/hello"));
+}
+
+#[test]
+fn executable_names_cannot_collide_with_command_stamps() {
+    let p = Project::new("executable-stamp");
+    p.remove("src");
+    p.write(
+        "src/bin/hello.c",
+        "#include <stdio.h>\nint main(void) { puts(\"one\"); }\n",
+    )
+    .write(
+        "src/bin/hello.cmd.c",
+        "#include <stdio.h>\nint main(void) { puts(\"two\"); }\n",
+    )
+    .write("src/bin/hello.d.c", "int main(void) { return 0; }\n");
+    p.ok(&["build"]);
+    assert!(p.ok(&["run", "hello"]).contains("one\n"));
+    assert!(p.ok(&["run", "hello.cmd"]).contains("two\n"));
+    p.remove("src/bin/hello.cmd.c");
+    p.remove("src/bin/hello.d.c");
+    let output = p.ok(&["build"]);
+    assert!(!output.contains("Linking"), "{output}");
+    assert!(!p.exists("build/debug/bin/hello.cmd") && !p.exists("build/debug/bin/hello.d"));
+}
+
+#[test]
+fn escaped_depfile_paths_stay_incremental() {
+    let p = Project::temporary("escaped-depfile");
+    p.write(
+        "src/bin/probe.cpp",
+        "#include <cstdio>\n#include \"header#$.hpp\"\nint main() { std::printf(\"%d\\n\", VALUE); }\n",
+    );
+    p.write("src/bin/header#$.hpp", "#define VALUE 13\n");
+
+    let first = p.ok(&["run", "--release"]);
+    assert!(first.contains("Compiling src/bin/probe.cpp"), "{first}");
+    assert!(first.lines().any(|line| line == "13"), "{first}");
+    let warm = p.ok(&["build", "--release"]);
+    assert!(!warm.contains("Compiling "), "{warm}");
+
+    p.write("src/bin/header#$.hpp", "#define VALUE 42\n");
+    let rebuilt = p.ok(&["run", "--release"]);
+    assert!(rebuilt.contains("Compiling src/bin/probe.cpp"), "{rebuilt}");
+    assert!(rebuilt.lines().any(|line| line == "42"), "{rebuilt}");
+}
+
+#[test]
+fn host_builds_follow_compilers_and_flags_from_the_environment() {
+    if !have("gcc") || !have("g++") {
+        return;
+    }
+    let p = Project::temporary("host-toolchain");
+    p.write(
+        "src/bin/probe/value.c",
+        "int value(void) { return COMMON_VALUE + C_VALUE; }\n",
+    );
+    p.write(
+        "src/bin/probe/main.cpp",
+        "extern \"C\" int value();\nint main() { return value() != COMMON_VALUE + CPP_VALUE; }\n",
+    );
+    let run = |modules| {
+        let out = Command::new(easypp())
+            .args(["run", "--release", "--verbose"])
+            .current_dir(&p.dir)
+            .env("CC", "gcc")
+            .env("CXX", "g++")
+            .env("CPPFLAGS", "-DCOMMON_VALUE=5")
+            .env("CFLAGS", "-DC_VALUE=2")
+            .env("CXXFLAGS", "-DCPP_VALUE=2")
+            .env("LDFLAGS", "-Wl,--build-id=sha1")
+            .env("LOADEDMODULES", modules)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let output = run("compiler/one");
+    assert!(output.contains("gcc -std=c17"), "{output}");
+    assert!(output.contains("g++ -std=c++23"), "{output}");
+    assert!(output.contains("-Wl,--build-id=sha1"), "{output}");
+    assert!(!run("compiler/one").contains("Compiling"));
+    assert!(run("compiler/two").contains("Compiling"));
+}
+
+#[test]
+fn uses_compiler_caches_automatically_from_path() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let p = Project::temporary("compiler-cache");
+    p.write(
+        "src/bin/probe/answer.c",
+        "int answer(void) { return 42; }\n",
+    );
+    p.write(
+        "src/bin/probe/main.cpp",
+        "extern \"C\" int answer();\nint main() { return answer() != 42; }\n",
+    );
+    let path = p.dir.join("tools");
+    fs::create_dir(&path).unwrap();
+    for name in ["clang", "clang++", "ld"] {
+        let which = Command::new("sh")
+            .args(["-c", "command -v \"$1\"", "sh", name])
+            .output()
+            .unwrap();
+        assert!(which.status.success(), "{name} is required");
+        let tool = std::str::from_utf8(&which.stdout).unwrap().trim();
+        symlink(tool, path.join(name)).unwrap();
+    }
+
+    let run = |args: &[&str], broken: bool| {
+        let out = Command::new(easypp())
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PATH", &path)
+            .env("TEST_CACHE_BROKEN", if broken { "1" } else { "0" })
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "easypp {args:?}: {}", text(&out));
+        text(&out)
+    };
+    let message = "Missing cached build, building from scratch";
+    let build = ["run", "--release", "-j1"];
+    assert_eq!(run(&build, false).matches(message).count(), 1);
+    assert!(!run(&build, false).contains(message));
+
+    let launcher = r#"#!/bin/sh
+set -eu
+tool=${0##*/}
+case " $* " in
+    *' -c '*) ;;
+    *) exit 3 ;;
+esac
+printf '%s %s\n' "$tool" "$1" >>cache-calls
+if [ "$TEST_CACHE_BROKEN" = 1 ]; then
+    printf '%s: error: cache is offline\n' "$tool" >&2
+    exit 2
+fi
+exec "$@"
+"#;
+    let mut expected = String::new();
+    for name in ["sccache", "ccache"] {
+        let tool = format!("tools/{name}");
+        p.write(&tool, launcher);
+        fs::set_permissions(p.dir.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
+        run(&["clean"], false);
+        assert!(!run(&build, false).contains(message));
+        expected.push_str(&format!("{name} clang\n{name} clang++\n"));
+        assert_eq!(
+            fs::read_to_string(p.dir.join("cache-calls")).unwrap(),
+            expected
+        );
+    }
+
+    p.remove("tools/ccache");
+    run(&["clean"], false);
+    let fallback = run(&build, true);
+    assert_eq!(
+        fallback
+            .matches("sccache failed (cache is offline)")
+            .count(),
+        1
+    );
+    expected.push_str("sccache clang\n");
+    assert_eq!(
+        fs::read_to_string(p.dir.join("cache-calls")).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn a_successful_compiler_must_replace_all_build_outputs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new("incomplete-outputs");
+    p.remove("src");
+    p.write("src/bin/hello.c", "int main(void) { return 0; }\n");
+    p.ok(&["build", "--release"]);
+    let stamp = "build/release/obj/bin/.easypp-stamps/hello.c.o";
+    let depfile = "build/release/obj/bin/hello.c.o.d";
+    assert!(p.exists(depfile));
+    p.remove(stamp);
+    p.write(
+        "tools/clang",
+        r#"#!/bin/sh
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = -o ]; then
+        : >"$2"
+        exit 0
+    fi
+    shift
+done
+exit 0
+"#,
+    );
+    fs::set_permissions(p.dir.join("tools/clang"), fs::Permissions::from_mode(0o755)).unwrap();
+    let original_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools")).chain(std::env::split_paths(&original_path)),
+    )
+    .unwrap();
+    let out = Command::new(easypp())
+        .args(["build", "--release"])
+        .current_dir(&p.dir)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains(&format!("did not produce {depfile}")));
+    assert!(!p.exists(stamp));
+
+    p.ok(&["run", "--release"]);
+    assert!(!p.ok(&["build", "--release"]).contains("Compiling"));
+}
+
+#[test]
+fn pruning_leaves_files_in_linked_directories_alone() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::new("prune-links");
+    p.write("keep/notes.txt", "keep these notes");
+    p.ok(&["build"]);
+    symlink(
+        p.dir.join("keep"),
+        p.dir.join("build/debug/obj/stale-directory"),
+    )
+    .unwrap();
+    p.ok(&["build"]);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("keep/notes.txt")).unwrap(),
+        "keep these notes"
+    );
+
+    p.remove("build");
+    p.write("relocated/debug/obj/provided.txt", "keep this file");
+    symlink(p.dir.join("relocated"), p.dir.join("build")).unwrap();
+    p.ok(&["build"]);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("relocated/debug/obj/provided.txt")).unwrap(),
+        "keep this file"
+    );
+}

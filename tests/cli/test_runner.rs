@@ -1,0 +1,127 @@
+use super::support::*;
+
+#[test]
+fn tests_can_invoke_easypp_after_building() {
+    let p = Project::new("nested-test");
+    p.write(
+        "src/tests/nested.c",
+        r#"
+#include <unistd.h>
+int main(int argc, char** argv) {
+    if (argc != 2) return 1;
+    execl(argv[1], argv[1], "info", (char*)0);
+    return 1;
+}
+"#,
+    );
+    let out = p.ok(&["test", "nested", "--timeout", "6", "--", easypp()]);
+    assert!(out.contains("1 passed; 0 failed"), "{out}");
+}
+
+#[test]
+fn tests_run_in_parallel_with_a_timeout() {
+    let p = Project::new("tests");
+    p.write("src/tests/fails_test.cpp", "#include <cstdio>\nint main() { std::puts(\"boom\"); return 1; }\n")
+        .write(
+            "src/tests/hangs_test.cpp",
+            "#include <thread>\nint main() { for (;;) std::this_thread::sleep_for(std::chrono::seconds(1)); }\n",
+        );
+    let args = ["test", "--timeout", "2", "--results", "results.json"];
+    let out = p.fails(&args);
+    assert!(out.contains("hangs_test ... TIMEOUT"), "{out}");
+    assert!(
+        out.contains("---- fails_test (exit code 1) ----\nboom"),
+        "{out}"
+    );
+    assert!(out.contains("1 passed; 2 failed"), "{out}");
+    let path = p.dir.join("results.json");
+    let written = fs::read(&path).unwrap();
+    let results: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(results["schema_version"], 1);
+    assert_eq!(results["status"], "completed");
+    assert_eq!(results["passed"], false);
+    assert_eq!(results["not_run"], 0);
+    let tests = results["tests"].as_array().unwrap();
+    assert_eq!(tests.len(), 3);
+    assert_eq!(tests[0]["name"], "fails_test");
+    assert_eq!(tests[0]["outcome"], "failed");
+    assert_eq!(tests[0]["exit_code"], 1);
+    assert_eq!(tests[0]["output"], "boom\n");
+    assert_eq!(tests[1]["name"], "greeting_test");
+    assert_eq!(tests[1]["outcome"], "passed");
+    assert_eq!(tests[2]["name"], "hangs_test");
+    assert_eq!(tests[2]["outcome"], "timed_out");
+    assert!(tests[2]["exit_code"].is_null());
+
+    let out = p.fails(&args);
+    assert!(out.contains("test results file already exists"), "{out}");
+    assert!(!out.contains("running 3 tests"), "{out}");
+    assert_eq!(fs::read(path).unwrap(), written);
+
+    p.fails(&["test", "--timeout", "2", "--results", "feedback.md"]);
+    let feedback = fs::read_to_string(p.dir.join("feedback.md")).unwrap();
+    assert!(feedback.starts_with("# Test results\n\n**Failed**"));
+    assert!(feedback.contains("1 passed, 1 failed, 1 timed out"));
+    assert!(feedback.contains("### fails\\_test\n\nFailed (exit code 1)"));
+    assert!(feedback.contains("\n    boom\n"));
+    assert!(feedback.contains("### greeting\\_test\n\nPassed"));
+    assert!(feedback.contains("### hangs\\_test\n\nTimed out"));
+}
+
+#[test]
+fn tests_reap_helpers_without_waiting_for_inherited_output_pipes() {
+    if !have("timeout") {
+        return;
+    }
+    let p = Project::new("test-helpers");
+    p.remove("src/tests");
+    let helper = "#include <sys/types.h>\n#include <unistd.h>\nint main(void) {\n\
+        pid_t child = fork();\n\
+        if (child < 0) return 1;\n\
+        if (child == 0) { sleep(12); return 0; }\n";
+    p.write("src/tests/returns.c", &format!("{helper}return 0;\n}}\n"))
+        .write(
+            "src/tests/waits.c",
+            &format!("{helper}sleep(12);\nreturn 0;\n}}\n"),
+        );
+    let out = Command::new("timeout")
+        .args([
+            "8s",
+            easypp(),
+            "test",
+            "--no-sanitize",
+            "--timeout",
+            "1",
+            "-j2",
+        ])
+        .current_dir(&p.dir)
+        .output()
+        .unwrap();
+    let output = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{output}");
+    assert!(output.contains("waits ... TIMEOUT"), "{output}");
+    assert!(output.contains("1 passed; 1 failed"), "{output}");
+}
+
+#[test]
+fn test_failure_output_is_bounded_per_stream() {
+    let p = Project::new("test-output");
+    p.write(
+        "src/tests/noisy.c",
+        r#"
+#include <stdio.h>
+int main(void) {
+    static char block[4096];
+    if (fputs("stdout prefix\n", stdout) == EOF || fputs("stderr prefix\n", stderr) == EOF) return 2;
+    for (int i = 0; i < 160; ++i) {
+        if (fwrite(block, 1, sizeof block, stdout) != sizeof block) return 2;
+    }
+    return 1;
+}
+"#,
+    );
+    let out = p.fails(&["test", "noisy", "--no-sanitize"]);
+    assert!(out.contains("stdout prefix") && out.contains("stderr prefix"));
+    assert!(out.contains("[easypp: stdout truncated"));
+    assert!(out.len() < 300 * 1024);
+}

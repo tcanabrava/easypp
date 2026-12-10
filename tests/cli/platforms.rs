@@ -1,0 +1,284 @@
+use super::support::*;
+
+fn have_arm64_qemu() -> bool {
+    have("aarch64-linux-gnu-g++")
+        && Path::new("/usr/aarch64-linux-gnu").is_dir()
+        && (have("qemu-aarch64") || have("qemu-aarch64-static"))
+}
+
+#[test]
+fn arm64_linux_build_run_and_tests_use_qemu() {
+    if !have_arm64_qemu() {
+        return;
+    }
+    let p = Project::new("qemu-arm64");
+    p.remove("src");
+    p.write("src/libs/sum/sum.h", "#pragma once\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nint sum(int left, int right);\n#ifdef __cplusplus\n}\n#endif\n");
+    p.write(
+        "src/libs/sum/sum.c",
+        "#include \"sum.h\"\nint sum(int left, int right) { return left + right; }\n",
+    );
+    p.write(
+        "src/bin/check.cpp",
+        r#"
+#include "sum/sum.h"
+#include <iostream>
+#include <string_view>
+int main(int argc, char** argv) {
+    if (argc != 2 || std::string_view(argv[1]) != "passed through") return 1;
+#ifdef __aarch64__
+    std::cout << "ARM64 " << sum(19, 23) << '\n';
+#else
+    std::cout << "host " << sum(19, 23) << '\n';
+#endif
+}
+"#,
+    );
+    p.write("src/tests/target_test.cpp", "#include \"sum/sum.h\"\nint main() {\n#ifdef __aarch64__\nreturn sum(19, 23) != 42;\n#else\nreturn 1;\n#endif\n}\n");
+    assert!(
+        p.ok(&["doctor", "--target", "aarch64-linux-gnu"])
+            .contains("qemu-aarch64")
+    );
+    assert!(!p.exists("build"));
+    assert!(
+        p.ok(&[
+            "run",
+            "--target",
+            "aarch64-linux-gnu",
+            "--",
+            "passed through"
+        ])
+        .contains("ARM64 42")
+    );
+    let built = p.ok(&["build", "--target", "aarch64-linux-gnu", "--test"]);
+    assert!(built.contains("Compiling"), "{built}");
+    assert!(!built.contains("running 1 test"), "{built}");
+    assert!(
+        p.ok(&["test", "--target", "aarch64-linux-gnu"])
+            .contains("1 passed")
+    );
+    assert!(
+        !p.ok(&["build", "--target", "aarch64-linux-gnu"])
+            .contains("Compiling")
+    );
+    let native = if std::env::consts::ARCH == "aarch64" {
+        "ARM64 42"
+    } else {
+        "host 42"
+    };
+    assert!(p.ok(&["run", "--", "passed through"]).contains(native));
+    assert!(
+        p.ok(&[
+            "run",
+            "--target",
+            "aarch64-linux-gnu",
+            "--",
+            "passed through"
+        ])
+        .contains("ARM64 42")
+    );
+    p.ok(&["clean", "--target", "aarch64-linux-gnu"]);
+    assert!(p.exists("build/debug/bin/check"));
+}
+
+#[test]
+fn qemu_cpp_example_runs_and_passes_its_test_on_arm64() {
+    if !have_arm64_qemu() {
+        return;
+    }
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qemu-cpp");
+    let project = Project::copy_example(&example);
+    assert!(
+        project
+            .ok(&["run", "--target", "aarch64-linux-gnu"])
+            .contains("ARM64 checksum: 42")
+    );
+    assert!(
+        project
+            .ok(&["test", "--target", "aarch64-linux-gnu"])
+            .contains("1 passed")
+    );
+    assert!(
+        project
+            .ok(&[
+                "run",
+                "--target",
+                "aarch64-linux-gnu",
+                "--linkage",
+                "shared"
+            ])
+            .contains("ARM64 checksum: 42")
+    );
+    assert!(
+        project
+            .ok(&[
+                "test",
+                "--target",
+                "aarch64-linux-gnu",
+                "--linkage",
+                "shared"
+            ])
+            .contains("1 passed")
+    );
+}
+
+#[test]
+fn clean_rejects_board_selection_before_removing_outputs() {
+    let p = Project::new("clean-board");
+    p.write("build/debug/bin/host-program", "existing build");
+    let out = p.fails(&["clean", "--board", "mps2-an385"]);
+    assert!(
+        out.contains("--board selects firmware for easypp build or easypp run"),
+        "{out}"
+    );
+    assert!(p.exists("build/debug/bin/host-program"));
+}
+
+#[test]
+fn kernel_build_checks_paths_before_running_make() {
+    let p = Project::temporary("kernel-paths");
+    p.write(
+        "src/kernel-module/sample.c",
+        "module_init(start); module_exit(stop); MODULE_LICENSE(\"GPL\");",
+    );
+    p.write("kernel tree/include/config/auto.conf", "CONFIG_ARM64=y\n");
+    p.write("kernel tree/include/config/kernel.release", "6.12.0\n");
+    let kernel = p.dir.join("kernel tree");
+    let sysroot = p.dir.to_str().unwrap();
+    let output = p.fails(&[
+        "build",
+        "--target",
+        "aarch64-linux-gnu",
+        "--kernel-build",
+        kernel.to_str().unwrap(),
+        "--sysroot",
+        sysroot,
+    ]);
+    assert!(
+        output.contains("Kbuild cannot safely use directory") && output.contains("kernel tree"),
+        "{output}"
+    );
+    assert!(!p.exists("build"));
+}
+
+#[test]
+fn kernel_build_replaces_incomplete_kbuild_outputs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("kernel-recovery");
+    p.write(
+        "src/kernel-module/sample.c",
+        "module_init(start); module_exit(stop); MODULE_LICENSE(\"GPL\");",
+    );
+    p.write("kernel/include/config/auto.conf", "CONFIG_ARM64=y\n");
+    p.write("kernel/include/config/kernel.release", "6.12.0\n");
+    p.write(
+        "tools/make",
+        r#"#!/bin/sh
+set -eu
+for arg do
+    case "$arg" in M=*) stage=${arg#M=} ;; esac
+done
+if [ "$FAIL_KBUILD" = 1 ]; then
+    : >"$stage/incomplete.o"
+    exit 1
+fi
+[ ! -e "$stage/incomplete.o" ]
+: >"$stage/sample.ko"
+printf 'built\n' >>"$stage/reused"
+cp "$stage/reused" kernel-build-calls
+"#,
+    );
+    fs::set_permissions(p.dir.join("tools/make"), fs::Permissions::from_mode(0o755)).unwrap();
+    let original_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools")).chain(std::env::split_paths(&original_path)),
+    )
+    .unwrap();
+    let build = |fail| {
+        Command::new(easypp())
+            .args(["build", "--target", "aarch64-linux-gnu", "--kernel-build"])
+            .arg(p.dir.join("kernel"))
+            .arg("--sysroot")
+            .arg(&p.dir)
+            .current_dir(&p.dir)
+            .env("PATH", &path)
+            .env("FAIL_KBUILD", if fail { "1" } else { "0" })
+            .output()
+            .unwrap()
+    };
+    let failed = build(true);
+    assert!(!failed.status.success() && text(&failed).contains("Kbuild failed"));
+    for _ in 0..2 {
+        let recovered = build(false);
+        assert!(recovered.status.success(), "{}", text(&recovered));
+    }
+    assert_eq!(
+        fs::read_to_string(p.dir.join("kernel-build-calls")).unwrap(),
+        "built\nbuilt\n"
+    );
+}
+
+#[test]
+fn firmware_runs_cpp_constructors_and_allows_custom_startup() {
+    if ![
+        "arm-none-eabi-gcc",
+        "arm-none-eabi-g++",
+        "qemu-system-arm",
+        "timeout",
+    ]
+    .into_iter()
+    .all(have)
+    {
+        return;
+    }
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/firmware-ticker");
+    let project = Project::copy_example(&example);
+    let run_qemu = || {
+        let out = Command::new("timeout")
+            .args(["5s", easypp(), "run", "--board", "mps2-an385"])
+            .current_dir(&project.dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(124), "{}", text(&out));
+        text(&out)
+    };
+    project.ok(&["build", "--board", "mps2-an385"]);
+    let first = run_qemu();
+    assert!(
+        first.contains("startup checks passed") && first.contains("tick\r\n"),
+        "{first}"
+    );
+
+    project.write(
+        "src/firmware/mps2-an385/startup/reset.s",
+        r#"
+        .syntax unified
+        .thumb
+        .section .isr_vector,"a",%progbits
+        .word __stack_top, Reset_Handler
+        .text
+        .global Reset_Handler
+        .thumb_func
+    Reset_Handler:
+        movs r0, #42
+        bl main
+    1:  wfi
+        b 1b
+    "#,
+    );
+    project.write(
+        "src/firmware/mps2-an385/main.cpp",
+        r#"
+        #include "registers.hpp"
+        int main(unsigned marker) {
+            register_at(uart0::baud_divider) = 217;
+            register_at(uart0::control) = uart0::tx_enable;
+            register_at(uart0::data) = marker == 42 ? 'Y' : 'N';
+            return 0;
+        }
+    "#,
+    );
+    project.ok(&["build"]);
+    assert!(run_qemu().starts_with('Y'));
+}

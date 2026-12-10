@@ -1,0 +1,105 @@
+use super::support::*;
+
+#[test]
+fn links_a_chain_of_libraries_in_order() {
+    let p = Project::new("chain");
+    p.write("src/libs/c/c.hpp", "#pragma once\nint c();\n")
+        .write("src/libs/c/c.cpp", "#include \"c.hpp\"\nint c() { return 1; }\n")
+        .write("src/libs/b/b.hpp", "#pragma once\nint b();\n")
+        .write("src/libs/b/b.cpp", "#include \"b.hpp\"\n#include \"c/c.hpp\"\nint b() { return c() + 1; }\n")
+        .write("src/libs/a/a.hpp", "#pragma once\nint a();\n")
+        .write("src/libs/a/a.cpp", "#include \"a.hpp\"\n#include \"b/b.hpp\"\nint a() { return b() + 1; }\n")
+        .write(
+            "src/bin/abc.cpp",
+            "#include \"a/a.hpp\"\n#include <cstdio>\nint main() { std::printf(\"%d\\n\", a()); }\n",
+        );
+    assert!(p.ok(&["info"]).contains("links: a, b, c"));
+    assert!(p.ok(&["run", "abc"]).contains('3'));
+    p.ok(&["build", "--linkage", "shared"]);
+    assert!(p.ok(&["run", "abc", "--linkage", "shared"]).contains('3'));
+    for name in ["a", "b", "c"] {
+        assert!(p.exists(&format!("build/debug/lib/lib{name}.a")));
+        assert!(p.exists(&format!("build/shared/debug/lib/lib{name}.so")));
+    }
+    assert!(p.ok(&["test", "--linkage", "shared"]).contains("1 passed"));
+    let incremental = p.ok(&["build", "--linkage", "shared"]);
+    assert!(!incremental.contains("Compiling") && !incremental.contains("Linking"));
+    p.ok(&["clean", "--linkage", "shared"]);
+    assert!(!p.exists("build/shared"));
+    assert!(p.exists("build/debug/lib/liba.a"));
+}
+
+#[test]
+fn library_headers_need_their_folder() {
+    let p = Project::new("include");
+    p.write(
+        "src/bin/hello.cpp",
+        "#include \"greeting.hpp\"\nint main() { return 0; }\n",
+    );
+    let out = p.fails(&["build"]);
+    assert!(
+        out.contains("write #include \"greeting/greeting.hpp\""),
+        "{out}"
+    );
+}
+
+#[test]
+fn library_cycles_are_errors() {
+    let p = Project::new("cycle");
+    p.write("src/libs/x/x.hpp", "#pragma once\n#include \"y/y.hpp\"\n")
+        .write("src/libs/y/y.hpp", "#pragma once\n#include \"x/x.hpp\"\n");
+    assert!(
+        p.fails(&["build"])
+            .contains("circular dependency between libraries")
+    );
+}
+
+#[test]
+fn skips_includes_for_other_platforms() {
+    let p = Project::new("cond");
+    p.write(
+        "src/bin/hello.cpp",
+        "#ifdef _WIN32\n#include <windows.h>\n#include \"nope/nope.hpp\"\n#endif\nint main() { return 0; }\n",
+    );
+    p.ok(&["build"]);
+}
+
+#[test]
+fn debug_builds_catch_memory_errors() {
+    let p = Project::new("asan");
+    p.write(
+        "src/bin/hello.cpp",
+        "#include <vector>\nint main(int argc, char**) { std::vector<int> v(2); return v.data()[argc + 1]; }\n",
+    );
+    let out = p.fails(&["run"]);
+    assert!(
+        out.contains("AddressSanitizer: heap-buffer-overflow"),
+        "{out}"
+    );
+    // Release builds have no sanitizers.
+    p.ok(&["build", "--release"]);
+}
+
+#[test]
+fn explains_undefined_references() {
+    let p = Project::new("hints");
+    p.write("src/libs/m/m.hpp", "#pragma once\nint twice(int);\n")
+        .write("src/libs/m/m.cpp", "#include \"m.hpp\"\n")
+        .write(
+            "src/bin/hello.cpp",
+            "#include \"m/m.hpp\"\n#include <math.h>\n#include <stdio.h>\nint main() { return twice(1); }\n",
+        );
+    let out = p.fails(&["build"]);
+    assert!(
+        out.contains("is declared in src/libs/m/m.hpp but no .cpp file defines it"),
+        "{out}"
+    );
+    assert!(
+        out.contains("System libraries inferred for this target: <math.h> → -lm."),
+        "{out}"
+    );
+    assert!(
+        out.contains("Headers found without an inferred library: <stdio.h>."),
+        "{out}"
+    );
+}

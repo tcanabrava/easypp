@@ -1,0 +1,283 @@
+use super::support::*;
+
+#[test]
+#[ignore = "requires Qt 6 base development tools"]
+fn qt_designer_form_with_multiline_root_builds() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qt-tasks");
+    let p = Project::copy_example(&example);
+    let form = "src/libs/window/mainwindow.ui";
+    let text = fs::read_to_string(p.dir.join(form)).unwrap();
+    p.write(form, &text.replace("<ui version", "<ui\n version"));
+    p.ok(&["build", "-j4"]);
+    assert!(p.exists("build/debug/bin/tasks"));
+}
+
+#[test]
+#[ignore = "requires Qt 6 declarative development tools and Qt Quick runtime modules"]
+fn qt_qml_resources_build_and_regenerate() {
+    let p = Project::new("qt-qml");
+    p.remove("src");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qt-qml/src");
+    assert!(
+        Command::new("cp")
+            .arg("-R")
+            .arg(example)
+            .arg(&p.dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let source = "src/bin/qml-counter/main.cpp";
+    let main = fs::read_to_string(p.dir.join(source)).unwrap();
+    let checks = r#"    if (!QFile::exists(label_resource) || !QFile::exists(":/custom/Legacy.qml")
+        || QFile::exists(":/Legacy.qml")) {
+        return 1;
+    }
+    QQmlApplicationEngine engine;"#;
+    let main = main.replace("    QQmlApplicationEngine engine;", checks);
+    p.write(
+        source,
+        &format!("#include <QtCore/QFile>\n#include \"labels/labels.hpp\"\n{main}"),
+    );
+    p.write(
+        "src/libs/labels/labels.hpp",
+        "#pragma once\ninline constexpr auto label_resource = \":/libs/labels/Label.qml\";\n",
+    );
+    p.write("src/libs/labels/Label.qml", "import QtQuick\nText {}\n");
+    p.write(
+        "src/bin/qml-counter/Legacy.qml",
+        "import QtQuick\nItem {}\n",
+    );
+    p.write(
+        "src/bin/qml-counter/custom.qrc",
+        "<RCC><qresource prefix=\"/custom\"><file>Legacy.qml</file></qresource></RCC>\n",
+    );
+
+    let run = |command: &Path, args: &[&str]| {
+        let out = Command::new(command)
+            .args(args)
+            .current_dir(&p.dir)
+            .env("QT_QPA_PLATFORM", "offscreen")
+            .env("CC", "clang")
+            .env("CXX", "clang++")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{command:?} {args:?}:\n{}",
+            text(&out)
+        );
+        text(&out)
+    };
+    let build_and_run = || run(Path::new(easypp()), &["run", "--release", "--", "--check"]);
+    assert!(build_and_run().contains("rcc (QML)"));
+    assert!(!build_and_run().contains("rcc (QML)"));
+    p.write(
+        "src/bin/qml-counter/qml/labels.js",
+        "function counterText(count) { return ['Count:', count].join(' ') }\n",
+    );
+    assert!(build_and_run().contains("rcc (QML)"));
+    assert!(!build_and_run().contains("rcc (QML)"));
+
+    if have("cmake") && have("ninja") {
+        p.ok(&["export-cmake"]);
+        run(
+            Path::new("cmake"),
+            &[
+                "-S",
+                ".",
+                "-B",
+                "build-cmake",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ],
+        );
+        run(Path::new("cmake"), &["--build", "build-cmake"]);
+        run(Path::new("./build-cmake/qml-counter"), &["--check"]);
+    }
+}
+
+#[test]
+#[ignore = "requires Qt 6 declarative tools, Qt Quick, and clang-tidy"]
+fn qt_qml_named_module_registers_and_lints_cpp_types() {
+    let p = Project::new("qt-qml-module");
+    p.remove("src");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qt-qml-module/src");
+    assert!(
+        Command::new("cp")
+            .arg("-R")
+            .arg(example)
+            .arg(&p.dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let run = |command: &Path, args: &[&str]| {
+        let out = Command::new(command)
+            .args(args)
+            .current_dir(&p.dir)
+            .env("QT_QPA_PLATFORM", "offscreen")
+            .env("CC", "clang")
+            .env("CXX", "clang++")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{command:?} {args:?}:\n{}",
+            text(&out)
+        );
+        text(&out)
+    };
+    let easypp = Path::new(easypp());
+    let build = || run(easypp, &["run", "--release", "--", "--check"]);
+    assert!(build().contains("qmltyperegistrar"));
+    assert!(!build().contains("Generating"));
+    let header = "src/bin/qml-counter/Counter.hpp";
+    let contents = fs::read_to_string(p.dir.join(header)).unwrap();
+    p.write(
+        header,
+        &contents.replace("QML_ELEMENT", "QML_NAMED_ELEMENT(Counter)"),
+    );
+    assert!(build().contains("qmltyperegistrar"));
+    assert!(run(easypp, &["lint", "--release"]).contains("QML in qml-counter"));
+    if have("cmake") && have("ninja") {
+        p.ok(&["export-cmake"]);
+        run(
+            Path::new("cmake"),
+            &[
+                "-S",
+                ".",
+                "-B",
+                "build-cmake",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ],
+        );
+        run(Path::new("cmake"), &["--build", "build-cmake"]);
+        run(Path::new("./build-cmake/qml-counter"), &["--check"]);
+    }
+    let main = "src/bin/qml-counter/qml/Main.qml";
+    let contents = fs::read_to_string(p.dir.join(main)).unwrap();
+    p.write(
+        main,
+        &contents.replace("counter.value", "counter.missingProperty"),
+    );
+    let diagnostics = p.fails(&["lint", "--release"]);
+    assert!(
+        diagnostics.contains("src/bin/qml-counter/qml/Main.qml"),
+        "{diagnostics}"
+    );
+    assert!(diagnostics.contains("missingProperty"), "{diagnostics}");
+
+    p.write(main, &format!("import Easypp.Fixture.Missing\n{contents}"));
+    let out = Command::new(easypp)
+        .args(["run", "--release", "--", "--check"])
+        .current_dir(&p.dir)
+        .env("QT_QPA_PLATFORM", "offscreen")
+        .env_remove("QT_FORCE_STDERR_LOGGING")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let diagnostics = text(&out);
+    assert!(
+        diagnostics.contains("module \"Easypp.Fixture.Missing\" is not installed"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("QML module 'Easypp.Fixture.Missing' was unavailable at runtime"),
+        "{diagnostics}"
+    );
+    assert!(diagnostics.contains("QML_IMPORT_PATH"), "{diagnostics}");
+}
+
+/// Exercises real KConfig output, including its generated Q_OBJECT class,
+/// transitive library headers, schema edits and recovery of either output.
+
+#[test]
+#[ignore = "requires Qt6 and KDE Frameworks 6 development tools"]
+fn kde_kconfig_incremental_build() {
+    let p = Project::new("kconfig");
+    p.write(
+        "src/libs/prefs/options.kcfgc",
+        "File=options.kcfg\nClassName=Options\nSingleton=true\nGenerateProperties=true\n",
+    );
+    let schema = |n| {
+        format!(
+            r#"<?xml version="1.0"?><kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"><kcfgfile name="easypp-test"/><group name="General"><entry name="Count" type="Int"><default>{n}</default></entry></group></kcfg>"#
+        )
+    };
+    p.write("src/libs/prefs/options.kcfg", &schema(7));
+    p.write(
+        "src/libs/prefs/prefs.h",
+        "#pragma once\n#include \"options.h\"\nint count();\n",
+    );
+    p.write(
+        "src/libs/prefs/prefs.cpp",
+        "#include \"prefs.h\"\nint count() { return Options::count(); }\n",
+    );
+    p.write("src/bin/check.cpp", "#include <QCoreApplication>\n#include <cstdlib>\n#include \"prefs/prefs.h\"\nint main(int argc, char **argv) { QCoreApplication app(argc, argv); return count() == std::atoi(argv[1]) ? 0 : 1; }\n");
+    let first = p.ok(&["run", "check", "--", "7"]);
+    assert!(first.contains("kconfig"), "{first}");
+    assert!(!p.ok(&["build"]).contains("Generating"));
+    p.write("src/libs/prefs/options.kcfg", &schema(9));
+    assert!(p.ok(&["run", "check", "--", "9"]).contains("Generating"));
+    p.remove("build/debug/gen/libs/prefs/options.h");
+    assert!(p.ok(&["run", "check", "--", "9"]).contains("Generating"));
+    p.remove("build/debug/gen/libs/prefs/options.cpp");
+    assert!(p.ok(&["run", "check", "--", "9"]).contains("Generating"));
+    p.write(
+        "src/libs/prefs/options.kcfgc",
+        "File=missing.kcfg\nClassName=Options\n",
+    );
+    assert!(p.fails(&["build"]).contains("does not exist"));
+}
+
+#[test]
+#[ignore = "requires GLib development tools"]
+fn glib_resources_build_and_regenerate() {
+    let p = Project::new("glib-resources");
+    p.remove("src/bin/hello.cpp");
+    p.write("src/bin/check/app.gresource.xml",
+        "<gresources><gresource prefix=\"/demo\"><file>message &amp; data.txt</file></gresource></gresources>\n");
+    let resource = "src/bin/check/message & data.txt";
+    p.write(resource, &"a".repeat(6_000));
+    p.write(
+        "src/bin/check/main.c",
+        r#"
+#include <gio/gio.h>
+int main(void) {
+    GBytes *bytes = g_resources_lookup_data("/demo/message & data.txt", 0, NULL);
+    if (!bytes) return 1;
+    g_bytes_unref(bytes);
+    return 0;
+}
+"#,
+    );
+    assert!(p.ok(&["run", "check"]).contains("glib-compile-resources"));
+    assert!(!p.ok(&["build"]).contains("Generating"));
+    p.write(resource, &"b".repeat(6_000));
+    assert!(p.ok(&["run", "check"]).contains("glib-compile-resources"));
+    assert!(!p.ok(&["build"]).contains("Generating"));
+
+    if have("cmake") && have("ninja") {
+        p.ok(&["export-cmake"]);
+        let cmake = |args: &[&str]| {
+            let out = Command::new("cmake")
+                .args(args)
+                .current_dir(&p.dir)
+                .env("CC", "clang")
+                .env("CXX", "clang++")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "cmake {args:?}:\n{}", text(&out));
+            text(&out)
+        };
+        cmake(&["-S", ".", "-B", "build-cmake", "-G", "Ninja"]);
+        assert!(cmake(&["--build", "build-cmake"]).contains("Generating"));
+        assert!(!cmake(&["--build", "build-cmake"]).contains("Generating"));
+        p.write(resource, &"c".repeat(6_000));
+        assert!(cmake(&["--build", "build-cmake"]).contains("Generating"));
+    }
+}

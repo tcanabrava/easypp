@@ -1,0 +1,95 @@
+use super::support::*;
+
+#[test]
+fn refuses_sudo_before_touching_the_project() {
+    let p = Project::temporary("refuse-sudo");
+    for (marker, value) in [
+        ("SUDO_UID", "1000"),
+        ("SUDO_USER", "builder"),
+        ("SUDO_COMMAND", "easypp new created"),
+    ] {
+        let output = Command::new(easypp())
+            .args(["new", "created"])
+            .current_dir(p.dir.parent().unwrap())
+            .env_remove("SUDO_UID")
+            .env_remove("SUDO_USER")
+            .env_remove("SUDO_COMMAND")
+            .env(marker, value)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(text(&output).contains("easypp does not run through sudo"));
+        assert!(!p.dir.parent().unwrap().join("created").exists());
+    }
+}
+
+#[test]
+fn help_exposes_nested_commands_and_command_specific_options() {
+    let p = Project::new("help");
+    assert!(p.ok(&[]).contains("easypp help deps add"));
+    let dependencies = p.ok(&["deps", "--help"]);
+    assert!(dependencies.contains("add") && dependencies.contains("install"));
+    let add = p.ok(&["help", "deps", "add"]);
+    assert!(add.contains("<NAME/VERSION>") && add.contains("--build-missing"));
+    assert!(p.ok(&["test", "--help"]).contains("--timeout"));
+    assert!(!p.ok(&["run", "--help"]).contains("--timeout"));
+    assert!(p.fails(&["build", "-j0"]).contains("0"));
+}
+
+#[test]
+fn new_project_builds_runs_and_tests() {
+    let p = Project::new("new");
+    assert!(p.ok(&["run"]).contains("Hello, world!"));
+    assert!(p.ok(&["test"]).contains("1 passed; 0 failed"));
+    assert!(p.exists("compile_commands.json"));
+    assert!(p.exists(".clang-format") && p.exists(".clang-tidy"));
+    assert!(p.ok(&["--version"]).starts_with("easypp "));
+}
+
+#[test]
+fn beginner_assignment_walkthrough() {
+    let p = Project::temporary("beginner");
+    p.write(
+        "src/bin/main.cpp",
+        "#include <iostream>\nint main() { std::cout << 42 << '\\n'; }\n",
+    );
+    assert!(p.ok(&["run"]).contains("42"));
+
+    p.write(
+        "src/libs/score/score.hpp",
+        "#pragma once\nint score(int points);\n",
+    );
+    p.write(
+        "src/bin/main.cpp",
+        "#include <iostream>\n#include \"score.hpp\"\nint main() { std::cout << score(21) << '\\n'; }\n",
+    );
+    let missing = p.fails(&["run"]);
+    assert!(missing.contains("fatal error"), "{missing}");
+    assert!(missing.contains("include it with its folder"), "{missing}");
+
+    p.write(
+        "src/bin/main.cpp",
+        "#include <iostream>\n#include \"score/score.hpp\"\nint main() { std::cout << score(21) << '\\n'; }\n",
+    );
+    let undefined = p.fails(&["run"]);
+    assert!(
+        undefined.contains("src/libs/score/score.hpp but no .cpp file defines it"),
+        "{undefined}"
+    );
+    assert!(
+        undefined.contains("Project libraries selected for this target: score."),
+        "{undefined}"
+    );
+    assert!(undefined.contains("--verbose"), "{undefined}");
+
+    p.write(
+        "src/libs/score/score.cpp",
+        "#include \"score.hpp\"\nint score(int points) { return points * 2; }\n",
+    );
+    p.write(
+        "src/tests/score_test.cpp",
+        "#include \"score/score.hpp\"\nint main() { return score(21) == 42 ? 0 : 1; }\n",
+    );
+    assert!(p.ok(&["run"]).contains("42"));
+    assert!(p.ok(&["test"]).contains("1 passed; 0 failed"));
+}

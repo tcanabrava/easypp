@@ -1,0 +1,103 @@
+use super::support::*;
+
+#[test]
+fn clean_waits_for_the_project_writer_lock() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let p = Project::new("project-lock");
+    p.write("build/debug/marker", "build in progress");
+    let held = fs::File::open(&p.dir).unwrap();
+    held.lock().unwrap();
+    let mut clean = Command::new(easypp())
+        .arg("clean")
+        .current_dir(p.dir.join("src/bin"))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(clean.stderr.take().unwrap());
+    let mut message = String::new();
+    stderr.read_line(&mut message).unwrap();
+    assert!(
+        message.contains("for another easypp operation"),
+        "{message}"
+    );
+    assert!(p.exists("build/debug/marker"));
+    drop(held);
+    assert!(clean.wait().unwrap().success());
+    assert!(!p.exists("build"));
+}
+
+#[test]
+fn a_compiler_keeps_the_lock_when_easypp_is_killed() {
+    use std::fs::TryLockError;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let p = Project::new("interrupted-writer");
+    p.remove("src");
+    p.write("src/bin/hello.c", "int main(void) { return 0; }\n");
+    let compiler = Command::new("sh")
+        .args(["-c", "command -v clang"])
+        .output()
+        .unwrap();
+    assert!(compiler.status.success());
+    let compiler = std::str::from_utf8(&compiler.stdout).unwrap().trim();
+    p.write(
+        "tools/clang",
+        r#"#!/bin/sh
+for arg do
+    if [ "$arg" = -c ]; then
+        : >compiler-started
+        tries=0
+        while [ ! -e compiler-release ] && [ "$tries" -lt 1500 ]; do
+            sleep .02
+            tries=$((tries + 1))
+        done
+        exit 1
+    fi
+done
+exec "$REAL_CLANG" "$@"
+"#,
+    );
+    fs::set_permissions(p.dir.join("tools/clang"), fs::Permissions::from_mode(0o755)).unwrap();
+    let original_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools")).chain(std::env::split_paths(&original_path)),
+    )
+    .unwrap();
+    let log = fs::File::create(p.dir.join("interrupted.log")).unwrap();
+    let mut build = Command::new(easypp())
+        .args(["build", "--release"])
+        .current_dir(&p.dir)
+        .env("PATH", path)
+        .env("REAL_CLANG", compiler)
+        .stderr(Stdio::from(log))
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let compiler_reported_progress = || {
+        fs::read_to_string(p.dir.join("interrupted.log"))
+            .unwrap_or_default()
+            .contains("still producing build/release/obj/bin/hello.c.o")
+    };
+    while !compiler_reported_progress()
+        && build.try_wait().unwrap().is_none()
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    build.kill().unwrap();
+    build.wait().unwrap();
+    let competing_writer = fs::File::open(&p.dir).unwrap();
+    let acquired = competing_writer.try_lock();
+    p.write("compiler-release", "");
+    assert!(
+        p.exists("compiler-started") && compiler_reported_progress(),
+        "{}",
+        fs::read_to_string(p.dir.join("interrupted.log")).unwrap()
+    );
+    assert!(matches!(acquired, Err(TryLockError::WouldBlock)));
+    p.ok(&["clean"]);
+}

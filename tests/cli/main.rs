@@ -1,0 +1,28 @@
+//! End-to-end tests: each one creates a project in a temporary folder and
+//! drives the real `easypp` binary. They need clang (with its sanitizer
+//! runtimes); `export_cmake_builds` also needs cmake and ninja.
+//!
+//! `cargo test` also builds and tests every example.
+//! See the CI workflow for the additional dependencies.
+
+#![cfg(not(miri))] // The CLI suite spawns native executables.
+
+mod beginner;
+mod build_selection;
+mod conan;
+mod cuda;
+mod desktop;
+mod doctor;
+mod easybuild;
+mod editor_tools;
+mod examples;
+mod hpc;
+mod incremental;
+mod libraries;
+mod modules;
+mod platforms;
+mod reports;
+mod slurm;
+mod support;
+mod test_runner;
+mod writers;

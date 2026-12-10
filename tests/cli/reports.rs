@@ -1,0 +1,296 @@
+use super::support::*;
+
+#[test]
+fn build_report_records_the_selected_package_and_compiler() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("build-report");
+    p.write(
+        "src/bin/main.cpp",
+        "#include <reportfixture.h>\nint main() { return VALUE != 42; }\n",
+    );
+    p.write("fixture/include/reportfixture.h", "#define VALUE 42\n");
+    p.write(
+        "fixture/pkgconfig/reportfixture.pc",
+        "Name: reportfixture\nDescription: build report fixture\nVersion: 1.2.3\nCflags: -I${pcfiledir}/../include\n",
+    );
+    let build = |args: &[&str]| {
+        let output = Command::new(easypp())
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_PATH", p.dir.join("fixture/pkgconfig"))
+            .env_remove("LMOD_CMD")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+    };
+    let report_path = "build/release/build-report.json";
+    build(&["build", "--release"]);
+    assert!(!p.exists(report_path));
+    build(&["build", "--release", "--report"]);
+    let first = fs::read_to_string(p.dir.join(report_path)).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["profile"], "release");
+    assert_eq!(report["programs"][0]["name"], "main");
+    assert_eq!(report["programs"][0]["dependencies"][0], "reportfixture");
+    let package = &report["dependencies"][0];
+    assert_eq!(package["provider"], "pkg-config");
+    assert_eq!(package["version"], "1.2.3");
+    assert!(
+        package["metadata"]
+            .as_str()
+            .unwrap()
+            .ends_with("/fixture/pkgconfig/reportfixture.pc")
+    );
+    assert!(
+        report["compilers"]["cpp"]["version"]
+            .as_str()
+            .is_some_and(|version| !version.is_empty())
+    );
+    build(&["build", "--release", "--report"]);
+    assert_eq!(fs::read_to_string(p.dir.join(report_path)).unwrap(), first);
+}
+
+#[test]
+fn frozen_build_checks_a_relocated_report_before_compiling() {
+    if !have("pkg-config") {
+        return;
+    }
+    let original = Project::temporary("frozen-original");
+    let moved = Project::temporary("frozen-moved");
+    let source = "src/bin/main.cpp";
+    let pc = "fixture/pkgconfig/frozenfixture.pc";
+    let package = |version| {
+        format!(
+            "Name: frozenfixture\nDescription: frozen fixture\nVersion: {version}\nCflags: -I${{pcfiledir}}/../include\n"
+        )
+    };
+    for project in [&original, &moved] {
+        project.write(
+            source,
+            "#include <frozenfixture.h>\nint main() { return VALUE != 42; }\n",
+        );
+        project.write("fixture/include/frozenfixture.h", "#define VALUE 42\n");
+        project.write(pc, &package("1.2.3"));
+    }
+    let command = |project: &Project| {
+        let mut command = Command::new(easypp());
+        command
+            .args(["build", "--release"])
+            .current_dir(&project.dir)
+            .env("PKG_CONFIG_PATH", project.dir.join("fixture/pkgconfig"))
+            .env_remove("LMOD_CMD")
+            .env_remove("LOADEDMODULES");
+        command
+    };
+    let output = command(&original).arg("--report").output().unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    fs::copy(
+        original.dir.join("build/release/build-report.json"),
+        moved.dir.join("expected.json"),
+    )
+    .unwrap();
+    moved.write("hpc.conf", "[lmod]\nmodules = [\"../invalid-module\"]\n");
+    let frozen = || {
+        command(&moved)
+            .current_dir(moved.dir.join("src/bin"))
+            .env("LMOD_CMD", "/missing-lmod")
+            .args(["--frozen", "../../expected.json"])
+            .output()
+            .unwrap()
+    };
+    let output = frozen();
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        fs::read_to_string(moved.dir.join("hpc.conf")).unwrap(),
+        "[lmod]\nmodules = [\"../invalid-module\"]\n"
+    );
+
+    moved.write(source, "#include <frozenfixture.h>\nint main() { # }\n");
+    moved.write(pc, &package("1.2.4"));
+    let output = frozen();
+    let diagnostics = text(&output);
+    assert!(!output.status.success(), "{diagnostics}");
+    assert!(
+        diagnostics.contains("dependencies[0].version differs"),
+        "{diagnostics}"
+    );
+    assert!(!diagnostics.contains("Compiling"), "{diagnostics}");
+
+    moved.write("conanfile.txt", "[requires]\nzlib/1.3.1\n");
+    let output = frozen();
+    let diagnostics = text(&output);
+    assert!(!output.status.success(), "{diagnostics}");
+    assert!(
+        diagnostics.contains("frozen build: Conan metadata is missing"),
+        "{diagnostics}"
+    );
+    assert!(
+        !diagnostics.contains("Installing Conan dependencies"),
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn frozen_tests_check_the_test_build_before_execution() {
+    let p = Project::temporary("frozen-tests");
+    p.write("src/bin/check.cpp", "int main() { return 0; }\n");
+    p.write(
+        "src/tests/check.cpp",
+        "#include <cstdio>\nint main() { auto *file = std::fopen(\"test-ran\", \"w\"); return file ? std::fclose(file) : 1; }\n",
+    );
+    p.write("src/tests/other.cpp", "int main() { return 0; }\n");
+    p.write("src/tests/fixture.txt", "expected input\n");
+    let program_report = "build/release/build-report.json";
+    let test_report = "build/release/test-build-report.json";
+    p.ok(&["build", "--release", "--report"]);
+    assert!(!p.exists(test_report));
+    p.ok(&["test", "check", "--release", "--report"]);
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.dir.join(test_report)).unwrap()).unwrap();
+    assert_eq!(report["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(report["tests"][0]["name"], "check");
+    assert_eq!(
+        report["test_files"]["src/tests/fixture.txt"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert!(p.exists("test-ran"));
+    p.remove("test-ran");
+
+    for (filter, reference, diagnostic) in [
+        ("check", program_report, "report is missing test_files"),
+        ("other", test_report, "tests[0].name differs"),
+        ("missing", test_report, "no tests found matching 'missing'"),
+    ] {
+        let output = p.run(&["test", filter, "--release", "--frozen", reference]);
+        let diagnostics = text(&output);
+        assert!(!output.status.success(), "{diagnostics}");
+        assert!(diagnostics.contains(diagnostic), "{diagnostics}");
+        assert!(!diagnostics.contains("Compiling"), "{diagnostics}");
+        assert!(!p.exists("test-ran"));
+    }
+
+    p.write("src/tests/fixture.txt", "changed input\n");
+    let diagnostics = p.fails(&["test", "check", "--release", "--frozen", test_report]);
+    assert!(
+        diagnostics.contains("test_files.src/tests/fixture.txt differs"),
+        "{diagnostics}"
+    );
+    assert!(!diagnostics.contains("Compiling"), "{diagnostics}");
+    assert!(!p.exists("test-ran"));
+    p.write("src/tests/fixture.txt", "expected input\n");
+
+    let output = p.ok(&["test", "check", "--release", "--frozen", test_report]);
+    assert!(output.contains("1 passed; 0 failed"), "{output}");
+    assert!(p.exists("test-ran"));
+}
+
+#[test]
+fn frozen_tests_require_the_recorded_arguments_and_timeout() {
+    let p = Project::temporary("frozen-test-invocation");
+    p.write(
+        "src/tests/check.cpp",
+        "#include <cstdio>\n#include <cstring>\nint main(int argc, char **argv) { if (argc != 2 || std::strcmp(argv[1], \"expected value\")) return 1; auto *file = std::fopen(\"test-ran\", \"w\"); return file ? std::fclose(file) : 1; }\n",
+    );
+    p.ok(&[
+        "test",
+        "--release",
+        "--report",
+        "--timeout",
+        "4",
+        "--",
+        "expected value",
+    ]);
+    assert!(p.exists("test-ran"));
+    p.remove("test-ran");
+    let reference = "build/release/test-build-report.json";
+    for (timeout, argument, field) in [
+        ("5", "expected value", "test_invocation.timeout_seconds"),
+        ("4", "different value", "test_invocation.arguments[0]"),
+    ] {
+        let output = p.fails(&[
+            "test",
+            "--release",
+            "--frozen",
+            reference,
+            "--timeout",
+            timeout,
+            "--",
+            argument,
+        ]);
+        assert!(output.contains(&format!("{field} differs")), "{output}");
+        assert!(!output.contains("Compiling"), "{output}");
+        assert!(!p.exists("test-ran"));
+    }
+
+    p.ok(&[
+        "test",
+        "--release",
+        "--frozen",
+        reference,
+        "--timeout",
+        "4",
+        "--",
+        "expected value",
+    ]);
+    assert!(p.exists("test-ran"));
+}
+
+#[test]
+fn test_results_record_setup_and_build_errors() {
+    let p = Project::temporary("test-results-errors");
+    p.write("src/tests/check.cpp", "int main() { # }\n");
+    for (args, path, phase, message) in [
+        (
+            &[
+                "test",
+                "--frozen",
+                "missing.json",
+                "--results",
+                "setup.json",
+            ][..],
+            "setup.json",
+            "setup",
+            "cannot read frozen build report",
+        ),
+        (
+            &["test", "--release", "--results", "build.json"][..],
+            "build.json",
+            "build",
+            "failed to compile",
+        ),
+    ] {
+        let output = p.fails(args);
+        assert!(output.contains(message), "{output}");
+        assert!(!output.contains("running 1 test"), "{output}");
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(p.dir.join(path)).unwrap()).unwrap();
+        assert_eq!(report["status"], "error");
+        assert_eq!(report["passed"], false);
+        assert_eq!(report["error"]["phase"], phase);
+        assert!(
+            report["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(message)
+        );
+        assert_eq!(report["tests"], serde_json::json!([]));
+
+        let markdown = format!("{phase}.md");
+        let mut args = args.to_vec();
+        *args.last_mut().unwrap() = &markdown;
+        p.fails(&args);
+        let feedback = fs::read_to_string(p.dir.join(markdown)).unwrap();
+        assert!(feedback.contains(&format!("**Error during {phase}**")));
+        assert!(
+            feedback
+                .lines()
+                .any(|line| line.starts_with("    ") && line.contains(message))
+        );
+    }
+}
