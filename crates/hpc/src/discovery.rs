@@ -60,6 +60,7 @@ pub(super) fn resolve(
     environment: Environment,
     executables: &ExecutableSelection,
     verbose: bool,
+    provision: bool,
 ) -> Result<(Environment, Vec<String>), String> {
     let requirements = requirements::for_project(root, crate::slurm::uses_pmix(), executables);
     if requirements.is_empty() {
@@ -274,8 +275,14 @@ pub(super) fn resolve(
             if let Some(message) = ambiguity {
                 return Err(message);
             }
+            if !provision && !absent.is_empty() {
+                trace(
+                    verbose,
+                    format_args!("EasyBuild provisioning is disabled by --no-provision"),
+                );
+            }
             let mut installed = None;
-            if let Ok(easybuild) = EasyBuild::new(&active, root) {
+            if provision && let Ok(easybuild) = EasyBuild::new(&active, root) {
                 for index in absent {
                     let requirement = &requirements[index];
                     trace(
@@ -338,7 +345,11 @@ pub(super) fn resolve(
             }
             let Some(installed) = installed else {
                 if let Some(message) = unavailable {
-                    return Err(message);
+                    return Err(if provision {
+                        message
+                    } else {
+                        format!("{message}\nEasyBuild provisioning is disabled by --no-provision.")
+                    });
                 }
                 break;
             };

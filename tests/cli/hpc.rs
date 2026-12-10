@@ -74,9 +74,10 @@ touch "$EASYBUILD_PREFIX/modules/all/provisioned"
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let run = |expected| {
+    let run = |expected, extra: &[&str]| {
         Command::new(easypp())
             .args(["run", "--release"])
+            .args(extra)
             .current_dir(&p.dir)
             .env("LMOD_CMD", p.dir.join("tools/lmod"))
             .env("PATH", &path)
@@ -89,16 +90,16 @@ touch "$EASYBUILD_PREFIX/modules/all/provisioned"
             .output()
             .unwrap()
     };
-    let first = run(1);
+    let first = run(1, &["--no-provision"]);
     assert!(first.status.success(), "{}", text(&first));
     let generated = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
     assert!(generated.contains("modules = ["), "{generated}");
-    let replayed = run(1);
+    let replayed = run(1, &["--no-provision"]);
     assert!(replayed.status.success(), "{}", text(&replayed));
 
     let edited = "# use a different installation\n[lmod]\nmodules = [\"mpi/OpenMPI/2\"]\n";
     p.write("hpc.conf", edited);
-    let replayed = run(2);
+    let replayed = run(2, &[]);
     assert!(replayed.status.success(), "{}", text(&replayed));
     assert_eq!(fs::read_to_string(p.dir.join("hpc.conf")).unwrap(), edited);
 
@@ -106,17 +107,22 @@ touch "$EASYBUILD_PREFIX/modules/all/provisioned"
         "hpc.conf",
         "[lmod]\nmodules = [\"mpi/OpenMPI/3\"]\n\n[easybuild]\nrecipes = [\"OpenMPI-3.eb\"]\n",
     );
-    for _ in 0..2 {
-        let provisioned = run(2);
-        assert!(provisioned.status.success(), "{}", text(&provisioned));
-    }
+    let blocked = run(2, &["--no-provision"]);
+    assert!(!blocked.status.success(), "{}", text(&blocked));
+    assert!(text(&blocked).contains("EasyBuild provisioning is disabled by --no-provision"));
+    assert!(!p.exists("easybuild-calls"));
+
+    let provisioned = run(2, &[]);
+    assert!(provisioned.status.success(), "{}", text(&provisioned));
+    let reused = run(2, &["--no-provision"]);
+    assert!(reused.status.success(), "{}", text(&reused));
     assert_eq!(
         fs::read_to_string(p.dir.join("easybuild-calls")).unwrap(),
         "dry-run\ninstall\n"
     );
 
     p.write("hpc.conf", "[lmod]\nmodules = [\"../unsafe\"]\n");
-    let invalid = run(2);
+    let invalid = run(2, &[]);
     assert!(!invalid.status.success());
     assert!(text(&invalid).contains("hpc.conf: invalid Lmod module name"));
 }

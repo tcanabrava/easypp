@@ -105,6 +105,9 @@ fn needs_install(root: &Path) -> Result<bool, String> {
 }
 
 pub fn ensure_installed(root: &Path, opts: &Options) -> Result<(), String> {
+    if !opts.provision {
+        return require_installed(root, opts);
+    }
     if needs_install(root)? {
         ui::status(
             "Installing",
@@ -118,14 +121,24 @@ pub fn ensure_installed(root: &Path, opts: &Options) -> Result<(), String> {
 pub fn require_installed(root: &Path, opts: &Options) -> Result<(), String> {
     if needs_install(root)? {
         let release = if opts.release { " --release" } else { "" };
+        let disabled = if opts.provision {
+            ""
+        } else {
+            "Provisioning is disabled by --no-provision. "
+        };
         return Err(format!(
-            "Conan metadata is missing or out of date. Run `easypp deps install{release}`."
+            "{disabled}Conan metadata is missing or out of date. Run `easypp deps install{release}`."
         ));
     }
     Ok(())
 }
 
 pub fn install(requested: &[String], flags: &[String], opts: &Options) -> Result<(), String> {
+    if !opts.provision {
+        return Err(
+            "The deps command installs packages and cannot be used with --no-provision.".into(),
+        );
+    }
     if requested.iter().any(|r| {
         r.split_once('/')
             .is_none_or(|(name, version)| name.is_empty() || version.is_empty())

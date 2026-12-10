@@ -262,7 +262,7 @@ fn run_action(
             Actions::Build { .. } | Actions::Run(_) | Actions::Test(_) | Actions::Debug(_)
         )
     {
-        hpc::resolve(&root, &executables, opts.verbose)?;
+        hpc::resolve(&root, &executables, opts.verbose, opts.provision)?;
     }
     std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
 

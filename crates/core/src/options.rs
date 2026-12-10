@@ -17,6 +17,8 @@ pub struct Options {
     pub verbose: bool,
     /// Use `build/easypp.db` to skip re-detection and re-scanning.
     pub cache: bool,
+    /// Allow easypp to install missing dependencies.
+    pub provision: bool,
     /// AddressSanitizer + UndefinedBehaviorSanitizer in debug builds.
     pub sanitize: bool,
     pub shared: bool,
@@ -34,6 +36,7 @@ impl Default for Options {
             jobs: std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
             verbose: false,
             cache: cfg!(unix),
+            provision: true,
             sanitize: cfg!(target_os = "linux"),
             shared: false,
             cross: None,

@@ -34,6 +34,9 @@ pub struct BuildArgs {
     /// Ignore the discovery cache for this invocation.
     #[arg(long, global = true)]
     no_cache: bool,
+    /// Use installed dependencies and modules without provisioning Conan or EasyBuild packages.
+    #[arg(long, global = true)]
+    no_provision: bool,
     /// Disable AddressSanitizer and UBSan in Debug builds.
     #[arg(long, global = true)]
     no_sanitize: bool,
@@ -75,6 +78,7 @@ impl TryFrom<BuildArgs> for Options {
         }
         options.verbose = args.verbose;
         options.cache &= !args.no_cache;
+        options.provision = !args.no_provision;
         options.sanitize &= !args.no_sanitize;
         options.shared = matches!(args.linkage, Linkage::Shared);
         options.board = args.board;
@@ -109,7 +113,7 @@ pub enum Actions {
     Init,
     /// Compile the project's libraries and executables.
     #[command(
-        after_help = "Example: easypp build --release -j4\n\nMissing or stale Conan dependencies are installed automatically except with --frozen."
+        after_help = "Example: easypp build --release -j4\n\nMissing or stale Conan dependencies are installed automatically except with --no-provision or --frozen."
     )]
     Build {
         #[command(flatten)]

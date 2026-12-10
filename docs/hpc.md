@@ -106,6 +106,11 @@ for the active toolchain when the dry run has only that recipe to install.
 Use an explicit recipe in `hpc.conf` to choose between versions or install
 additional missing dependencies.
 
+Pass `--no-provision` on clusters where packages are provisioned separately.
+Easypp can still discover and load installed modules, including modules under
+the EasyBuild prefix. If replaying `hpc.conf` needs a missing module, install
+it separately before retrying.
+
 Use `easypp build --verbose` or `easypp run --verbose` to see which Lmod
 candidates were tried, why a candidate was rejected, and when discovery
 falls back to EasyBuild. Failed header probes include a short compiler or

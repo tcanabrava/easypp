@@ -293,6 +293,13 @@ so use automatic dependency installation with projects and remotes you trust.
 Use `easypp deps install --release` to install explicitly, with `--build-missing`
 if needed.
 
+For a prepared classroom or CI environment, run `easypp build --no-provision`
+or pass the same flag to `run` or `test`. Easypp uses existing Conan metadata
+for the selected profile and stops with an install command if that metadata
+is missing or stale. The flag also disables Conan bootstrapping and EasyBuild
+provisioning. It can be used independently of `--frozen` and still allows
+loading installed Lmod modules.
+
 Use ordinary includes such as `#include <zlib.h>`. Conan generates pkg-config
 metadata under `build/conan/release/`. Omitting `--release` selects a separate
 Debug installation from the same manifest. The manifest pins direct
