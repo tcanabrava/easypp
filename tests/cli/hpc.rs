@@ -261,6 +261,7 @@ esac
             .unwrap()
     };
     let run = || invoke(&["run", "--release"]);
+    p.write("hpc.conf", "# Keep this comment\n[lmod]\nmodules = []\n");
     let output = invoke(&["run", "--release", "--verbose"]);
     assert!(output.status.success(), "{}", text(&output));
     let diagnostics = text(&output);
@@ -273,6 +274,7 @@ esac
         assert!(diagnostics.contains(line), "{diagnostics}");
     }
     let recorded = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
+    assert!(recorded.contains("# Keep this comment"), "{recorded}");
     assert!(recorded.contains("io/Archive/1"), "{recorded}");
     assert!(recorded.contains("math/Transform/1"), "{recorded}");
     assert!(!recorded.contains("math/Transform/2"), "{recorded}");

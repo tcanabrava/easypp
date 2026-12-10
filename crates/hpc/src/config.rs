@@ -86,6 +86,9 @@ impl Config {
             ("lmod", "modules", &self.lmod.modules),
             ("easybuild", "recipes", &self.easybuild.recipes),
         ] {
+            if additions.is_empty() {
+                continue;
+            }
             let table = document
                 .entry(section)
                 .or_insert(Item::Table(Table::new()))

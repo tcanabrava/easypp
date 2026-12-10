@@ -131,15 +131,7 @@ pub fn record(root: &Path) -> Result<(), String> {
         ..Config::default()
     };
     let path = root.join(CONFIG);
-    let (content, replace) = if config.easybuild.recipes.is_empty() {
-        (
-            toml::to_string_pretty(&config)
-                .map_err(|error| format!("cannot serialize {CONFIG}: {error}"))?,
-            false,
-        )
-    } else {
-        config.merge_discovery(&path)?
-    };
+    let (content, replace) = config.merge_discovery(&path)?;
     match generated::publish(&path, &content, replace) {
         Ok(()) => ui::status("Wrote", CONFIG),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
