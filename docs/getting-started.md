@@ -44,6 +44,10 @@ Run `easypp test`. A test passes when its program returns zero. If the
 toolchain itself fails, use `easypp doctor`. To inspect a failed build
 command, rerun it with `--verbose`.
 
+Use `easypp test --list` to see the test executables without compiling.
+`easypp test score --list` previews the same name filter used by
+`easypp test score`.
+
 ## Grading an assignment
 
 Use the score assignment above as a reference solution. Give students the

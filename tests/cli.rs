@@ -340,6 +340,49 @@ fn help_exposes_nested_commands_and_command_specific_options() {
 }
 
 #[test]
+fn list_tests_previews_the_filter_without_preparing_a_build() {
+    let p = Project::temporary("list-tests");
+    p.write("src/tests/alpha.c", "int main(void) { return 0; }\n");
+    p.write(
+        "src/tests/group/check.cpp",
+        "#include <missing_dependency_header.h>\nint main() { return 0; }\n",
+    );
+    p.write("src/tests/group/helper.h", "");
+    p.write("src/tests/support/fixture.txt", "test data\n");
+    p.write("conanfile.txt", "[requires]\nmissing-package/1.0\n");
+    let list = |args: &[&str]| {
+        Command::new(easypp())
+            .args(["test", "--list"])
+            .args(args)
+            .current_dir(p.dir.join("src/tests/group"))
+            .env("CC", "/missing-compiler")
+            .env("CXX", "/missing-compiler")
+            .output()
+            .unwrap()
+    };
+    let output = list(&[]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(output.stdout, b"alpha\ngroup\n");
+    let output = list(&["rou"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(output.stdout, b"group\n");
+    let output = list(&["missing"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(output.stdout.is_empty());
+    assert!(text(&output).contains("no tests found matching 'missing'"));
+    let output = list(&["--report"]);
+    assert!(!output.status.success());
+    assert!(text(&output).contains("cannot be used with"));
+    assert!(!p.exists("build"));
+    assert!(!p.exists("compile_commands.json"));
+
+    p.write("src/tests/alpha.cpp", "int main() { return 0; }\n");
+    let output = list(&[]);
+    assert!(!output.status.success());
+    assert!(text(&output).contains("would both produce an executable named 'alpha'"));
+}
+
+#[test]
 fn new_project_builds_runs_and_tests() {
     let p = Project::new("new");
     assert!(p.ok(&["run"]).contains("Hello, world!"));

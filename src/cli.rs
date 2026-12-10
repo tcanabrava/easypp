@@ -192,8 +192,11 @@ pub struct ProgramArgs {
 pub struct TestArgs {
     #[command(flatten)]
     pub environment: ReportArgs,
-    /// Run only test executables whose names contain this text.
+    /// Select only test executables whose names contain this text.
     pub filter: Option<String>,
+    /// List matching test executables without building.
+    #[arg(long, conflicts_with_all = ["report", "frozen", "timeout", "results", "args"])]
+    pub list: bool,
     /// Time limit per test, in seconds.
     #[arg(long, default_value_t = 60, value_name = "SECS", value_parser = value_parser!(u64).range(1..))]
     pub timeout: u64,
@@ -203,6 +206,21 @@ pub struct TestArgs {
     /// Arguments passed to each test executable after --.
     #[arg(last = true, value_name = "ARGS")]
     pub args: Vec<String>,
+}
+
+impl TestArgs {
+    pub fn matches(&self, name: &str) -> bool {
+        self.filter
+            .as_deref()
+            .is_none_or(|filter| name.contains(filter))
+    }
+
+    pub fn no_matches(&self) -> String {
+        match &self.filter {
+            Some(filter) => format!("no tests found matching '{filter}'"),
+            None => "no tests found".to_owned(),
+        }
+    }
 }
 
 #[derive(Args)]

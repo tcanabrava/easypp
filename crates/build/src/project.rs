@@ -523,8 +523,15 @@ fn framework_deps(files: &QtFiles, system: &System) -> Result<Vec<SysDep>, Strin
     Ok(deps)
 }
 
-fn discover_targets(dir: &Path, kind: Kind, ctx: &Context) -> Result<Vec<Target>, String> {
-    let mut targets: Vec<Target> = Vec::new();
+struct TargetLayout {
+    name: String,
+    entry: PathBuf,
+    files: Vec<PathBuf>,
+    sources: Vec<PathBuf>,
+}
+
+fn target_layouts(dir: &Path) -> Result<Vec<TargetLayout>, String> {
+    let mut targets = Vec::new();
     let mut seen: HashMap<String, PathBuf> = HashMap::new();
 
     for entry in sorted_entries(dir) {
@@ -556,7 +563,32 @@ fn discover_targets(dir: &Path, kind: Kind, ctx: &Context) -> Result<Vec<Target>
                 entry.display()
             ));
         }
+        targets.push(TargetLayout {
+            name,
+            entry,
+            files,
+            sources,
+        });
+    }
+    Ok(targets)
+}
 
+pub fn test_names(root: &Path) -> Result<Vec<String>, String> {
+    Ok(target_layouts(&root.join(TESTS_DIR))?
+        .into_iter()
+        .map(|target| target.name)
+        .collect())
+}
+
+fn discover_targets(dir: &Path, kind: Kind, ctx: &Context) -> Result<Vec<Target>, String> {
+    let mut targets = Vec::new();
+    for TargetLayout {
+        name,
+        entry,
+        files,
+        sources,
+    } in target_layouts(dir)?
+    {
         let scan = ctx.resolver.scan(files.clone(), None, ctx.modules);
         scan.check_headers(ctx.system, ctx.check_header);
         let mut dependencies = scan.libs;

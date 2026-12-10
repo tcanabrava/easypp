@@ -87,6 +87,21 @@ fn run_action(
     build: BuildArgs,
     results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
+    if let Actions::Test(args) = &action
+        && args.list
+    {
+        let current = std::env::current_dir().map_err(|error| error.to_string())?;
+        let root = layout::find_root(&current)?;
+        let mut names = project::test_names(&root)?;
+        names.retain(|name| args.matches(name));
+        if names.is_empty() {
+            eprintln!("{}", args.no_matches());
+        }
+        for name in names {
+            println!("{name}");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut opts = Options::try_from(build)?;
     if opts.cross.is_none() {
         toolchain::validate_flags()?;
@@ -530,17 +545,13 @@ fn run_tests(
     expected: Option<serde_json::Value>,
     results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
-    let filter = args.filter.as_deref();
     let tests: Vec<&Target> = project
         .tests
         .iter()
-        .filter(|t| filter.is_none_or(|f| t.name.contains(f)))
+        .filter(|test| args.matches(&test.name))
         .collect();
     if tests.is_empty() {
-        let message = format!(
-            "no tests found{}",
-            filter.map_or(String::new(), |f| format!(" matching '{f}'"))
-        );
+        let message = args.no_matches();
         if expected.is_some() || args.environment.report || results.is_some() {
             return Err(message);
         }
