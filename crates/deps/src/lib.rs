@@ -3,6 +3,7 @@
 pub mod codegen;
 pub mod conan;
 pub mod glib;
+pub mod grammar;
 pub mod kde;
 pub mod qt;
 pub mod requirements;

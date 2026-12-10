@@ -28,6 +28,19 @@ diagnostics stay grouped with the command that produced them.
   `examples/` or `tests/` are left out. The
   system's default include and library folders are used as usual.
 
+### Flex and Bison
+
+Put Flex `.l` and Bison `.y` files in a library or executable folder. With
+`flex` and `bison` on PATH, easypp generates and compiles the C sources.
+A grammar named `parser.y` produces `parser.tab.c` and `parser.tab.h`, so a
+scanner in the same folder can include `"parser.tab.h"`. Give each generator
+input of the same kind a distinct basename within the folder.
+
+Flex scanners can use `%option noyywrap` or provide their own `yywrap`.
+The [calculator example](../examples/flex-bison/) shows both generators
+working together in a library, with an executable and a test. It also works
+with `easypp export-cmake`.
+
 ### C++ modules and header units
 
 - **C++ named modules**: put interfaces and partitions (for example, `.cppm`

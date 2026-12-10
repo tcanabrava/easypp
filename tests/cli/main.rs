@@ -16,6 +16,7 @@ mod doctor;
 mod easybuild;
 mod editor_tools;
 mod examples;
+mod grammar;
 mod hpc;
 mod incremental;
 mod libraries;

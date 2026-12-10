@@ -18,7 +18,7 @@ use easypp_core::{
 };
 use easypp_deps::{
     codegen::Step as CodegenStep,
-    glib,
+    glib, grammar,
     qt::{self, QtFiles},
     system::SysDep,
 };
@@ -123,6 +123,7 @@ struct Component {
     cflags: Vec<String>,
     plan: qt::Plan,
     glib: Vec<CodegenStep>,
+    grammar: Vec<CodegenStep>,
 }
 
 impl Component {
@@ -156,6 +157,7 @@ struct ComponentInputs<'a> {
     cflags: &'a [String],
     qt: &'a QtFiles,
     gresource: &'a [PathBuf],
+    grammar: &'a [grammar::Input],
     libraries: &'a [String],
 }
 
@@ -170,9 +172,14 @@ fn component(
         cflags: system_cflags,
         qt: qt_files,
         gresource,
+        grammar: grammars,
         libraries: closure,
     } = inputs;
     let mut cflags = system_cflags.to_vec();
+    let grammar_dir = gen_dir(opts, key).join("grammar");
+    if !grammars.is_empty() {
+        cflags.push(format!("-I{}", grammar_dir.display()));
+    }
     if !qt_files.is_empty() || !gresource.is_empty() {
         cflags.push(format!("-I{}", gen_dir(opts, key).display()));
     }
@@ -190,6 +197,12 @@ fn component(
     }
     // Headers of used libraries may include their ui_*.h.
     for lib in closure {
+        if !project.libs[lib].grammar.is_empty() {
+            cflags.push(format!(
+                "-I{}",
+                gen_dir(opts, &lib_key(lib)).join("grammar").display()
+            ));
+        }
         if !project.libs[lib].qt.is_empty() || !project.libs[lib].gresource.is_empty() {
             cflags.push(format!("-I{}", gen_dir(opts, &lib_key(lib)).display()));
         }
@@ -207,12 +220,15 @@ fn component(
     resources.extend(glib.iter().map(|step| step.output.clone()));
     let mut all_sources = sources.to_vec();
     all_sources.extend(plan.sources.iter().cloned());
+    let grammar = grammar::plan(grammars, &grammar_dir);
+    all_sources.extend(grammar.iter().map(|step| step.output.clone()));
     Component {
         sources: all_sources,
         resources,
         cflags,
         plan,
         glib,
+        grammar,
     }
 }
 
@@ -241,6 +257,7 @@ impl<'a> BuildPlan<'a> {
                             cflags: &lib.cflags,
                             qt: &lib.qt,
                             gresource: &lib.gresource,
+                            grammar: &lib.grammar,
                             libraries: &lib.closure,
                         },
                     ),
@@ -262,6 +279,7 @@ impl<'a> BuildPlan<'a> {
                             cflags: &target.cflags,
                             qt: &target.qt,
                             gresource: &target.gresource,
+                            grammar: &target.grammar,
                             libraries: &target.libs,
                         },
                     ),
@@ -781,6 +799,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             .into_iter()
             .flat_map(|phase| phase(&c.plan))
             .chain(&c.glib)
+            .chain(&c.grammar)
         {
             expected.insert(step.output.clone());
             expected.extend(step.additional_outputs.iter().cloned());
@@ -916,6 +935,11 @@ fn run_codegen(project: &Project, plans: &[&Component], opts: &Options) -> Resul
                 })?;
         }
     }
+    run_generated(
+        project,
+        opts,
+        plans.iter().flat_map(|component| &component.grammar),
+    )?;
     for phase in qt::Plan::PHASES {
         run_generated(
             project,
@@ -1339,6 +1363,10 @@ pub(crate) fn source_flags(
     // Third-party code is not the student's: the GNU dialect (it often relies on
     // extensions) and no warnings, so it can never break a -Werror build.
     let third_party = src.starts_with("src/thirdparty");
+    let generated_grammar = src.starts_with(opts.dir().join("gen"))
+        && src
+            .parent()
+            .is_some_and(|parent| parent.ends_with("grammar"));
     let std = match (lang, third_party) {
         (Lang::C, false) => C_STD,
         (Lang::Cpp, false) => CPP_STD,
@@ -1360,6 +1388,9 @@ pub(crate) fn source_flags(
         cmd.push(crate::cuda::HOST_WARNINGS.into());
     } else {
         cmd.extend(WARNINGS.map(String::from));
+    }
+    if generated_grammar {
+        cmd.extend(grammar::C_FLAGS.iter().map(|flag| (*flag).to_owned()));
     }
     if opts.release {
         cmd.extend(["-O2".into(), "-DNDEBUG".into()]);

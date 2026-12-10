@@ -177,7 +177,10 @@ fn run_action(
             let test = args.name.as_ref().is_some_and(|name| {
                 !source::target_files(&root.join(BIN_DIR), Some(name))
                     .iter()
-                    .any(|entry| source::Lang::of(entry).is_some())
+                    .any(|entry| {
+                        source::Lang::of(entry).is_some()
+                            || easypp_deps::grammar::Generator::from_path(entry).is_some()
+                    })
             });
             ExecutableSelection {
                 binaries: !test,
@@ -739,6 +742,14 @@ fn print_info(project: &Project, opts: &Options) {
         for manifest in &lib.gresource {
             println!("  {:<41} GResource {}", "", manifest.display());
         }
+        for input in &lib.grammar {
+            println!(
+                "  {:<41} {} {}",
+                "",
+                input.generator.tool(),
+                input.path.display()
+            );
+        }
     }
 
     for (title, targets) in [("executables", &project.bins), ("tests", &project.tests)] {
@@ -757,6 +768,14 @@ fn print_info(project: &Project, opts: &Options) {
             }
             for manifest in &t.gresource {
                 println!("  {:<20} GResource {}", "", manifest.display());
+            }
+            for input in &t.grammar {
+                println!(
+                    "  {:<20} {} {}",
+                    "",
+                    input.generator.tool(),
+                    input.path.display()
+                );
             }
         }
     }

@@ -25,7 +25,7 @@ use easypp_core::{
     ui,
 };
 use easypp_deps::{
-    conan, glib, kde,
+    conan, glib, grammar, kde,
     qt::{self, QtFiles, QtTools},
     system::{SysDep, System},
 };
@@ -55,6 +55,7 @@ pub struct Library {
     /// Files for moc, uic and rcc.
     pub qt: QtFiles,
     pub gresource: Vec<PathBuf>,
+    pub grammar: Vec<grammar::Input>,
     /// A folder in src/thirdparty with sources: compiled without -Werror.
     pub third_party: bool,
 }
@@ -76,13 +77,14 @@ impl Library {
             closure: Vec::new(),
             qt: QtFiles::default(),
             gresource: Vec::new(),
+            grammar: Vec::new(),
             third_party,
         }
     }
 
     /// Header-only libraries produce no archive.
     pub fn has_objects(&self) -> bool {
-        !self.sources.is_empty()
+        !self.sources.is_empty() || !self.grammar.is_empty()
     }
 }
 
@@ -109,6 +111,7 @@ pub struct Target {
     /// Files for moc, uic and rcc.
     pub qt: QtFiles,
     pub gresource: Vec<PathBuf>,
+    pub grammar: Vec<grammar::Input>,
 }
 
 #[derive(Debug)]
@@ -376,6 +379,7 @@ fn discover(
         }
         lib.qt = QtFiles::from_files(&lib.dir, &files, scan.moc)?;
         lib.gresource = glib::manifests(&files);
+        lib.grammar = grammar::discover(&files)?;
         lib.system.extend(framework_deps(&lib.qt, &system)?);
         lib.system
             .extend(glib::dependency(&lib.gresource, &system)?);
@@ -587,9 +591,13 @@ fn target_layouts(dir: &Path, selected: Option<&str>) -> Result<Vec<TargetLayout
             .filter(|f| Lang::of(f).is_some())
             .cloned()
             .collect();
-        if sources.is_empty() {
+        if sources.is_empty()
+            && !files
+                .iter()
+                .any(|path| grammar::Generator::from_path(path).is_some())
+        {
             ui::warn(&format!(
-                "ignoring {}: it contains no .c/.cpp files",
+                "ignoring {}: it contains no C/C++ sources or Flex/Bison grammars",
                 entry.display()
             ));
             continue;
@@ -644,6 +652,7 @@ fn discover_targets(
         // A folder target owns its .ui/.qrc files; a single-file target has none.
         let qt = QtFiles::from_files(&entry, if entry.is_dir() { &files } else { &[] }, scan.moc)?;
         let gresource = glib::manifests(if entry.is_dir() { &files } else { &[] });
+        let grammar = grammar::discover(&files)?;
 
         let mut system: Vec<SysDep> = Vec::new();
         let header_libraries = header_libraries(ctx.system, scan.external);
@@ -687,6 +696,7 @@ fn discover_targets(
             link_flags,
             qt,
             gresource,
+            grammar,
         });
     }
     Ok(targets)

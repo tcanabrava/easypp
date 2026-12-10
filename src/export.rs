@@ -7,7 +7,7 @@ use easypp_build::{
     project::{Kind, Library, Project, Target},
 };
 use easypp_core::{generated, layout::LIBS_DIR};
-use easypp_deps::{conan, kde, qt, system::SysDep};
+use easypp_deps::{conan, grammar, kde, qt, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -121,9 +121,15 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
     for lib in project.libs.values() {
         check_path(&lib.dir)?;
         check_sources(&lib.name, &lib.sources, &lib.qt, &lib.gresource)?;
+        for input in &lib.grammar {
+            check_path(&input.path)?;
+        }
     }
     for target in project.targets() {
         check_sources(&target.name, &target.sources, &target.qt, &target.gresource)?;
+        for input in &target.grammar {
+            check_path(&input.path)?;
+        }
     }
     for dep in project
         .libs
@@ -423,6 +429,47 @@ fn module_sources(project: &Project, sources: &[std::path::PathBuf]) -> (Vec<Str
     )
 }
 
+fn grammar_sources(
+    w: &mut String,
+    inputs: &[grammar::Input],
+    target: &str,
+    sources: &mut Vec<String>,
+) -> Option<String> {
+    if inputs.is_empty() {
+        return None;
+    }
+    let dir = format!("${{CMAKE_CURRENT_BINARY_DIR}}/easypp-grammar/{target}");
+    for input in inputs {
+        let tool = input.generator.tool();
+        let variable = format!("EASYPP_{}", tool.to_ascii_uppercase());
+        let source = format!("\"{dir}/{}\"", quoted_body(&input.source_name()));
+        let mut outputs = vec![source.clone()];
+        let mut header_option = String::new();
+        if let Some(header) = input.header_name() {
+            let header = format!("{dir}/{}", quoted_body(&header));
+            header_option = format!(" \"--defines={header}\"");
+            outputs.push(format!("\"{header}\""));
+        }
+        let input_path = format!(
+            "\"${{CMAKE_CURRENT_SOURCE_DIR}}/{}\"",
+            quoted_body(&input.path.to_string_lossy())
+        );
+        let _ = writeln!(w, "find_program({variable} {tool} REQUIRED)");
+        let _ = writeln!(
+            w,
+            "add_custom_command(OUTPUT {} COMMAND \"${{CMAKE_COMMAND}}\" -E make_directory \"{dir}\" COMMAND \"${{{variable}}}\" -o {source}{header_option} -- {input_path} DEPENDS {input_path} VERBATIM)",
+            list(outputs.iter().cloned())
+        );
+        let flags = grammar::C_FLAGS.join(";");
+        let _ = writeln!(
+            w,
+            "set_source_files_properties({source} PROPERTIES COMPILE_OPTIONS \"{flags}\")"
+        );
+        sources.extend(outputs);
+    }
+    Some(dir)
+}
+
 fn export_modules(w: &mut String, target: &str, visibility: &str, modules: Vec<String>) {
     if !modules.is_empty() {
         let _ = writeln!(
@@ -450,6 +497,7 @@ fn library(
 ) {
     let target = &names[lib.name.as_str()];
     let (mut sources, modules) = module_sources(project, &lib.sources);
+    let grammar_dir = grammar_sources(w, &lib.grammar, target, &mut sources);
     kconfig_sources(w, &lib.qt, target, &mut sources);
     sources.extend(autogen_sources(&lib.qt));
     let deps: Vec<String> = lib
@@ -483,6 +531,9 @@ fn library(
     } else {
         let kind = if shared { "SHARED" } else { "STATIC" };
         let _ = writeln!(w, "add_library({target} {kind} {})", list(sources));
+        if let Some(dir) = grammar_dir {
+            let _ = writeln!(w, "target_include_directories({target} PUBLIC \"{dir}\")");
+        }
         export_modules(w, target, "PUBLIC", modules);
         if target != &lib.name {
             let _ = writeln!(
@@ -516,6 +567,7 @@ fn library(
 
 fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<&str, String>) {
     let (mut sources, modules) = module_sources(project, &target.sources);
+    let grammar_dir = grammar_sources(w, &target.grammar, &target.name, &mut sources);
     kconfig_sources(w, &target.qt, &target.name, &mut sources);
     sources.extend(autogen_sources(&target.qt));
     sources.extend(target.qt.qrc.iter().map(|p| path(p)));
@@ -570,6 +622,9 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
 
     let name = &target.name;
     let _ = writeln!(w, "add_executable({name} {})", list(sources));
+    if let Some(dir) = grammar_dir {
+        let _ = writeln!(w, "target_include_directories({name} PRIVATE \"{dir}\")");
+    }
     if project.target_has_cuda_sources(target) {
         let _ = writeln!(
             w,

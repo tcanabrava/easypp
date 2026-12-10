@@ -1,0 +1,114 @@
+//! Flex and Bison sources discovered inside a library or executable folder.
+
+use crate::codegen::Step;
+use easypp_core::process;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+pub const C_FLAGS: &[&str] = &[
+    "-std=gnu17",
+    "-Wno-unused-function",
+    "-Wno-unused-but-set-variable",
+    "-Wno-error",
+];
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Generator {
+    Flex,
+    Bison,
+}
+
+impl Generator {
+    pub fn from_path(path: &Path) -> Option<Self> {
+        match path.extension()?.to_str()? {
+            "l" => Some(Self::Flex),
+            "y" => Some(Self::Bison),
+            _ => None,
+        }
+    }
+
+    pub fn tool(self) -> &'static str {
+        match self {
+            Self::Flex => "flex",
+            Self::Bison => "bison",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Input {
+    pub path: PathBuf,
+    pub generator: Generator,
+    stem: String,
+}
+
+impl Input {
+    pub fn source_name(&self) -> String {
+        match self.generator {
+            Generator::Flex => format!("{}.lex.c", self.stem),
+            Generator::Bison => format!("{}.tab.c", self.stem),
+        }
+    }
+
+    pub fn header_name(&self) -> Option<String> {
+        (self.generator == Generator::Bison).then(|| format!("{}.tab.h", self.stem))
+    }
+}
+
+pub fn discover(files: &[PathBuf]) -> Result<Vec<Input>, String> {
+    let mut names = BTreeSet::new();
+    let mut inputs = Vec::new();
+    for path in files {
+        let Some(generator) = Generator::from_path(path) else {
+            continue;
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .ok_or_else(|| format!("invalid grammar filename {}", path.display()))?;
+        if !names.insert((generator, stem)) {
+            return Err(format!(
+                "{} would generate a duplicate {} source for '{stem}'",
+                path.display(),
+                generator.tool()
+            ));
+        }
+        let tool = generator.tool();
+        if !process::in_path(tool) {
+            return Err(format!(
+                "{} needs {tool}; install {tool} and make sure it is on PATH",
+                path.display()
+            ));
+        }
+        inputs.push(Input {
+            path: path.clone(),
+            generator,
+            stem: stem.to_owned(),
+        });
+    }
+    Ok(inputs)
+}
+
+pub fn plan(inputs: &[Input], directory: &Path) -> Vec<Step> {
+    inputs
+        .iter()
+        .map(|input| {
+            let output = directory.join(input.source_name());
+            let header = input.header_name().map(|name| directory.join(name));
+            let tool = input.generator.tool();
+            let mut cmd = vec![tool.to_owned(), "-o".into(), output.display().to_string()];
+            if let Some(header) = &header {
+                cmd.push(format!("--defines={}", header.display()));
+            }
+            cmd.extend(["--".into(), input.path.display().to_string()]);
+            Step {
+                tool,
+                input: input.path.clone(),
+                output,
+                cmd,
+                inputs: vec![input.path.clone()],
+                additional_outputs: header.into_iter().collect(),
+            }
+        })
+        .collect()
+}
