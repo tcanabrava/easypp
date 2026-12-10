@@ -931,6 +931,31 @@ pub(crate) fn pkg_config_command() -> Command {
     command
 }
 
+/// Version and metadata location reported by the same pkg-config setup used for builds.
+pub fn package_metadata(
+    name: &str,
+    target: Option<&cross::Target>,
+) -> (Option<String>, Option<String>) {
+    let command = || {
+        target.map_or_else(pkg_config_command, |target| {
+            target.pkg_config(&target.pkg_config_dirs())
+        })
+    };
+    let version = capture(command().args(["--modversion", name]))
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let metadata = capture(command().args(["--variable=pcfiledir", name]))
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .map(|directory| {
+            Path::new(&directory)
+                .join(format!("{name}.pc"))
+                .to_string_lossy()
+                .into_owned()
+        });
+    (version, metadata)
+}
+
 fn query_pkg_flags(name: &str, command: impl Fn() -> Command) -> Result<Flags, String> {
     let query = |flag| {
         let out = command()

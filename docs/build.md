@@ -141,6 +141,19 @@
   pkg-config folder changes. `--no-cache` ignores the cache, and `easypp clean`
   deletes it.
 
+## Comparing build environments
+
+Run `easypp build --report` to write `build/debug/build-report.json`.
+Use `easypp build --release --report` for the Release profile. The report
+records a successful user-space build, including the compiler versions,
+selected dependencies, library providers, build flags, and loaded Lmod
+modules. Package versions and metadata paths are included when pkg-config
+provides them.
+
+To investigate a build that only works on one machine, generate a report on
+each machine with the same profile and compare them. The report describes the
+environment. It can contain machine-specific paths and compiler flags.
+
 ## Shared libraries
 
 Use the same source layout and includes for static and shared builds. On Linux,

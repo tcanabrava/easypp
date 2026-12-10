@@ -2,6 +2,7 @@ mod cli;
 mod doctor;
 mod export;
 mod install;
+mod report;
 mod scaffold;
 mod testrun;
 mod tools;
@@ -74,7 +75,7 @@ fn run() -> Result<ExitCode, String> {
         );
         return Ok(ExitCode::SUCCESS);
     }
-    if opts.board.is_some() && !matches!(action, Actions::Build | Actions::Run(_)) {
+    if opts.board.is_some() && !matches!(action, Actions::Build { .. } | Actions::Run(_)) {
         return Err("--board selects firmware for easypp build or easypp run".into());
     }
     match &action {
@@ -103,6 +104,16 @@ fn run() -> Result<ExitCode, String> {
         });
     }
     let root = layout::find_root(&invoked_from)?;
+    if matches!(action, Actions::Build { report: true })
+        && (opts.board.is_some()
+            || ![BIN_DIR, LIBS_DIR, TESTS_DIR]
+                .iter()
+                .any(|dir| root.join(dir).is_dir()))
+    {
+        return Err(
+            "--report requires a user-space project with src/bin, src/libs, or src/tests".into(),
+        );
+    }
     if opts.cross.is_none()
         && opts.board.is_none()
         && root.join(BIN_DIR).is_dir()
@@ -119,7 +130,7 @@ fn run() -> Result<ExitCode, String> {
         && opts.board.is_none()
         && matches!(
             action,
-            Actions::Build | Actions::Run(_) | Actions::Test(_) | Actions::Debug(_)
+            Actions::Build { .. } | Actions::Run(_) | Actions::Test(_) | Actions::Debug(_)
         )
     {
         hpc::resolve(&root)?;
@@ -176,10 +187,11 @@ fn run() -> Result<ExitCode, String> {
 
     if opts.cross.is_none() && (opts.board.is_some() || Path::new(firmware::SOURCE_DIR).is_dir()) {
         match &action {
-            Actions::Build => {
+            Actions::Build { report } => {
                 firmware::build(&opts)?;
                 if opts.board.is_some()
-                    || (!Path::new(BIN_DIR).is_dir()
+                    || (!report
+                        && !Path::new(BIN_DIR).is_dir()
                         && !Path::new(TESTS_DIR).is_dir()
                         && !Path::new(kernel::SOURCE_DIR).is_dir())
                 {
@@ -206,7 +218,7 @@ fn run() -> Result<ExitCode, String> {
         )?;
         return Ok(ExitCode::SUCCESS);
     }
-    if matches!(action, Actions::Build) && Path::new(kernel::SOURCE_DIR).is_dir() {
+    if matches!(action, Actions::Build { .. }) && Path::new(kernel::SOURCE_DIR).is_dir() {
         kernel::build(&root, &opts)?;
         if !has_userspace() {
             return Ok(ExitCode::SUCCESS);
@@ -219,7 +231,7 @@ fn run() -> Result<ExitCode, String> {
     if opts.cross.is_none()
         && matches!(
             action,
-            Actions::Build
+            Actions::Build { .. }
                 | Actions::Install { .. }
                 | Actions::Run(_)
                 | Actions::Debug(_)
@@ -230,9 +242,12 @@ fn run() -> Result<ExitCode, String> {
     }
     let project = project::load(&root, &opts)?;
     match action {
-        Actions::Build => {
+        Actions::Build { report } => {
             let targets: Vec<&Target> = project.bins.iter().collect();
             build_project(&project, &opts, &targets)?;
+            if report {
+                report::write(&project, &opts, &targets)?;
+            }
             Ok(ExitCode::SUCCESS)
         }
         Actions::Run(args) => run_bin(&project, &mut opts, &args, &invoked_from),

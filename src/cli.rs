@@ -109,7 +109,11 @@ pub enum Actions {
     #[command(
         after_help = "Example: easypp build --release -j4\n\nIf conanfile.txt exists, missing or stale Conan dependencies are installed first."
     )]
-    Build,
+    Build {
+        /// Write a JSON report of the build environment and selected dependencies.
+        #[arg(long)]
+        report: bool,
+    },
     /// Build and install programs, project libraries, and XDG data.
     #[command(
         after_help = "Installs into /usr/local, or into ~/easypp with a launcher if permissions prevent a system installation."

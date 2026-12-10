@@ -398,6 +398,59 @@ fn beginner_assignment_walkthrough() {
 }
 
 #[test]
+fn build_report_records_the_selected_package_and_compiler() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("build-report");
+    p.write(
+        "src/bin/main.cpp",
+        "#include <reportfixture.h>\nint main() { return VALUE != 42; }\n",
+    );
+    p.write("fixture/include/reportfixture.h", "#define VALUE 42\n");
+    p.write(
+        "fixture/pkgconfig/reportfixture.pc",
+        "Name: reportfixture\nDescription: build report fixture\nVersion: 1.2.3\nCflags: -I${pcfiledir}/../include\n",
+    );
+    let build = |args: &[&str]| {
+        let output = Command::new(easypp())
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_PATH", p.dir.join("fixture/pkgconfig"))
+            .env_remove("LMOD_CMD")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+    };
+    let report_path = "build/release/build-report.json";
+    build(&["build", "--release"]);
+    assert!(!p.exists(report_path));
+    build(&["build", "--release", "--report"]);
+    let first = fs::read_to_string(p.dir.join(report_path)).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["profile"], "release");
+    assert_eq!(report["programs"][0]["name"], "main");
+    assert_eq!(report["programs"][0]["dependencies"][0], "reportfixture");
+    let package = &report["dependencies"][0];
+    assert_eq!(package["provider"], "pkg-config");
+    assert_eq!(package["version"], "1.2.3");
+    assert!(
+        package["metadata"]
+            .as_str()
+            .unwrap()
+            .ends_with("/fixture/pkgconfig/reportfixture.pc")
+    );
+    assert!(
+        report["compilers"]["cpp"]["version"]
+            .as_str()
+            .is_some_and(|version| !version.is_empty())
+    );
+    build(&["build", "--release", "--report"]);
+    assert_eq!(fs::read_to_string(p.dir.join(report_path)).unwrap(), first);
+}
+
+#[test]
 fn compile_database_keeps_program_and_test_with_the_same_name() {
     let p = Project::new("shared-name");
     p.remove("src");
