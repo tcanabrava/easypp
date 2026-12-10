@@ -1,12 +1,13 @@
 //! Runs test programs: in parallel, with a time limit each, output shown only
 //! for the ones that fail.
 
-use easypp_core::{cross, generated, parallel, ui};
+use easypp_core::{cross, parallel, ui};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::fmt::Write as _;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -160,6 +161,7 @@ pub enum Phase {
 
 pub struct ResultFile {
     path: PathBuf,
+    staged: tempfile::NamedTempFile,
     pub phase: Phase,
 }
 
@@ -173,10 +175,23 @@ impl ResultFile {
                 "test results file already exists: {}",
                 path.display()
             )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self {
-                path,
-                phase: Phase::Setup,
-            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let directory = path.parent().ok_or("test results need a file path")?;
+                let staged = tempfile::Builder::new()
+                    .permissions(std::fs::Permissions::from_mode(0o666))
+                    .tempfile_in(directory)
+                    .map_err(|error| {
+                        format!(
+                            "cannot prepare test results file {}: {error}",
+                            path.display()
+                        )
+                    })?;
+                Ok(Self {
+                    path,
+                    staged,
+                    phase: Phase::Setup,
+                })
+            }
             Err(error) => Err(format!(
                 "cannot access test results file {}: {error}",
                 path.display()
@@ -252,13 +267,17 @@ impl ResultFile {
         self.write(&content)
     }
 
-    fn write(self, content: &str) -> std::result::Result<(), String> {
-        generated::publish(&self.path, content, false).map_err(|error| {
+    fn write(mut self, content: &str) -> std::result::Result<(), String> {
+        let error = |error| {
             format!(
                 "cannot write test results to {}: {error}",
                 self.path.display()
             )
-        })?;
+        };
+        self.staged.write_all(content.as_bytes()).map_err(error)?;
+        self.staged
+            .persist_noclobber(&self.path)
+            .map_err(|failure| error(failure.error))?;
         ui::status("Wrote", &self.path.display().to_string());
         Ok(())
     }

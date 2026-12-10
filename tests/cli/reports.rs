@@ -1,6 +1,17 @@
 use super::support::*;
 
 #[test]
+fn test_result_directory_must_be_writable_before_building() {
+    let p = Project::new("results-parent");
+    let output = p.fails(&["test", "--results", "missing/results.json"]);
+    assert!(
+        output.contains("cannot prepare test results file"),
+        "{output}"
+    );
+    assert!(!p.exists("build"));
+}
+
+#[test]
 fn frozen_tests_reject_a_changed_compiler_search_path() {
     let p = Project::temporary("frozen-cpath");
     p.write(
