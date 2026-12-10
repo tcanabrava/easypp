@@ -467,10 +467,12 @@ fn run_one(
     let mut outcome = (|| {
         let stopped = waited?;
         let status = status?;
-        if let Err(e) = cleanup
-            && e != rustix::io::Errno::SRCH
-        {
-            return Err(e.into());
+        match cleanup {
+            Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+            // Darwin can return EPERM when the exited leader still holds the group ID.
+            #[cfg(target_os = "macos")]
+            Err(rustix::io::Errno::PERM) if stopped.is_none() => {}
+            Err(error) => return Err(error.into()),
         }
         Ok(stopped.unwrap_or_else(|| {
             if status.success() {

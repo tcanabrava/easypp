@@ -56,6 +56,27 @@ fn creates_builds_runs_tests_and_cleans_a_native_project() {
         serde_json::from_slice(&fs::read(root.join("failure.json")).unwrap()).unwrap();
     assert_eq!(results["tests"][0]["exit_code"], 42);
 
+    fs::write(
+        root.join("src/tests/timeout.c"),
+        "int main(void) { for (;;) {} }\n",
+    )
+    .unwrap();
+    run(
+        &root,
+        &[
+            "test",
+            "timeout",
+            "--timeout",
+            "1",
+            "--results",
+            "timeout.json",
+        ],
+        false,
+    );
+    let results: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("timeout.json")).unwrap()).unwrap();
+    assert_eq!(results["tests"][0]["outcome"], "timed_out");
+
     assert!(root.join("compile_commands.json").is_file());
     run(&root, &["clean"], true);
     assert!(!root.join("build").exists());
