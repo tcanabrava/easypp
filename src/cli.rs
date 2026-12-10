@@ -95,6 +95,8 @@ pub enum Actions {
     HpcProbe {
         #[arg(long)]
         link: bool,
+        #[arg(long)]
+        diagnose: Option<String>,
         headers: Vec<String>,
     },
     /// Create a new project with an example program and test.

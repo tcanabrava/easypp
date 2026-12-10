@@ -1516,6 +1516,7 @@ esac
         "math/Transform/1 supplies <transform3.h>: compile and link probe passed",
         "rejecting math/Transform/2 for <transform3.h>: it would unload part of the active stack",
         "rejecting math/Transform/3 for <transform3.h>: compile and link probe failed",
+        "missing-transform-fixture",
     ] {
         assert!(diagnostics.contains(line), "{diagnostics}");
     }
@@ -1540,6 +1541,7 @@ esac
         "{output}"
     );
     assert!(!output.contains("HPC:"), "{output}");
+    assert!(!output.contains("missing-transform-fixture"), "{output}");
     assert!(!p.exists("hpc.conf"));
 
     p.write(

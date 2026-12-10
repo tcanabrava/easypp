@@ -106,8 +106,13 @@ fn run_action(
     if opts.cross.is_none() {
         toolchain::validate_flags()?;
     }
-    if let Actions::HpcProbe { link, headers } = &action {
-        let available = hpc::probe_headers(headers, *link)?;
+    if let Actions::HpcProbe {
+        link,
+        headers,
+        diagnose,
+    } = &action
+    {
+        let available = hpc::probe_headers(headers, *link, diagnose.as_deref())?;
         println!(
             "{}",
             serde_json::to_string(&available).map_err(|error| error.to_string())?

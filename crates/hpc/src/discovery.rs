@@ -12,7 +12,11 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Stdio;
 
-pub fn probe_headers(headers: &[String], link: bool) -> Result<Vec<&str>, String> {
+pub fn probe_headers<'a>(
+    headers: &'a [String],
+    link: bool,
+    diagnose: Option<&str>,
+) -> Result<Vec<&'a str>, String> {
     let system = System::detect(None);
     let scratch = link
         .then(tempfile::tempdir)
@@ -22,10 +26,27 @@ pub fn probe_headers(headers: &[String], link: bool) -> Result<Vec<&str>, String
         .iter()
         .map(String::as_str)
         .filter(|header| {
-            system.has_header(header)
-                && scratch
-                    .as_ref()
-                    .is_none_or(|dir| system.links_header(header, dir.path()))
+            let explain = diagnose == Some(*header);
+            if !system.has_header(header) {
+                if explain {
+                    eprintln!("no usable installed header or package for <{header}>");
+                }
+                return false;
+            }
+            match scratch
+                .as_ref()
+                .map(|dir| system.links_header(header, dir.path(), explain))
+            {
+                None | Some(Ok(())) => true,
+                Some(Err(errors)) => {
+                    if explain {
+                        for error in errors {
+                            eprintln!("{error}");
+                        }
+                    }
+                    false
+                }
+            }
         })
         .collect())
 }
@@ -42,7 +63,14 @@ pub(super) fn resolve(
         return Ok((environment, Vec::new()));
     }
     let program = env::current_exe().map_err(|error| format!("cannot locate easypp: {error}"))?;
-    let probe = |environment: &Environment, pending: &BTreeSet<usize>, link: bool| {
+    let probe = |environment: &Environment, pending: &BTreeSet<usize>, candidate: Option<usize>| {
+        let diagnose =
+            candidate
+                .filter(|_| verbose)
+                .and_then(|index| match &requirements[index].probe {
+                    Probe::Header(header) => Some(header),
+                    Probe::Executable(_) => None,
+                });
         let headers: Vec<_> = pending
             .iter()
             .filter_map(|&index| match &requirements[index].probe {
@@ -50,13 +78,17 @@ pub(super) fn resolve(
                 Probe::Executable(_) => None,
             })
             .collect();
+        let mut details = String::new();
         let available: BTreeSet<String> = if headers.is_empty() {
             BTreeSet::new()
         } else {
             let mut command = environment.command(&program);
             command.current_dir(root).arg("hpc-probe");
-            if link {
+            if candidate.is_some() {
                 command.arg("--link");
+            }
+            if let Some(header) = diagnose {
+                command.arg(format!("--diagnose={header}"));
             }
             let output = command
                 .arg("--")
@@ -69,10 +101,15 @@ pub(super) fn resolve(
                     String::from_utf8_lossy(&output.stderr).trim()
                 ));
             }
+            if diagnose.is_some() {
+                details = String::from_utf8_lossy(&output.stderr)
+                    .trim_end()
+                    .to_owned();
+            }
             serde_json::from_slice(&output.stdout)
                 .map_err(|error| format!("cannot read HPC header probe: {error}"))?
         };
-        Ok::<BTreeSet<usize>, String>(
+        Ok::<(BTreeSet<usize>, String), String>((
             pending
                 .iter()
                 .copied()
@@ -88,10 +125,11 @@ pub(super) fn resolve(
                         .is_ok_and(|status| status.success()),
                 })
                 .collect(),
-        )
+            details,
+        ))
     };
     let mut missing: BTreeSet<_> = (0..requirements.len()).collect();
-    let available = probe(&environment, &missing, false)?;
+    let (available, _) = probe(&environment, &missing, None)?;
     missing.retain(|index| !available.contains(index));
     if missing.is_empty() {
         return Ok((environment, Vec::new()));
@@ -163,7 +201,7 @@ pub(super) fn resolve(
                     );
                     continue;
                 }
-                let found = probe(&proposed, &missing, true)?;
+                let (found, details) = probe(&proposed, &missing, Some(index))?;
                 let probe_kind = match requirement.probe {
                     Probe::Header(_) => "compile and link probe",
                     Probe::Executable(_) => "executable version probe",
@@ -185,6 +223,7 @@ pub(super) fn resolve(
                             requirement.label()
                         ),
                     );
+                    trace_details(&details);
                 }
             }
             if candidates.len() == 1 {
@@ -256,8 +295,9 @@ pub(super) fn resolve(
                             recipe.module
                         ));
                     }
-                    let found = probe(&proposed, &missing, true)?;
+                    let (found, details) = probe(&proposed, &missing, Some(index))?;
                     if !found.contains(&index) {
+                        trace_details(&details);
                         return Err(format!(
                             "{} installed successfully but does not supply {}",
                             recipe.module,
@@ -301,6 +341,12 @@ pub(super) fn resolve(
 fn trace(verbose: bool, message: std::fmt::Arguments<'_>) {
     if verbose {
         eprintln!("HPC: {message}");
+    }
+}
+
+fn trace_details(details: &str) {
+    for line in details.lines() {
+        eprintln!("  {line}");
     }
 }
 

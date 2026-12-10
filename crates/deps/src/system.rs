@@ -24,6 +24,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -436,30 +437,38 @@ impl System {
     }
 
     /// Validate an Lmod candidate using the same dependency flags as a build.
-    pub fn links_header(&self, include: &str, scratch: &Path) -> bool {
+    pub fn links_header(
+        &self,
+        include: &str,
+        scratch: &Path,
+        diagnose: bool,
+    ) -> Result<(), Vec<String>> {
         if include.contains(['\n', '\r', '>', '\0']) {
-            return false;
+            return Err(vec!["invalid header name".into()]);
         }
         let deps: Vec<_> = self.resolve(include).into_iter().collect();
         let compile = self.compile_flags(&deps.iter().cloned().collect());
         let link = self.link_flags(&deps);
         let output = scratch.join("probe");
-        [
+        let mut errors = Vec::new();
+        let stderr = scratch.join("probe.stderr");
+        for (lang, filename, standard) in [
             (Lang::Cpp, "probe.cpp", "-std=c++23"),
             (Lang::C, "probe.c", "-std=c17"),
-        ]
-        .into_iter()
-        .any(|(lang, filename, standard)| {
+        ] {
             let input = scratch.join(filename);
-            if fs::write(
+            if let Err(error) = fs::write(
                 &input,
                 format!("#include <{include}>\nint main(void) {{ return 0; }}\n"),
-            )
-            .is_err()
-            {
-                return false;
+            ) {
+                return Err(vec![format!("cannot write probe source: {error}")]);
             }
-            Command::new(toolchain::host(lang))
+            let capture = diagnose
+                .then(|| fs::File::create(&stderr))
+                .and_then(Result::ok);
+            let captured = capture.is_some();
+            let compiler = toolchain::host(lang);
+            let status = Command::new(compiler)
                 .arg(standard)
                 .args(toolchain::compile_flags(lang))
                 .args(&compile)
@@ -469,10 +478,27 @@ impl System {
                 .arg("-o")
                 .arg(&output)
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        })
+                .stderr(capture.map_or_else(Stdio::null, Stdio::from))
+                .status();
+            if status.as_ref().is_ok_and(|status| status.success()) {
+                return Ok(());
+            }
+            if diagnose {
+                let mut bytes = Vec::new();
+                if captured && let Ok(file) = fs::File::open(&stderr) {
+                    let _ = file.take(4096).read_to_end(&mut bytes);
+                }
+                let detail = String::from_utf8_lossy(&bytes);
+                if detail.trim().is_empty() {
+                    let status =
+                        status.map_or_else(|error| error.to_string(), |status| status.to_string());
+                    errors.push(format!("{compiler}: {status}"));
+                } else {
+                    errors.push(format!("{compiler}: {}", detail.trim_end()));
+                }
+            }
+        }
+        Err(errors)
     }
 
     /// Describe the same resolution rule used by a build.
