@@ -20,7 +20,7 @@ use easypp_core::{
     options::Options,
     source::{
         DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, executable_name, include_target,
-        include_tokens,
+        include_tokens, thirdparty_files,
     },
     ui,
 };
@@ -982,20 +982,6 @@ struct Scan {
     moc: Vec<PathBuf>,
     /// One of its own files defines main().
     defines_main: bool,
-}
-
-/// The files of a third-party folder that belong to the library: those in the
-/// folder itself and in its include/, src/ and source/ sub-folders. Examples,
-/// tests, platform backends and docs in other sub-folders are left out.
-fn thirdparty_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = sorted_entries(dir)
-        .into_iter()
-        .filter(|p| p.is_file())
-        .collect();
-    for sub in ["include", "src", "source"] {
-        files.extend(walk(&dir.join(sub)));
-    }
-    files
 }
 
 fn file_name(path: &Path) -> String {

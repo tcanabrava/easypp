@@ -185,13 +185,32 @@ pub fn target_files(dir: &Path, name: Option<&str>) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The files of a third-party folder that belong to the library: those in the
+/// folder itself and in its include/, src/ and source/ sub-folders. Examples,
+/// tests, platform backends and docs in other sub-folders are left out.
+pub fn thirdparty_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = sorted_entries(dir)
+        .into_iter()
+        .filter(|p| p.is_file())
+        .collect();
+    for sub in ["include", "src", "source"] {
+        files.extend(walk(&dir.join(sub)));
+    }
+    files
+}
+
 fn project_sources<'a>(
     root: &'a Path,
     executables: &'a ExecutableSelection,
 ) -> impl Iterator<Item = PathBuf> + 'a {
-    [LIBS_DIR, THIRDPARTY_DIR]
+    let vendor_files = sorted_entries(&root.join(THIRDPARTY_DIR))
         .into_iter()
-        .flat_map(|dir| walk(&root.join(dir)))
+        .filter(|dir| dir.is_dir())
+        .flat_map(|dir| thirdparty_files(&dir));
+
+    walk(&root.join(LIBS_DIR))
+        .into_iter()
+        .chain(vendor_files)
         .chain(
             executables
                 .directories()
@@ -316,6 +335,33 @@ fn mask_source(mut text: &str, keep_includes: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dependency_discovery_skips_vendored_examples() {
+        let project = tempfile::tempdir().unwrap();
+        let vendor = project.path().join(THIRDPARTY_DIR).join("vendor");
+        fs::create_dir_all(vendor.join("examples")).unwrap();
+        fs::write(
+            vendor.join("examples/demo.cu"),
+            "#include <cuda_runtime.h>\n",
+        )
+        .unwrap();
+        fs::create_dir_all(vendor.join("src")).unwrap();
+        fs::write(
+            vendor.join("src/vendor.c"),
+            "#include <vendor_dependency.h>\n",
+        )
+        .unwrap();
+        let executables = ExecutableSelection::ALL;
+
+        assert!(!uses_cuda(project.path(), &executables));
+        assert_eq!(
+            project_includes(project.path(), &executables),
+            BTreeSet::from(["vendor_dependency.h".into()])
+        );
+        fs::write(vendor.join("src/required.cu"), "").unwrap();
+        assert!(uses_cuda(project.path(), &executables));
+    }
+
     use super::*;
 
     #[test]
