@@ -199,8 +199,9 @@ in `compile_commands.json`. Shared module caches are cleaned on a full build.
 Automatic Lmod and EasyBuild discovery follows the build selection. The
 Conan recipe and any recorded `hpc.conf` still apply to the whole project.
 `--test` compiles test executables without starting them, so cross-target
-tests can be built before an emulator is available. Use `easypp test --report`
-to record a test run's arguments and timeout for frozen grading.
+tests can be built before an emulator is available. `easypp test` discovers
+the same categories as `build --test` and runs the matching tests. Use
+`easypp test --report` to record the arguments and timeout for frozen grading.
 
 Use `--results` to save machine-readable outcomes for a grading script.
 

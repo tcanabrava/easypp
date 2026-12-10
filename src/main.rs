@@ -157,6 +157,10 @@ fn run_action(
             binaries,
             tests: test,
         },
+        Actions::Test(_) => ExecutableSelection {
+            binaries: false,
+            tests: true,
+        },
         _ => ExecutableSelection::ALL,
     };
     let environment = match &action {

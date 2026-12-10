@@ -434,6 +434,11 @@ fn build_selects_libraries_programs_and_tests_without_running_them() {
     p.write("src/bin/check.c", "int main(void) { return 0; }\n");
     p.ok(&["build", "--release", "--test"]);
     assert!(p.exists("build/release/bin/check"));
+
+    p.remove("test-ran");
+    let output = p.fails(&["test", "check", "--release"]);
+    assert!(output.contains("1 failed"), "{output}");
+    assert!(p.exists("test-ran"));
 }
 
 #[test]
@@ -1439,7 +1444,11 @@ esac
         "src/libs/helper/helper.c",
         "int helper(void) { return 0; }\n",
     );
-    fs::create_dir_all(p.dir.join("src/tests")).unwrap();
+    p.write("src/tests/smoke.c", "int main(void) { return 0; }\n");
+    let output = invoke(&["test", "--release"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("1 passed; 0 failed"));
+    assert!(!p.exists("hpc.conf"));
     fs::rename(
         p.dir.join("src/bin/example.cpp"),
         p.dir.join("src/tests/example.cpp"),
