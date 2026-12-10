@@ -1665,6 +1665,8 @@ if "$dry"; then
     printf ' * [ ] %s/%s (module: tools/TinyProbe/1-GCCcore-13.2.0)\n' "$PWD" "$recipe"
 else
     printf 'install\n' >> calls
+    printf 'EasyBuild fixture is building\n'
+    sleep 11
     mkdir -p "$EASYBUILD_PREFIX/modules/all"
     touch "$EASYBUILD_PREFIX/modules/all/installed"
 fi
@@ -1728,6 +1730,15 @@ fi
         assert!(output.status.success(), "{}", text(&output));
         if attempt == 0 {
             let diagnostics = text(&output);
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("EasyBuild fixture is building")
+            );
+            assert!(
+                diagnostics.contains(
+                    "still waiting for EasyBuild to install TinyProbe-1-GCCcore-13.2.0.eb"
+                ),
+                "{diagnostics}"
+            );
             assert!(
                 diagnostics.contains("searching EasyBuild recipes for <tinyprobe.h>"),
                 "{diagnostics}"

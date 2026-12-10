@@ -2,6 +2,7 @@
 
 use crate::config::valid_name;
 use crate::environment::Environment;
+use crate::progress;
 use easypp_core::ui;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -50,17 +51,27 @@ impl<'a> EasyBuild<'a> {
     }
 
     pub fn provision(&self, recipes: &[String]) -> Result<(), String> {
-        ui::status("Provisioning", &recipes.join(", "));
-        for dry_run in [true, false] {
-            self.run(self.command(dry_run).args(recipes))?;
-        }
-        Ok(())
+        let names = recipes.join(", ");
+        ui::status("Planning", &names);
+        self.run(
+            self.command(true).args(recipes),
+            &format!("EasyBuild to plan {names}"),
+        )?;
+        ui::status("Provisioning", &names);
+        self.run(
+            self.command(false).args(recipes),
+            &format!("EasyBuild to install {names}"),
+        )
     }
 
-    fn run(&self, command: &mut Command) -> Result<(), String> {
-        let status = command
-            .status()
+    fn run(&self, command: &mut Command, context: &str) -> Result<(), String> {
+        let mut child = command
+            .spawn()
             .map_err(|error| format!("cannot run EasyBuild: {error}"))?;
+        let status = progress::wait(&mut child, progress::INTERVAL, |elapsed| {
+            progress::report(context, elapsed);
+        })
+        .map_err(|error| format!("cannot wait for EasyBuild: {error}"))?;
         if status.success() {
             Ok(())
         } else {
@@ -176,7 +187,10 @@ impl<'a> EasyBuild<'a> {
 
     pub fn install(&self, recipe: &Recipe) -> Result<(), String> {
         ui::status("Provisioning", &recipe.name);
-        self.run(self.command(false).arg(&recipe.path))
+        self.run(
+            self.command(false).arg(&recipe.path),
+            &format!("EasyBuild to install {}", recipe.name),
+        )
     }
 }
 
