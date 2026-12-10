@@ -1509,8 +1509,16 @@ esac
             .unwrap()
     };
     let run = || invoke(&["run", "--release"]);
-    let output = run();
+    let output = invoke(&["run", "--release", "--verbose"]);
     assert!(output.status.success(), "{}", text(&output));
+    let diagnostics = text(&output);
+    for line in [
+        "math/Transform/1 supplies <transform3.h>: compile and link probe passed",
+        "rejecting math/Transform/2 for <transform3.h>: it would unload part of the active stack",
+        "rejecting math/Transform/3 for <transform3.h>: compile and link probe failed",
+    ] {
+        assert!(diagnostics.contains(line), "{diagnostics}");
+    }
     let recorded = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
     assert!(recorded.contains("io/Archive/1"), "{recorded}");
     assert!(recorded.contains("math/Transform/1"), "{recorded}");
@@ -1531,6 +1539,7 @@ esac
         output.contains("math/Transform/1, math/Transform/2"),
         "{output}"
     );
+    assert!(!output.contains("HPC:"), "{output}");
     assert!(!p.exists("hpc.conf"));
 
     p.write(
@@ -1648,7 +1657,7 @@ fi
     .unwrap();
     let run = || {
         Command::new(easypp())
-            .args(["build", "--release"])
+            .args(["build", "--release", "--verbose"])
             .current_dir(&p.dir)
             .env("PATH", &path)
             .env("LMOD_CMD", p.dir.join("tools/lmod"))
@@ -1687,9 +1696,22 @@ fi
     );
     p.remove("missing-dependency");
 
-    for _ in 0..2 {
+    for attempt in 0..2 {
         let output = run();
         assert!(output.status.success(), "{}", text(&output));
+        if attempt == 0 {
+            let diagnostics = text(&output);
+            assert!(
+                diagnostics.contains("searching EasyBuild recipes for <tinyprobe.h>"),
+                "{diagnostics}"
+            );
+            assert!(
+                diagnostics.contains(
+                    "EasyBuild recipe TinyProbe-1-GCCcore-13.2.0.eb supplies <tinyprobe.h>"
+                ),
+                "{diagnostics}"
+            );
+        }
     }
     assert_eq!(
         fs::read_to_string(p.dir.join("calls")).unwrap(),

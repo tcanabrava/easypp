@@ -148,7 +148,11 @@ pub fn record(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn resolve(root: &Path, executables: &ExecutableSelection) -> Result<(), String> {
+pub fn resolve(
+    root: &Path,
+    executables: &ExecutableSelection,
+    verbose: bool,
+) -> Result<(), String> {
     let initial = Environment::current();
     let mut environment = initial.clone();
     if let Some(prefix) = crate::slurm::easybuild_prefix(root)? {
@@ -160,7 +164,8 @@ pub fn resolve(root: &Path, executables: &ExecutableSelection) -> Result<(), Str
     if let Some(lmod) = environment.lmod() {
         let before = environment.clone();
         let recipes;
-        (environment, recipes) = crate::discovery::resolve(root, &lmod, environment, executables)?;
+        (environment, recipes) =
+            crate::discovery::resolve(root, &lmod, environment, executables, verbose)?;
         if environment != before {
             let mut modules = Vec::new();
             let mut recorded_recipes = Vec::new();

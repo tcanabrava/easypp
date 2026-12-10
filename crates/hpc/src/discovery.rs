@@ -35,6 +35,7 @@ pub(super) fn resolve(
     lmod: &OsStr,
     environment: Environment,
     executables: &ExecutableSelection,
+    verbose: bool,
 ) -> Result<(Environment, Vec<String>), String> {
     let requirements = requirements::for_project(root, crate::slurm::uses_pmix(), executables);
     if requirements.is_empty() {
@@ -118,24 +119,72 @@ pub(super) fn resolve(
                 .filter(|module| matches_requirement(module, requirement))
                 .collect();
             if visible.is_empty() {
+                trace(
+                    verbose,
+                    format_args!(
+                        "{} has no matching visible Lmod modules",
+                        requirement.label()
+                    ),
+                );
                 absent.push(index);
             }
-            let compatible = visible.into_iter().filter_map(|module| {
-                let proposed = active.apply(lmod, ["load", module], true).ok()?;
-                if !proposed.loaded().any(|name| name == module)
-                    || !active
-                        .loaded()
-                        .all(|old| proposed.loaded().any(|name| name == old))
-                {
-                    return None;
-                }
-                Some((module, proposed))
-            });
             let mut candidates = Vec::new();
-            for (module, proposed) in compatible {
+            for module in visible {
+                let Ok(proposed) = active.apply(lmod, ["load", module], true) else {
+                    trace(
+                        verbose,
+                        format_args!(
+                            "rejecting {module} for {}: Lmod load failed",
+                            requirement.label()
+                        ),
+                    );
+                    continue;
+                };
+                if !proposed.loaded().any(|name| name == module) {
+                    trace(
+                        verbose,
+                        format_args!(
+                            "rejecting {module} for {}: Lmod did not load the requested module",
+                            requirement.label()
+                        ),
+                    );
+                    continue;
+                }
+                if !active
+                    .loaded()
+                    .all(|old| proposed.loaded().any(|name| name == old))
+                {
+                    trace(
+                        verbose,
+                        format_args!(
+                            "rejecting {module} for {}: it would unload part of the active stack",
+                            requirement.label()
+                        ),
+                    );
+                    continue;
+                }
                 let found = probe(&proposed, &missing, true)?;
+                let probe_kind = match requirement.probe {
+                    Probe::Header(_) => "compile and link probe",
+                    Probe::Executable(_) => "executable version probe",
+                };
                 if found.contains(&index) {
+                    trace(
+                        verbose,
+                        format_args!(
+                            "{module} supplies {}: {probe_kind} passed",
+                            requirement.label()
+                        ),
+                    );
                     candidates.push((module, proposed, found));
+                } else {
+                    trace(
+                        verbose,
+                        format_args!(
+                            "rejecting {module} for {}: {probe_kind} failed",
+                            requirement.label()
+                        ),
+                    );
                 }
             }
             if candidates.len() == 1 {
@@ -172,10 +221,21 @@ pub(super) fn resolve(
             if let Ok(easybuild) = EasyBuild::new(&active, root) {
                 for index in absent {
                     let requirement = &requirements[index];
+                    trace(
+                        verbose,
+                        format_args!("searching EasyBuild recipes for {}", requirement.label()),
+                    );
                     let families = search_families(requirement);
                     let Some(recipe) = easybuild
                         .discover(&families, |family| matches_family(family, requirement))?
                     else {
+                        trace(
+                            verbose,
+                            format_args!(
+                                "no matching EasyBuild recipe for {}",
+                                requirement.label()
+                            ),
+                        );
                         continue;
                     };
                     easybuild.install(&recipe)?;
@@ -204,6 +264,14 @@ pub(super) fn resolve(
                             requirement.label()
                         ));
                     }
+                    trace(
+                        verbose,
+                        format_args!(
+                            "EasyBuild recipe {} supplies {}",
+                            recipe.name,
+                            requirement.label()
+                        ),
+                    );
                     installed = Some((recipe.module, proposed, found));
                     recipes.push(recipe.name);
                     break;
@@ -228,6 +296,12 @@ pub(super) fn resolve(
         }
     }
     Ok((if adopted { active } else { environment }, recipes))
+}
+
+fn trace(verbose: bool, message: std::fmt::Arguments<'_>) {
+    if verbose {
+        eprintln!("HPC: {message}");
+    }
 }
 
 fn catalog(environment: &Environment, lmod: &OsStr) -> Result<BTreeSet<String>, String> {
