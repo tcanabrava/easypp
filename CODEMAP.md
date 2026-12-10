@@ -61,7 +61,7 @@ at the project root. [Cache](crates/build/src/cache.rs) · [Build directories](c
 | Area | Entry points |
 | --- | --- |
 | CLI options, project creation, and diagnostics | [Clap arguments](src/cli.rs) · [Scaffolding](src/scaffold.rs) · [Doctor](src/doctor.rs) |
-| Folder conventions and source scanning | [Layout and locking](crates/core/src/layout.rs) · [Source classification and includes](crates/core/src/source.rs) · [Preprocessor conditions](crates/core/src/cond.rs) |
+| Folder conventions and source scanning | [Layout and locking](crates/core/src/layout.rs) · [Source classification](crates/core/src/source.rs) · [Project include discovery](crates/build/src/project/includes.rs) · [Preprocessor conditions](crates/core/src/cond.rs) |
 | Header-to-library resolution and Conan | [`System::resolve` and dependency flags](crates/deps/src/system.rs) · [Compiler and pkg-config discovery](crates/deps/src/system/discovery.rs) · [Conan install and metadata](crates/deps/src/conan.rs) |
 | Qt UI, QML, KConfig, and GResource | [Framework dependency discovery](crates/build/src/project.rs) · [Code generation phases](crates/build/src/builder/plan.rs) · [Qt discovery](crates/deps/src/qt.rs) · [KDE discovery](crates/deps/src/kde.rs) |
 | Compiler flags, linkage, and compiler caches | [Toolchain selection](crates/core/src/toolchain.rs) · [Compiler commands](crates/build/src/builder/compile.rs) · [Linking](crates/build/src/builder.rs) · [ccache and sccache selection](crates/core/src/compiler_cache.rs) |

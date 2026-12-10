@@ -134,3 +134,69 @@ fn explains_undefined_references() {
         "{out}"
     );
 }
+
+#[test]
+fn expands_macro_includes_for_rebuilds_and_project_library_discovery() {
+    let p = Project::temporary("macro-includes");
+    let macros = r#"
+#define CONCAT_IMPL(a, b) a##b
+#define CONCAT(a, b) CONCAT_IMPL(a, b)
+#define STRINGIZE_IMPL(x) #x
+#define STRINGIZE(x) STRINGIZE_IMPL(x)
+#define MAKE_HEADER(base, suffix) STRINGIZE(CONCAT(base, suffix))
+#define PLATFORM win32
+"#;
+    let local_header = "src/bin/driver_win32.h";
+    p.write(local_header, "#define DRIVER_VALUE 42\n");
+    p.write(
+        "src/bin/local.c",
+        &format!(
+            "{macros}#include MAKE_HEADER(driver_, PLATFORM.h)\n\
+             int main(void) {{ return DRIVER_VALUE != 42; }}\n"
+        ),
+    );
+    let first = p.ok(&["run", "local", "--release"]);
+    assert!(first.contains("Compiling src/bin/local.c"), "{first}");
+    let unchanged = p.ok(&["run", "local", "--release"]);
+    assert!(!unchanged.contains("Compiling "), "{unchanged}");
+    fs::File::open(p.dir.join(local_header))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now())
+        .unwrap();
+    let updated = p.ok(&["run", "local", "--release"]);
+    assert!(updated.contains("Compiling src/bin/local.c"), "{updated}");
+
+    // The macro is used in a header-only library and expanded in the program's
+    // context. Only one of the two driver libraries should reach the link line.
+    p.write(
+        "src/libs/config/select.h",
+        "#include MAKE_HEADER(PLATFORM/driver_, PLATFORM.h)\n",
+    );
+    for (platform, value) in [("win32", 42), ("unix_driver", 17)] {
+        let header = format!("driver_{platform}.h");
+        p.write(
+            &format!("src/libs/{platform}/{header}"),
+            "int driver_value(void);\n",
+        );
+        p.write(
+            &format!("src/libs/{platform}/driver.c"),
+            &format!("#include \"{header}\"\nint driver_value(void) {{ return {value}; }}\n"),
+        );
+    }
+    let source = |macros| {
+        format!(
+            "{macros}#include \"config/select.h\"\n#include <stdio.h>\n\
+             int main(void) {{ printf(\"%d\\n\", driver_value()); }}\n"
+        )
+    };
+    p.write("src/bin/chooser.c", &source(macros));
+    let windows = p.ok(&["run", "chooser", "--release"]);
+    assert!(windows.lines().any(|line| line == "42"), "{windows}");
+
+    p.write(
+        "src/bin/chooser.c",
+        &source(&macros.replace("#define PLATFORM win32", "#define PLATFORM unix_driver")),
+    );
+    let unix = p.ok(&["run", "chooser", "--release"]);
+    assert!(unix.lines().any(|line| line == "17"), "{unix}");
+}
