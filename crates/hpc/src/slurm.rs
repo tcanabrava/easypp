@@ -1,6 +1,7 @@
 //! Build on one compute task, then launch the chosen program with Slurm.
 use crate::config::{Config, Profile};
 use crate::hpc::replay_stack;
+use crate::progress;
 use easypp_core::{generated, ui};
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -25,10 +26,11 @@ const EASYBUILD_PREFIX: &str = "EASYPP_SLURM_EASYBUILD_PREFIX";
 impl Profile {
     fn allocate(&self, program: &Path) -> Result<ExitStatus, String> {
         let mut command = Command::new("salloc");
+        let tasks = self.tasks()?;
         command
             .env(ALLOCATING, "1")
             .arg(format!("--nodes={}", self.nodes))
-            .arg(format!("--ntasks={}", self.tasks()?))
+            .arg(format!("--ntasks={tasks}"))
             .arg(format!("--ntasks-per-node={}", self.tasks_per_node))
             .arg(format!("--cpus-per-task={}", self.cpus_per_task));
         if self.gpus_per_node != 0 {
@@ -44,7 +46,13 @@ impl Profile {
                 command.arg(format!("--{flag}={value}"));
             }
         }
-        ui::status("Allocating", "Slurm resources from hpc.conf");
+        ui::status(
+            "Allocating",
+            &format!(
+                "Slurm resources from hpc.conf ({} node(s), {tasks} task(s), {} CPU(s) per task)",
+                self.nodes, self.cpus_per_task
+            ),
+        );
         command
             .arg(program)
             .args(env::args_os().skip(1))
@@ -195,11 +203,19 @@ pub fn run(root: &Path) -> Result<Option<ExitStatus>, String> {
     if env::var_os("LMOD_CMD").is_none_or(|value| value.is_empty()) {
         prepare.args(["bash", "--login", "-c", "exec \"$@\"", "easypp-slurm"]);
     }
-    let status = prepare
+    let mut child = prepare
         .arg(&program)
         .args(env::args_os().skip(1))
-        .status()
+        .spawn()
         .map_err(|e| format!("cannot start a Slurm build task with srun: {e}"))?;
+    let status = progress::wait(&mut child, progress::INTERVAL, |elapsed| {
+        eprintln!(
+            "HPC: still waiting for the build step in Slurm job {} ({} s elapsed). Slurm may still be starting the step, or the compute node may still be building.",
+            job.to_string_lossy(),
+            elapsed.as_secs()
+        );
+    })
+    .map_err(|e| format!("cannot wait for the Slurm build task: {e}"))?;
     if !status.success() {
         return Ok(Some(status));
     }

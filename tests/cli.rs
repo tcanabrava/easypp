@@ -1104,6 +1104,9 @@ while [ "${1#--}" != "$1" ]; do
 done
 if [ "$EASYPP_SLURM_PHASE" = prepare ]; then
     test "$tasks" -eq 1
+    if [ -f slow-prepare ]; then
+        sleep 11
+    fi
     SLURM_STEP_ID=0 SLURM_NTASKS=1 EASYBUILD_PREFIX="$PWD/site-prefix" exec "$@"
 fi
 printf '%s\n' "$OMP_NUM_THREADS" >> openmp-threads
@@ -1177,9 +1180,15 @@ SLURM_JOB_ID=456 exec "$@"
     p.remove("build");
     let profile = "[slurm]\nnodes = 2\ntasks_per_node = 2\ncpus_per_task = 3\ngpus_per_node = 1\npartition = \"interactive\"\nqos = \"debug\"\nconstraint = \"gpu\"\ntime = \"00:05:00\"\n";
     p.write("hpc.conf", profile);
+    p.write("slow-prepare", "");
     let first = run(true, &serial);
+    p.remove("slow-prepare");
     assert!(first.status.success(), "{}", text(&first));
     let first = text(&first);
+    assert!(
+        first.contains("still waiting for the build step in Slurm job"),
+        "{first}"
+    );
     assert!(first.contains("Wrote run.slurm"), "{first}");
     assert_eq!(first.matches("Compiling src/bin/probe.c").count(), 1);
     assert!(!p.exists("salloc-options"));
@@ -1190,6 +1199,10 @@ SLURM_JOB_ID=456 exec "$@"
     assert!(second.status.success(), "{}", text(&second));
     assert_eq!(String::from_utf8_lossy(&second.stdout), "0\n1\n2\n3\n");
     let second = text(&second);
+    assert!(
+        second.contains("Slurm resources from hpc.conf (2 node(s), 4 task(s), 3 CPU(s) per task)"),
+        "{second}"
+    );
     assert!(second.contains("edited-launcher"), "{second}");
     assert_eq!(second.matches("Compiling src/bin/parallel.c").count(), 1);
     assert_eq!(

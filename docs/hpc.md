@@ -87,6 +87,12 @@ needs them. An existing allocation supplies the task and CPU counts. Without
 `[slurm]` or an active allocation, `easypp run` runs locally. Invoke easypp from
 the allocation shell to let it manage the build and launch steps.
 
+When requesting an allocation, easypp prints the node, task, and CPU
+counts and leaves Slurm's queue messages visible. Once a job is allocated,
+easypp reports elapsed time if the compute-node build step takes more than
+10 seconds. Slurm may still be starting the step, or the build may still be
+running on the node.
+
 For unresolved headers and required build tools in an Lmod environment, easypp
 looks for visible module families that can supply them. It checks headers with
 the compiler and linker, and checks tools by running their version command.
