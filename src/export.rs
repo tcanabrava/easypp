@@ -96,33 +96,34 @@ fn check_path(path: &Path) -> Result<(), String> {
 }
 
 fn validate_inputs(project: &Project) -> Result<(), String> {
-    let check_sources = |name: &str, sources: &[PathBuf], files: &qt::QtFiles| {
-        check_name(name)?;
-        for source in sources
-            .iter()
-            .chain(&files.moc)
-            .chain(&files.ui)
-            .chain(&files.qrc)
-            .chain(&files.kconfig)
-            .chain(&files.gresource)
-        {
-            check_path(source)?;
-        }
-        if let Some(qml) = &files.qml {
-            check_literal(&qml.prefix)?;
-            check_path(&qml.base)?;
-            for file in &qml.files {
-                check_path(file)?;
+    let check_sources =
+        |name: &str, sources: &[PathBuf], files: &qt::QtFiles, gresource: &[PathBuf]| {
+            check_name(name)?;
+            for source in sources
+                .iter()
+                .chain(&files.moc)
+                .chain(&files.ui)
+                .chain(&files.qrc)
+                .chain(&files.kconfig)
+                .chain(gresource)
+            {
+                check_path(source)?;
             }
-        }
-        Ok::<_, String>(())
-    };
+            if let Some(qml) = &files.qml {
+                check_literal(&qml.prefix)?;
+                check_path(&qml.base)?;
+                for file in &qml.files {
+                    check_path(file)?;
+                }
+            }
+            Ok::<_, String>(())
+        };
     for lib in project.libs.values() {
         check_path(&lib.dir)?;
-        check_sources(&lib.name, &lib.sources, &lib.qt)?;
+        check_sources(&lib.name, &lib.sources, &lib.qt, &lib.gresource)?;
     }
     for target in project.targets() {
-        check_sources(&target.name, &target.sources, &target.qt)?;
+        check_sources(&target.name, &target.sources, &target.qt, &target.gresource)?;
     }
     for dep in project
         .libs
@@ -523,11 +524,11 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
     for lib in &target.libs {
         sources.extend(project.libs[lib].qt.qrc.iter().map(|s| path(s)));
     }
-    let manifests = target.qt.gresource.iter().chain(
+    let manifests = target.gresource.iter().chain(
         target
             .libs
             .iter()
-            .flat_map(|lib| &project.libs[lib].qt.gresource),
+            .flat_map(|lib| &project.libs[lib].gresource),
     );
     for (i, manifest) in manifests.enumerate() {
         let name = format!(

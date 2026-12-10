@@ -18,7 +18,6 @@ use easypp_core::{
         sorted_entries, walk,
     },
     options::Options,
-    process,
     source::{
         DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, executable_name, include_target,
         include_tokens,
@@ -26,7 +25,7 @@ use easypp_core::{
     ui,
 };
 use easypp_deps::{
-    conan, kde,
+    conan, glib, kde,
     qt::{self, QtFiles, QtTools},
     system::{SysDep, System},
 };
@@ -55,6 +54,7 @@ pub struct Library {
     pub closure: Vec<String>,
     /// Files for moc, uic and rcc.
     pub qt: QtFiles,
+    pub gresource: Vec<PathBuf>,
     /// A folder in src/thirdparty with sources: compiled without -Werror.
     pub third_party: bool,
 }
@@ -75,6 +75,7 @@ impl Library {
             link_flags: Vec::new(),
             closure: Vec::new(),
             qt: QtFiles::default(),
+            gresource: Vec::new(),
             third_party,
         }
     }
@@ -107,6 +108,7 @@ pub struct Target {
     pub link_flags: Vec<String>,
     /// Files for moc, uic and rcc.
     pub qt: QtFiles,
+    pub gresource: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -373,7 +375,10 @@ fn discover(
             lib.system.insert(SysDep::CudaRuntime);
         }
         lib.qt = QtFiles::from_files(&lib.dir, &files, scan.moc)?;
+        lib.gresource = glib::manifests(&files);
         lib.system.extend(framework_deps(&lib.qt, &system)?);
+        lib.system
+            .extend(glib::dependency(&lib.gresource, &system)?);
     }
     let lib_order = topo_order(&libs)?;
 
@@ -544,19 +549,6 @@ fn framework_deps(files: &QtFiles, system: &System) -> Result<Vec<SysDep>, Strin
     if !files.kconfig.is_empty() {
         deps.extend(system.resolve("KConfigSkeleton"));
     }
-    if !files.gresource.is_empty() {
-        if !process::in_path("glib-compile-resources") {
-            return Err(
-                "GResource manifests need glib-compile-resources (install GLib development tools)"
-                    .into(),
-            );
-        }
-        deps.push(
-            system
-                .package("gio-2.0")
-                .ok_or("GResource manifests need GIO development headers")?,
-        );
-    }
     if files.qml.is_some() {
         deps.push(
             system
@@ -651,6 +643,7 @@ fn discover_targets(
         let libs = link_order(&dependencies, ctx.libs, ctx.lib_order);
         // A folder target owns its .ui/.qrc files; a single-file target has none.
         let qt = QtFiles::from_files(&entry, if entry.is_dir() { &files } else { &[] }, scan.moc)?;
+        let gresource = glib::manifests(if entry.is_dir() { &files } else { &[] });
 
         let mut system: Vec<SysDep> = Vec::new();
         let header_libraries = header_libraries(ctx.system, scan.external);
@@ -671,7 +664,11 @@ fn discover_targets(
             }
         }
         let cuda = crate::cuda::contains_sources(&sources).then_some(SysDep::CudaRuntime);
-        for dep in framework_deps(&qt, ctx.system)?.into_iter().chain(cuda) {
+        for dep in framework_deps(&qt, ctx.system)?
+            .into_iter()
+            .chain(glib::dependency(&gresource, ctx.system)?)
+            .chain(cuda)
+        {
             if !system.contains(&dep) {
                 system.push(dep);
             }
@@ -689,6 +686,7 @@ fn discover_targets(
             cflags,
             link_flags,
             qt,
+            gresource,
         });
     }
     Ok(targets)

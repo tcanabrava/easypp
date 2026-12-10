@@ -256,6 +256,12 @@ int main(void) {
 "#,
     );
     assert!(p.ok(&["run", "check"]).contains("glib-compile-resources"));
+    let info = p.ok(&["info"]);
+    assert!(
+        info.contains("GResource src/bin/check/app.gresource.xml"),
+        "{info}"
+    );
+    assert!(!info.contains("qt: gresource"), "{info}");
     assert!(!p.ok(&["build"]).contains("Generating"));
     p.write(resource, &"b".repeat(6_000));
     assert!(p.ok(&["run", "check"]).contains("glib-compile-resources"));

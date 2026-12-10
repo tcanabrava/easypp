@@ -17,6 +17,8 @@ use easypp_core::{
     toolchain, ui,
 };
 use easypp_deps::{
+    codegen::Step as CodegenStep,
+    glib,
     qt::{self, QtFiles},
     system::SysDep,
 };
@@ -120,6 +122,7 @@ struct Component {
     /// System flags plus the generated-file folders on the include path.
     cflags: Vec<String>,
     plan: qt::Plan,
+    glib: Vec<CodegenStep>,
 }
 
 impl Component {
@@ -148,17 +151,29 @@ pub fn qml_typeinfo_path(opts: &Options, target: &Target) -> PathBuf {
     gen_dir(opts, &target_key(target)).join(qt::QML_TYPEINFO)
 }
 
+struct ComponentInputs<'a> {
+    sources: &'a [PathBuf],
+    cflags: &'a [String],
+    qt: &'a QtFiles,
+    gresource: &'a [PathBuf],
+    libraries: &'a [String],
+}
+
 fn component(
     project: &Project,
     opts: &Options,
     key: &str,
-    sources: &[PathBuf],
-    system_cflags: &[String],
-    qt_files: &QtFiles,
-    closure: &[String],
+    inputs: ComponentInputs<'_>,
 ) -> Component {
+    let ComponentInputs {
+        sources,
+        cflags: system_cflags,
+        qt: qt_files,
+        gresource,
+        libraries: closure,
+    } = inputs;
     let mut cflags = system_cflags.to_vec();
-    if !qt_files.is_empty() {
+    if !qt_files.is_empty() || !gresource.is_empty() {
         cflags.push(format!("-I{}", gen_dir(opts, key).display()));
     }
     if qt_files
@@ -175,11 +190,11 @@ fn component(
     }
     // Headers of used libraries may include their ui_*.h.
     for lib in closure {
-        if !project.libs[lib].qt.is_empty() {
+        if !project.libs[lib].qt.is_empty() || !project.libs[lib].gresource.is_empty() {
             cflags.push(format!("-I{}", gen_dir(opts, &lib_key(lib)).display()));
         }
     }
-    let mut plan = match &project.qt_tools {
+    let plan = match &project.qt_tools {
         Some(tools) if qt_files.needs_qt() => {
             let mut flags = base_includes();
             flags.extend(cflags.iter().cloned());
@@ -187,14 +202,17 @@ fn component(
         }
         _ => qt::Plan::default(),
     };
-    qt::glib_resources(&mut plan, qt_files, &gen_dir(opts, key));
+    let glib = glib::plan(gresource, &gen_dir(opts, key));
+    let mut resources = plan.resources.clone();
+    resources.extend(glib.iter().map(|step| step.output.clone()));
     let mut all_sources = sources.to_vec();
     all_sources.extend(plan.sources.iter().cloned());
     Component {
         sources: all_sources,
-        resources: plan.resources.clone(),
+        resources,
         cflags,
         plan,
+        glib,
     }
 }
 
@@ -218,10 +236,13 @@ impl<'a> BuildPlan<'a> {
                         project,
                         opts,
                         &lib_key(name),
-                        &lib.sources,
-                        &lib.cflags,
-                        &lib.qt,
-                        &lib.closure,
+                        ComponentInputs {
+                            sources: &lib.sources,
+                            cflags: &lib.cflags,
+                            qt: &lib.qt,
+                            gresource: &lib.gresource,
+                            libraries: &lib.closure,
+                        },
                     ),
                 )
             })
@@ -236,10 +257,13 @@ impl<'a> BuildPlan<'a> {
                         project,
                         opts,
                         &target_key(target),
-                        &target.sources,
-                        &target.cflags,
-                        &target.qt,
-                        &target.libs,
+                        ComponentInputs {
+                            sources: &target.sources,
+                            cflags: &target.cflags,
+                            qt: &target.qt,
+                            gresource: &target.gresource,
+                            libraries: &target.libs,
+                        },
                     ),
                 )
             })
@@ -265,7 +289,7 @@ impl<'a> BuildPlan<'a> {
     /// Generate framework sources and compile module providers for editor tools.
     pub fn generate(&self) -> Result<(), String> {
         let (project, opts) = (self.project, self.opts);
-        let plans: Vec<_> = self.components().map(|component| &component.plan).collect();
+        let plans: Vec<_> = self.components().collect();
         run_codegen(project, &plans, opts)?;
 
         let units = || {
@@ -399,11 +423,10 @@ fn build_targets(
     let plan = BuildPlan::new(project, opts);
     let libs = &plan.libs;
     let programs: Vec<_> = targets.iter().map(|t| (*t, plan.program(t))).collect();
-    // 1. Qt code generation.
-    let plans: Vec<&qt::Plan> = libs
+    // 1. Code generation.
+    let plans: Vec<&Component> = libs
         .values()
         .chain(programs.iter().map(|(_, c)| *c))
-        .map(|c| &c.plan)
         .collect();
     run_codegen(project, &plans, opts)?;
     plan.write_compile_commands()?;
@@ -757,6 +780,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
         for step in qt::Plan::PHASES
             .into_iter()
             .flat_map(|phase| phase(&c.plan))
+            .chain(&c.glib)
         {
             expected.insert(step.output.clone());
             expected.extend(step.additional_outputs.iter().cloned());
@@ -879,8 +903,11 @@ fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, expected: &HashSet<PathBuf>)
 }
 
 /// Waits for a phase to finish before checking the next phase's inputs.
-fn run_codegen(project: &Project, plans: &[&qt::Plan], opts: &Options) -> Result<(), String> {
-    for (path, contents) in plans.iter().filter_map(|plan| plan.qml_manifest.as_ref()) {
+fn run_codegen(project: &Project, plans: &[&Component], opts: &Options) -> Result<(), String> {
+    for (path, contents) in plans
+        .iter()
+        .filter_map(|plan| plan.plan.qml_manifest.as_ref())
+    {
         if fs::read_to_string(path).ok().as_ref() != Some(contents) {
             fs::create_dir_all(path.parent().unwrap())
                 .and_then(|_| fs::write(path, contents))
@@ -890,25 +917,39 @@ fn run_codegen(project: &Project, plans: &[&qt::Plan], opts: &Options) -> Result
         }
     }
     for phase in qt::Plan::PHASES {
-        let jobs = plans
-            .iter()
-            .flat_map(|plan| phase(plan))
-            .filter(|s| {
-                !up_to_date(&s.output, &s.cmd, &s.inputs)
-                    || s.additional_outputs.iter().any(|p| !p.is_file())
-            })
-            .map(|s| Job {
-                verb: "Generating",
-                label: format!("{} {}", s.tool, s.input.display()),
-                output: s.output.clone(),
-                additional_outputs: s.additional_outputs.clone(),
-                cmd: s.cmd.clone(),
-                compiler: false,
-            })
-            .collect();
-        run_jobs(jobs, opts, project)?;
+        run_generated(
+            project,
+            opts,
+            plans.iter().flat_map(|component| phase(&component.plan)),
+        )?;
     }
-    Ok(())
+    run_generated(
+        project,
+        opts,
+        plans.iter().flat_map(|component| &component.glib),
+    )
+}
+
+fn run_generated<'a>(
+    project: &Project,
+    opts: &Options,
+    steps: impl Iterator<Item = &'a CodegenStep>,
+) -> Result<(), String> {
+    let jobs = steps
+        .filter(|s| {
+            !up_to_date(&s.output, &s.cmd, &s.inputs)
+                || s.additional_outputs.iter().any(|p| !p.is_file())
+        })
+        .map(|s| Job {
+            verb: "Generating",
+            label: format!("{} {}", s.tool, s.input.display()),
+            output: s.output.clone(),
+            additional_outputs: s.additional_outputs.clone(),
+            cmd: s.cmd.clone(),
+            compiler: false,
+        })
+        .collect();
+    run_jobs(jobs, opts, project)
 }
 
 fn header_unit(

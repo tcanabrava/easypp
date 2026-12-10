@@ -736,6 +736,9 @@ fn print_info(project: &Project, opts: &Options) {
         if !lib.qt.is_empty() {
             println!("  {:<41} qt: {}", "", lib.qt.summary());
         }
+        for manifest in &lib.gresource {
+            println!("  {:<41} GResource {}", "", manifest.display());
+        }
     }
 
     for (title, targets) in [("executables", &project.bins), ("tests", &project.tests)] {
@@ -751,6 +754,9 @@ fn print_info(project: &Project, opts: &Options) {
             }
             if !t.qt.is_empty() {
                 println!("  {:<20} qt: {}", "", t.qt.summary());
+            }
+            for manifest in &t.gresource {
+                println!("  {:<20} GResource {}", "", manifest.display());
             }
         }
     }

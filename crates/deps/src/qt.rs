@@ -12,8 +12,8 @@
 //! Generated files go to `build/<profile>/gen/<component>/`, which is on the
 //! include path of that component and of everything that uses it.
 
-use crate::system::SysDep;
-use easypp_core::{depfile, layout, source::Lang, ui};
+use crate::{codegen::Step, system::SysDep};
+use easypp_core::{layout, source::Lang, ui};
 use quick_xml::escape::escape;
 use quick_xml::{Reader, events::Event};
 use std::collections::HashSet;
@@ -37,7 +37,6 @@ pub struct QtFiles {
     pub qrc: Vec<PathBuf>,
     pub qml: Option<QmlResources>,
     pub kconfig: Vec<PathBuf>,
-    pub gresource: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -128,11 +127,6 @@ impl QtFiles {
             qrc,
             qml,
             kconfig: with_ext("kcfgc"),
-            gresource: files
-                .iter()
-                .filter(|p| p.to_string_lossy().ends_with(".gresource.xml"))
-                .cloned()
-                .collect(),
         })
     }
 
@@ -145,7 +139,7 @@ impl QtFiles {
     }
 
     pub fn is_empty(&self) -> bool {
-        !self.needs_qt() && self.gresource.is_empty()
+        !self.needs_qt()
     }
 
     pub fn moc_headers(&self) -> impl Iterator<Item = &Path> {
@@ -166,7 +160,6 @@ impl QtFiles {
             ("uic", &self.ui),
             ("rcc", &self.qrc),
             ("kconfig", &self.kconfig),
-            ("gresource", &self.gresource),
         ] {
             if !files.is_empty() {
                 let names: Vec<String> = files
@@ -358,17 +351,6 @@ pub fn find_tools<'a>(mut deps: impl Iterator<Item = &'a SysDep>) -> Option<QtTo
         qmltyperegistrar: find("qmltyperegistrar"),
         qmllint: find("qmllint"),
     })
-}
-
-/// One code-generation command.
-pub struct Step {
-    pub tool: &'static str,
-    pub input: PathBuf,
-    pub output: PathBuf,
-    pub cmd: Vec<String>,
-    /// Files whose change makes the output stale.
-    pub inputs: Vec<PathBuf>,
-    pub additional_outputs: Vec<PathBuf>,
 }
 
 /// Everything generated for one component.
@@ -581,43 +563,6 @@ pub fn plan(tools: &QtTools, files: &QtFiles, gen_dir: &Path, moc_flags: &[Strin
     plan
 }
 
-/// GLib resources, like Qt resources, register themselves at program startup.
-pub fn glib_resources(plan: &mut Plan, files: &QtFiles, dir: &Path) {
-    for (i, manifest) in files.gresource.iter().enumerate() {
-        let output = dir.join(format!("gresource_{i}.c"));
-        let depfile = output.with_extension("d");
-        let mut inputs = vec![manifest.clone()];
-        if let Ok(text) = fs::read_to_string(&depfile) {
-            inputs.extend(depfile::paths(&text));
-        }
-        plan.resources.push(output.clone());
-        plan.generate.push(Step {
-            tool: "glib-compile-resources",
-            input: manifest.clone(),
-            output: output.clone(),
-            cmd: vec![
-                "glib-compile-resources".into(),
-                "--generate-source".into(),
-                "--c-name".into(),
-                format!(
-                    "easypp_{}_gresource_{i}",
-                    dir.to_string_lossy()
-                        .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
-                ),
-                "--sourcedir".into(),
-                manifest.parent().unwrap().display().to_string(),
-                "--target".into(),
-                output.display().to_string(),
-                "--dependency-file".into(),
-                depfile.display().to_string(),
-                manifest.display().to_string(),
-            ],
-            inputs,
-            additional_outputs: vec![depfile],
-        });
-    }
-}
-
 /// Resolve File= relative to the .kcfgc, as KConfig's build integration does.
 pub fn kconfig_schema(config: &Path) -> Result<PathBuf, String> {
     let text = fs::read_to_string(config).map_err(|e| format!("{}: {e}", config.display()))?;
@@ -719,7 +664,6 @@ mod tests {
             qrc: vec![],
             qml: None,
             kconfig: vec![],
-            gresource: vec![],
         };
         let plan = plan(&tools, &files, Path::new("gen"), &["-DX".into()]);
         assert_eq!(plan.ui[0].output, PathBuf::from("gen/ui_window.h"));
