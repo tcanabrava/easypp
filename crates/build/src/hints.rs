@@ -8,7 +8,8 @@ use easypp_core::{
     layout::{BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, walk_all},
     source::is_header,
 };
-use std::collections::BTreeSet;
+use easypp_deps::system::SysDep;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -17,9 +18,14 @@ pub fn compile(project: &Project, output: &str) -> Vec<String> {
     let mut missing: Vec<String> = output
         .lines()
         .filter_map(|line| {
-            let rest = &line[line.find("fatal error: '")? + "fatal error: '".len()..];
-            let name = &rest[..rest.find('\'')?];
-            line.contains("file not found").then(|| name.to_string())
+            let line = without_color(line);
+            let (_, rest) = line.split_once("fatal error: ")?;
+            let name = if let Some((name, _)) = rest.split_once(": No such file or directory") {
+                name
+            } else {
+                rest.strip_prefix('\'')?.split_once("' file not found")?.0
+            };
+            Some(name.to_string())
         })
         .collect();
     missing.sort();
@@ -28,6 +34,23 @@ pub fn compile(project: &Project, output: &str) -> Vec<String> {
         .iter()
         .map(|name| missing_header(project, name))
         .collect()
+}
+
+fn without_color(line: &str) -> String {
+    let mut parts = line.split('\x1b');
+    let mut clean = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let text = part
+            .strip_prefix('[')
+            .and_then(|code| code.split_once('m'))
+            .filter(|(code, _)| {
+                code.bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b';')
+            })
+            .map_or(part, |(_, text)| text);
+        clean.push_str(text);
+    }
+    clean
 }
 
 fn missing_header(project: &Project, name: &str) -> String {
@@ -46,7 +69,7 @@ fn missing_header(project: &Project, name: &str) -> String {
     }
     format!(
         "'{name}' is not part of the project. If it belongs to a library, install its \
-         development package{}",
+         development package{}. Run `easypp doctor` to check project dependencies.",
         package_search(name)
     )
 }
@@ -66,6 +89,13 @@ fn qt_module_path(name: &str) -> PathBuf {
 
 /// How to find the package that ships a file, on this distribution.
 fn package_search(name: &str) -> String {
+    if !name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"/_.+-".contains(&byte))
+        || name.starts_with('-')
+    {
+        return String::new();
+    }
     let os = fs::read_to_string("/etc/os-release").unwrap_or_default();
     let ids: Vec<&str> = os
         .lines()
@@ -82,16 +112,23 @@ fn package_search(name: &str) -> String {
     } else if ids.iter().any(|id| id.contains("suse")) {
         format!("zypper search --provides --file-list {file}")
     } else {
-        return ".".into();
+        return String::new();
     };
-    format!("; to find which one: {command}")
+    format!(". To find the package, try `{command}`")
 }
 
 /// Help for `undefined reference to ...` (GNU ld) and `undefined symbol: ...` (lld).
-pub fn link(project: &Project, output: &str) -> Vec<String> {
+pub fn link(
+    project: &Project,
+    libraries: &[String],
+    headers: &BTreeMap<String, Option<SysDep>>,
+    output: &str,
+    verbose: bool,
+) -> Vec<String> {
     let symbols: BTreeSet<String> = output
         .lines()
         .filter_map(|line| {
+            let line = without_color(line);
             if let Some(i) = line.find("undefined reference to `") {
                 let rest = &line[i + "undefined reference to `".len()..];
                 return rest.rfind('\'').map(|end| rest[..end].to_string());
@@ -100,12 +137,68 @@ pub fn link(project: &Project, output: &str) -> Vec<String> {
                 .map(|i| line[i + "undefined symbol: ".len()..].trim().to_string())
         })
         .collect();
+    if symbols.is_empty() {
+        return Vec::new();
+    }
     let sources = project_files(project);
-    symbols
+    let mut hints: Vec<_> = symbols
         .iter()
         .take(5)
         .map(|symbol| undefined(symbol, &sources))
-        .collect()
+        .collect();
+    let mut inferred = BTreeSet::new();
+    let mut without_library = BTreeSet::new();
+    for (header, dependency) in headers.iter().chain(
+        libraries
+            .iter()
+            .flat_map(|name| &project.libs[name].header_libraries),
+    ) {
+        if let Some(dependency) = dependency {
+            inferred.insert(format!("<{header}> → {}", dependency.label()));
+        } else {
+            without_library.insert(format!("<{header}>"));
+        }
+    }
+    if inferred.is_empty() {
+        hints.push("easypp inferred no system libraries from this target's headers.".into());
+    } else {
+        let mut summary = inferred
+            .iter()
+            .take(6)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if inferred.len() > 6 {
+            summary.push_str(", …");
+        }
+        hints.push(format!(
+            "System libraries inferred for this target: {summary}."
+        ));
+    }
+    if !without_library.is_empty() {
+        let summary = without_library
+            .iter()
+            .take(6)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let suffix = if without_library.len() > 6 {
+            ", …"
+        } else {
+            ""
+        };
+        hints.push(format!("Headers found without an inferred library: {summary}{suffix}. These may be header-only or supplied by the compiler runtime."));
+    }
+    if !libraries.is_empty() {
+        hints.push(format!(
+            "Project libraries selected for this target: {}.",
+            libraries.join(", ")
+        ));
+    }
+    if !verbose {
+        hints.push("Rerun the same command with `--verbose` to see the linker command.".into());
+    }
+    hints
 }
 
 fn undefined(symbol: &str, files: &[(PathBuf, String)]) -> String {
@@ -206,9 +299,9 @@ fn undefined(symbol: &str, files: &[(PathBuf, String)]) -> String {
             list(&defined)
         ),
         (true, true) => format!(
-            "`{symbol}` is not in this project, so it comes from a library: #include that \
-             library's header (easypp links the libraries it sees included), and check \
-             the spelling"
+            "`{symbol}` has no matching declaration or definition in the project sources. \
+             If it belongs to a library, include that library's header and check the \
+             libraries selected for this target"
         ),
     }
 }
@@ -352,7 +445,7 @@ mod tests {
         ];
         assert!(undefined("twice(int)", &files).contains("no .cpp file defines it"));
         assert!(undefined("half(int)", &files).contains("not with exactly this name"));
-        assert!(undefined("compress2", &files).contains("comes from a library"));
+        assert!(undefined("compress2", &files).contains("no matching declaration or definition"));
         assert!(undefined("main", &files).contains("no main() function"));
         let c_files = vec![(
             PathBuf::from("src/thirdparty/z/z.c"),

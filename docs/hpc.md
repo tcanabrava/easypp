@@ -1,0 +1,150 @@
+# CUDA and HPC
+
+[Documentation index](README.md)
+
+## CUDA
+
+With the NVIDIA CUDA Toolkit and its supported host compiler installed, put
+`nvcc` on `PATH`. easypp compiles `.cu` files as CUDA C++20. They can be
+executables, tests, or part of a library under `src/libs/`. An executable that
+uses one of these libraries links the CUDA runtime automatically. C and C++
+files still compile with Clang and retain their Debug sanitizers.
+
+On the first CUDA build, easypp asks for an architecture. The suggested value
+uses the first visible NVIDIA GPU's compute capability and the targets that
+`nvcc` supports. A noninteractive build accepts the recommendation
+automatically. When GPU detection is unavailable, the initial choice is nvcc's
+default architecture. The project database remembers the choice across
+profiles and `--no-cache` builds. See it with `easypp info`; CMake exports
+carry over a selected architecture. `easypp clean` removes the saved choice.
+
+Use `easypp cuda-arch sm_86` to change the saved target without cleaning.
+`easypp cuda-arch default` restores nvcc's default, and `easypp cuda-arch`
+offers the GPU-based recommendation in a terminal. The next build recompiles
+the affected CUDA sources and relinks their targets.
+
+CUDA kernels can call device functions defined in other `.cu` files in the
+target or its static libraries. easypp runs device linking before host linking
+and carries this setup into CMake exports.
+
+The [CUDA smoke project](../tests/fixtures/cuda) builds without a GPU. Its
+`--gpu` argument launches a kernel and checks the result on a machine with
+a working NVIDIA driver. The CUDA smoke test runs with `cargo test` when
+`nvcc` is on `PATH`, and checks CMake export when CMake and Ninja are installed.
+
+The [CUDA, GTK 4, and OpenMP Game of Life](../examples/life-cuda) combines a GPU
+simulation with a desktop interface and a headless CPU comparison.
+
+## HPC module environments
+
+Load the compiler and libraries in the shell that runs easypp. Native builds
+honor `CC` and `CXX` as compiler executables. With neither set, easypp prefers
+Clang and falls back to GCC. It reads `CPPFLAGS`, `CFLAGS`, `CXXFLAGS`,
+`LDFLAGS`, and the active pkg-config paths. Keep the same module stack loaded
+when running the program. Named C++ modules and header units require Clang.
+
+On Aion, load `toolchain/gompi/2023b` and run `easypp run --release` from
+`tests/fixtures/mpi-openmp` inside a Slurm allocation. The fixture uses the MPI
+package exposed by the loaded stack and the selected compiler's OpenMP runtime.
+When MPI is missing, easypp checks visible Lmod modules while keeping the
+loaded toolchain active. A build reports competing MPI providers if it cannot
+choose one from the current environment.
+
+For CUDA projects in an Lmod environment, easypp looks for a visible CUDA
+module when it finds `.cu` sources and `nvcc` is missing. Build and run from
+the GPU allocation to use automatic GPU architecture detection. At ULHPC,
+use an Iris GPU allocation for CUDA kernel execution.
+
+The HPC examples cover communication and dependency setup.
+
+- [Estimating pi](../examples/hpc-pi) combines independent partial sums with an MPI reduction.
+- [Heat diffusion](../examples/hpc-stencil) exchanges boundary values between neighboring MPI ranks at every step.
+- [Distributed Mandelbrot](../examples/hpc-fractal) combines MPI, OpenMP, and CUDA to render and gather an image.
+- [Spectral heat diffusion](../examples/hpc-spectral) combines MPI, FFTW, HDF5, and xxHash and exercises Lmod and EasyBuild.
+
+In a Slurm allocation, `easypp run` builds the selected
+executable once on a compute task, then launches it in a separate step.
+An executable that links MPI, including through an internal library, uses the
+allocation's task count. Other executables use one task. OpenMP defaults to
+the number of CPUs per task. easypp generates `run.slurm` on the first
+successful build for a Slurm run and reuses it on later runs. Edit that file to
+customize the application step.
+
+To run from a Slurm login node, add a `[slurm]` section to `hpc.conf`. For
+example, this requests one node and two tasks.
+
+```toml
+[slurm]
+nodes = 1
+tasks_per_node = 2
+cpus_per_task = 2
+time = "00:05:00"
+```
+
+`easypp run` requests those resources via `salloc` when no allocation is active.
+Set `partition`, `qos`, `constraint`, or `gpus_per_node` if the site or program
+needs them. An existing allocation supplies the task and CPU counts. Without
+`[slurm]` or an active allocation, `easypp run` runs locally. Invoke easypp from
+the allocation shell to let it manage the build and launch steps.
+
+For unresolved headers and required build tools in an Lmod environment, easypp
+looks for visible module families that can supply them. It checks headers with
+the compiler and linker, and checks tools by running their version command.
+It rejects candidates that would unload an active module. If more than one
+module works, list your choice in `hpc.conf`. Installed EasyBuild modules in
+`EASYBUILD_PREFIX/modules/all` are also available for discovery.
+
+When no matching Lmod module is visible, easypp searches the configured
+EasyBuild recipe index if `eb` is available. It provisions a unique recipe
+for the active toolchain when the dry run has only that recipe to install.
+Use an explicit recipe in `hpc.conf` to choose between versions or install
+additional missing dependencies.
+
+After a successful build that automatically loaded modules, easypp records
+the modules and any EasyBuild recipes selected during discovery in `hpc.conf`. Keep the site's base
+toolchain available when replaying the file. Edit the listed modules to
+choose a different provider. easypp uses an existing file for builds and runs
+and preserves your edits.
+
+```toml
+[lmod]
+modules = ["mpi/OpenMPI/4.1.6-GCC-13.2.0", "system/CUDA/12.6.0"]
+
+[easybuild]
+recipes = []
+```
+
+For modules you want EasyBuild to provision, list the exact `.eb` recipe
+filenames in `easybuild.recipes` and their resulting module names in
+`lmod.modules`.
+If the module stack cannot be loaded, easypp runs an EasyBuild dry run and
+builds the recipes in `EASYBUILD_PREFIX` (default `~/.local/easybuild`).
+EasyBuild must be available in the invoking environment.
+
+For x86-64 Linux, the [EasyBuild recipe](../packaging/easybuild/easypp-0.1.0.eb)
+installs a prebuilt easypp and generates a module. This also works on clusters
+whose Rust modules are too old to build easypp. Prepare the archive on a Linux
+build machine with a recent Rust toolchain.
+
+```sh
+cargo rustc --release --locked --bin easypp -- -C target-feature=+crt-static
+stage=$(mktemp -d)
+install -Dm755 target/release/easypp "$stage/easypp-0.1.0/bin/easypp"
+install -Dm644 LICENSE "$stage/easypp-0.1.0/share/licenses/easypp/LICENSE"
+tar -czf easypp-0.1.0-linux-x86_64.tar.gz -C "$stage" easypp-0.1.0
+rm -rf -- "$stage"
+```
+
+Copy the archive and the recipe to a shared cluster directory. In a compute
+allocation, use the site's EasyBuild module to install into a user-owned prefix.
+
+```sh
+(
+    module --force purge
+    module load env/release/default tools/EasyBuild/5.1.1
+    eb easypp-0.1.0.eb --sourcepath="$PWD" --prefix="$HOME/easypp-eb" \
+        --module-naming-scheme=EasyBuildMNS --module-syntax=Lua
+)
+module use "$HOME/easypp-eb/modules/all"
+module load easypp/0.1.0
+```

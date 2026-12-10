@@ -16,7 +16,7 @@ src/tests/dice_test.cpp         protocol tests with an in-memory stream
 ## Try it in QEMU
 
 From this directory, point easypp to a
-[configured ARM64 kernel build](../../README.md#linux-kernel-modules) with
+[configured ARM64 kernel build](../../docs/platforms.md#linux-kernel-modules) with
 an `arch/arm64/boot/Image` and `CONFIG_DEVTMPFS=y`. The guest uses devtmpfs
 to expose the device after the module registers it.
 

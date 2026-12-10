@@ -350,6 +350,54 @@ fn new_project_builds_runs_and_tests() {
 }
 
 #[test]
+fn beginner_assignment_walkthrough() {
+    let p = Project::temporary("beginner");
+    p.write(
+        "src/bin/main.cpp",
+        "#include <iostream>\nint main() { std::cout << 42 << '\\n'; }\n",
+    );
+    assert!(p.ok(&["run"]).contains("42"));
+
+    p.write(
+        "src/libs/score/score.hpp",
+        "#pragma once\nint score(int points);\n",
+    );
+    p.write(
+        "src/bin/main.cpp",
+        "#include <iostream>\n#include \"score.hpp\"\nint main() { std::cout << score(21) << '\\n'; }\n",
+    );
+    let missing = p.fails(&["run"]);
+    assert!(missing.contains("fatal error"), "{missing}");
+    assert!(missing.contains("include it with its folder"), "{missing}");
+
+    p.write(
+        "src/bin/main.cpp",
+        "#include <iostream>\n#include \"score/score.hpp\"\nint main() { std::cout << score(21) << '\\n'; }\n",
+    );
+    let undefined = p.fails(&["run"]);
+    assert!(
+        undefined.contains("src/libs/score/score.hpp but no .cpp file defines it"),
+        "{undefined}"
+    );
+    assert!(
+        undefined.contains("Project libraries selected for this target: score."),
+        "{undefined}"
+    );
+    assert!(undefined.contains("--verbose"), "{undefined}");
+
+    p.write(
+        "src/libs/score/score.cpp",
+        "#include \"score.hpp\"\nint score(int points) { return points * 2; }\n",
+    );
+    p.write(
+        "src/tests/score_test.cpp",
+        "#include \"score/score.hpp\"\nint main() { return score(21) == 42 ? 0 : 1; }\n",
+    );
+    assert!(p.ok(&["run"]).contains("42"));
+    assert!(p.ok(&["test"]).contains("1 passed; 0 failed"));
+}
+
+#[test]
 fn compile_database_keeps_program_and_test_with_the_same_name() {
     let p = Project::new("shared-name");
     p.remove("src");
@@ -1480,11 +1528,19 @@ fn explains_undefined_references() {
         .write("src/libs/m/m.cpp", "#include \"m.hpp\"\n")
         .write(
             "src/bin/hello.cpp",
-            "#include \"m/m.hpp\"\nint main() { return twice(1); }\n",
+            "#include \"m/m.hpp\"\n#include <math.h>\n#include <stdio.h>\nint main() { return twice(1); }\n",
         );
     let out = p.fails(&["build"]);
     assert!(
         out.contains("is declared in src/libs/m/m.hpp but no .cpp file defines it"),
+        "{out}"
+    );
+    assert!(
+        out.contains("System libraries inferred for this target: <math.h> → -lm."),
+        "{out}"
+    );
+    assert!(
+        out.contains("Headers found without an inferred library: <stdio.h>."),
         "{out}"
     );
 }

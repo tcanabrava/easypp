@@ -1,0 +1,232 @@
+# Building C and C++ projects
+
+[Documentation index](README.md)
+
+## How it works
+
+- **Libraries**: every folder in `src/libs/` is a library made of its source
+  files. Libraries are static by default. A folder with only headers produces
+  no library file.
+- **Linking**: easypp reads the `#include`s. When `first_exec.cpp` includes
+  `"static_lib1/lib1_header.hpp"`, it links `static_lib1`, plus whatever
+  `static_lib1` includes from other libraries, in the right static-link order.
+  Circular dependencies between libraries are reported as errors.
+- **Include paths**: only `src/libs` is on the include path, so a library's
+  header is always written with its folder: `#include "static_lib1/lib1_header.hpp"`.
+  Inside a library, its own headers can be included as `"lib1_header.hpp"`
+  (quoted includes are found next to the including file). Writing a bare
+  `"lib1_header.hpp"` elsewhere gets a warning naming the right form. Each
+  `src/thirdparty/<x>/` folder (or its `include/` sub-folder) goes on with
+  `-isystem`, so warnings from third-party code don't break the build. A
+  third-party folder with `.c`/`.cpp` files (in it or its `src/`) is compiled
+  into a library, in the GNU dialect and without warnings, and linked into
+  whatever includes its headers; files defining `main()` and folders such as
+  `examples/` or `tests/` are left out. The
+  system's default include and library folders are used as usual.
+
+### C++ modules and header units
+
+- **C++ named modules**: put interfaces and partitions (for example, `.cppm`
+  files) next to the other sources in a library or multi-file executable.
+  `import name;` discovers the provider and links its library. Clang builds
+  compiled module interfaces before their importers, and interface changes
+  invalidate dependent objects. See the [modules example](../examples/modules/README.md).
+  When source declarations identify a named-module project, easypp also uses
+  `clang-scan-deps` if installed to discover imports in included headers and
+  select imports from the active preprocessor branches. It falls back to
+  source-text discovery for units Clang cannot scan before generation.
+  Changing the Clang executable invalidates cached compiled interfaces.
+  Named modules supplied by external packages are outside the current support.
+- **Standard library modules**: `import std;` and `import std.compat;` use the
+  module sources supplied by Clang's selected C++ standard library. Easypp
+  discovers them from its installed JSON manifest and compiles only the
+  modules a build needs. See the [standard modules example](../examples/std-module/README.md).
+  CMake export for these imports requires CMake 4.5 or newer and Ninja.
+- **C++ header units**: `import "header.hpp";` and `import <array>;` compile the
+  header as a Clang PCM. The same discovery rules used for includes determine
+  library dependencies. Changes to the imported header or its textual includes
+  rebuild the unit. See the [header units example](../examples/header-units/README.md).
+  Imports must be written directly in C++ source files. CMake export cannot
+  export projects that use header units.
+
+### System dependencies
+
+- **System libraries** (Linux): `#include` a system header and easypp
+  links the library that provides it. It checks these rules in order:
+  1. A pkg-config package named like the header: `<SDL2/SDL.h>` → `sdl2`,
+     `<curl/curl.h>` → `libcurl`, `<GLFW/glfw3.h>` → `glfw3`, `<zlib.h>` → `zlib`.
+  2. A package whose own include folder holds the header: `<SDL.h>` is in
+     `/usr/include/SDL2`, `<gtk/gtk.h>` in `/usr/include/gtk-4.0`. If several
+     packages match, it prefers the base, newest-looking one (gtk4).
+  3. A `lib<name>.so`/`.a` in the compiler's library folders or `/usr/local/lib`,
+     `/usr/lib64`, ...: `<pthread.h>` → `-lpthread`. For `<prefix/module...>`
+     it tries `lib<prefix>_<module>` first, which covers compiled Boost
+     libraries: `<boost/json.hpp>` → `-lboost_json`. Libraries outside the
+     linker's default folders get `-L` and an rpath.
+  4. `<math.h>` → `-lm`.
+  5. OpenMP: `<omp.h>` or any `#pragma omp` line adds `-fopenmp` to compiling
+     and linking.
+
+  Header-only libraries (`<nlohmann/json.hpp>`) link nothing. The flags come
+  from `pkg-config`, which also follows `Requires:`. Without `pkg-config` they
+  are read from the `.pc` file. Package `-I` flags become `-isystem`. Each
+  library or executable gets only the flags of the system libraries it uses,
+  directly or through the internal libraries it uses. System libraries are linked with
+  `-Wl,--as-needed`, so an unnecessary guess is dropped by the linker.
+  `easypp info` shows what was picked.
+
+### Toolchain and development commands
+
+- **Compilers**: `.c` files use the C17 profile. C++ files use C++23, and executables containing C++ link
+  through the C++ driver. easypp honors `CC` and `CXX`, prefers Clang by default,
+  and falls back to GCC. The warning flags are `-Wall -Wextra -pedantic -Werror`.
+- **Moving on to CMake**: `easypp export-cmake` writes a CMakeLists.txt in
+  which every folder is the target it was: libraries with their links and
+  include paths, programs, CTest tests with the same timeout, pkg-config
+  packages, OpenMP, Qt 6 (AUTOMOC/AUTOUIC/AUTORCC), the same warnings and the
+  debug sanitizers. All the examples build and pass their tests with it.
+- **Formatting and linting**: `easypp fmt` formats the project's own code
+  (WebKit-like: four spaces, braces on every body, 120 columns) and
+  `easypp lint` runs clang-tidy with checks that find real bugs (use after move,
+  unchecked conversions, exceptions escaping, ...) without style nagging.
+  `easypp new` writes these settings as `.clang-format` and `.clang-tidy`, so
+  the editor agrees with the commands; a project's own files always win.
+
+### Tests and diagnostics
+
+- **Tests**: each program in `src/tests` is a test that passes when it exits
+  with 0. Tests run in parallel (`-j`), each with a time limit (`--timeout`,
+  60 s by default), and only failing tests show their output. GoogleTest and
+  Catch2 work out of the box: a test that includes them without defining
+  `main()` is linked with `gtest_main` or `catch2-with-main`.
+- **Errors explained**: after a compiler or linker error, easypp adds `help:`
+  lines in plain language. A missing header gets the right `"library/header"`
+  form, a note that Qt 5 is unsupported, or this distribution's command to find
+  the package that provides it. An undefined reference is matched against the
+  project: declared but never defined, defined with a different signature,
+  a class member or destructor without a body, or a missing `main()`. The
+  diagnostic also shows which libraries easypp inferred for the failing target.
+- **Sanitizers in debug builds**: debug builds use AddressSanitizer and
+  UndefinedBehaviorSanitizer (`-fsanitize=address,undefined`, with undefined
+  behaviour fatal). Out-of-bounds access, use-after-free, leaks and signed
+  overflow stop the program with a report naming the source line. Leaks that
+  GUI and system libraries (GTK, Qt, SDL, fontconfig, Mesa, ...) keep until
+  exit on purpose are suppressed, so reports are about your code. Release
+  builds have no sanitizers; `--no-sanitize` turns them off in debug.
+
+### Incremental builds and caching
+
+- **Builds are incremental and parallel**: clang depfiles track headers,
+  and anything whose flags changed is rebuilt.
+  `compile_commands.json` is written at the project root (where clangd, VS Code
+  and CLion look) on every build. `easypp watch` keeps it up to date while you
+  edit: adding a file, a library or a system `#include` updates it within half
+  a second, without building. In Qt projects it also runs moc, uic and rcc, so
+  a new `ui_form.h` exists as soon as `form.ui` is saved.
+  Commands that update one project take turns, including builds, watch
+  refreshes, and cleanup.
+- easypp uses a **compiler cache** automatically when `ccache` or `sccache`
+  is on `PATH`. With both installed, easypp uses `ccache` for ordinary compilation
+  and `sccache` for C++ modules and header units. Module cache entries are
+  scoped to a checkout because compiled interfaces can embed absolute paths.
+  When neither is available,
+  the first compilation prints `Missing cached build, building from scratch`.
+  Compiler cache entries can be reused after `easypp clean`.
+- **Discovery cache**: `build/easypp.db` (an embedded Turso database) stores the
+  compiler's search paths, the parsed pkg-config index, which system library
+  each header maps to, and each source file's `#include` list. The first build
+  fills it, which takes about 0.2 s longer. Later runs skip detection, so a
+  no-op build takes about 10 ms instead of about 100 ms. The system part is
+  redone when clang, pkg-config, `PKG_CONFIG_PATH` or any include, library or
+  pkg-config folder changes. `--no-cache` ignores the cache, and `easypp clean`
+  deletes it.
+
+## Shared libraries
+
+Use the same source layout and includes for static and shared builds. On Linux,
+`--linkage shared` builds project libraries as `.so` files. It uses
+position-independent code and records relative runtime search paths so programs
+and tests can find their libraries from any working directory.
+
+```sh
+easypp build                          # static archives in build/debug/lib/
+easypp build --linkage shared         # shared objects in build/shared/debug/lib/
+easypp run --linkage shared
+easypp test --linkage shared
+```
+
+Build both ways to produce both variants. The flag also works with
+`--release`, the ARM64 Linux target, and `export-cmake`. Use
+`easypp clean --linkage shared` to remove just the shared build for the
+selected target. Plain `easypp clean` removes the entire `build/` tree.
+CUDA projects currently use static linkage.
+
+## Conan packages
+
+With pkg-config and Clang installed, add a dependency from the project directory.
+Easypp uses Conan 2 on PATH or installs it for your user with pipx or uv.
+If no default Conan profile exists, easypp detects a local Clang profile.
+
+```sh
+easypp deps add zlib/1.3.1 --release
+easypp build --release
+```
+
+`deps add` writes the reference to the `[requires]` section of `conanfile.txt`
+after a successful install. Adding another version of the same package replaces
+its reference. Check the manifest into version control. On a fresh checkout,
+`easypp build --release` installs the recorded dependencies before compiling.
+`run`, `test`, and `debug` do the same when their dependencies are missing or
+the manifest has changed. These commands let Conan build missing binaries.
+Conan can execute package recipes and build scripts from the configured remotes,
+so use automatic dependency installation with projects and remotes you trust.
+Use `easypp deps install --release` to install explicitly, with `--build-missing`
+if needed.
+
+Use ordinary includes such as `#include <zlib.h>`. Conan generates pkg-config
+metadata under `build/conan/release/`. Omitting `--release` selects a separate
+Debug installation from the same manifest. The manifest pins direct
+requirements. Commit a Conan lockfile as well to pin the resolved recipe graph.
+Configure exported CMake builds for the profile used to run `easypp export-cmake`.
+
+See [the compressed JSON example](../examples/conan-json/README.md) for zlib,
+nlohmann/json, and GoogleTest in one project.
+
+## Installing a project
+
+Run `easypp install` to build and install the project's programs, library
+artifacts, and runtime data. The system prefix is `/usr/local`, with
+executables in `bin/`, libraries in `lib/`, and XDG data in `share/`.
+Use `--release` for an optimized build or `--linkage shared` to install
+shared libraries.
+
+If a destination file already exists, the install stops before publishing
+anything. Use `easypp install --override` to replace existing files in
+directories you own. A collision in another user's directory stops the
+install even when the process can write there.
+
+Run easypp directly. It rejects invocations carrying sudo's environment
+markers before starting any work. Direct root execution remains available
+for build environments that run their build steps as root.
+
+easypp backs up existing files before publishing an override. An install
+interrupted by Ctrl+C, SIGTERM, or SIGHUP rolls back new files and restores
+the backups. If an existing file is a symbolic link, only the link is
+replaced. A successful install removes its backups. If the installer is
+forcibly killed, the next install into that prefix recovers the interrupted
+transaction before proceeding.
+
+Lay out `data/` the same way as `share/`. For example, put desktop files
+in `data/applications/`, AppStream metadata in `data/metainfo/`, icons
+in `data/icons/hicolor/`, and application assets in `data/<application>/`.
+Top-level desktop files, AppStream metadata, and KDE-style
+`<size>-apps-<name>.png` icons also go to their standard locations.
+
+If system installation is blocked by permissions, easypp uses `~/easypp`
+and writes an executable `~/easypp/launch.sh`. Run it directly when that
+prefix has one program, or pass a program name and any arguments. The
+launcher sets up the runtime environment and documents how to make the
+installation visible to your shell and desktop session. An existing
+easypp launcher with the same contents can be reused by other projects.
+Installation directories must be real directories so file copies stay within
+the selected prefix.

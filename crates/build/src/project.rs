@@ -39,6 +39,7 @@ pub struct Library {
     pub deps: BTreeSet<String>,
     /// System libraries this library includes headers from.
     pub system: BTreeSet<SysDep>,
+    pub(crate) header_libraries: BTreeMap<String, Option<SysDep>>,
     /// Compiler flags for the system libraries used by this library and by
     /// the internal libraries it uses (their headers may include them).
     pub cflags: Vec<String>,
@@ -63,6 +64,7 @@ impl Library {
                 .collect(),
             deps: BTreeSet::new(),
             system: BTreeSet::new(),
+            header_libraries: BTreeMap::new(),
             cflags: Vec::new(),
             link_flags: Vec::new(),
             closure: Vec::new(),
@@ -93,6 +95,7 @@ pub struct Target {
     pub libs: Vec<String>,
     /// Every system library needed, its own first, then those of `libs`.
     pub system: Vec<SysDep>,
+    pub(crate) header_libraries: BTreeMap<String, Option<SysDep>>,
     /// Compiler and linker flags for `system`.
     pub cflags: Vec<String>,
     pub link_flags: Vec<String>,
@@ -339,11 +342,8 @@ fn discover(
         lib.deps = scan.libs;
         lib.deps
             .extend(modules.libraries(&lib.sources, Some(&lib.name))?);
-        lib.system = scan
-            .external
-            .iter()
-            .filter_map(|i| system.resolve(i))
-            .collect();
+        lib.header_libraries = header_libraries(&system, scan.external);
+        lib.system = lib.header_libraries.values().flatten().cloned().collect();
         if crate::cuda::contains_sources(&lib.sources) {
             lib.system.insert(SysDep::CudaRuntime);
         }
@@ -566,7 +566,8 @@ fn discover_targets(dir: &Path, kind: Kind, ctx: &Context) -> Result<Vec<Target>
         let qt = QtFiles::from_files(&entry, if entry.is_dir() { &files } else { &[] }, scan.moc)?;
 
         let mut system: Vec<SysDep> = Vec::new();
-        let own = scan.external.iter().filter_map(|i| ctx.system.resolve(i));
+        let header_libraries = header_libraries(ctx.system, scan.external);
+        let own = header_libraries.values().flatten().cloned();
         let from_libs = libs.iter().flat_map(|l| ctx.libs[l].system.iter().cloned());
         for dep in own.chain(from_libs) {
             // A GoogleTest/Catch2 test without its own main() gets the
@@ -597,12 +598,36 @@ fn discover_targets(dir: &Path, kind: Kind, ctx: &Context) -> Result<Vec<Target>
             sources,
             libs,
             system,
+            header_libraries,
             cflags,
             link_flags,
             qt,
         });
     }
     Ok(targets)
+}
+
+fn header_libraries(
+    system: &System,
+    headers: BTreeSet<String>,
+) -> BTreeMap<String, Option<SysDep>> {
+    let snapshot = system.snapshot();
+    headers
+        .into_iter()
+        .filter_map(|header| {
+            let dependency = system.resolve(&header);
+            if dependency.is_none() {
+                let directory = snapshot
+                    .include_dirs
+                    .iter()
+                    .find(|dir| dir.join(&header).is_file())?;
+                if snapshot.builtin_dirs.contains(directory) {
+                    return None;
+                }
+            }
+            Some((header, dependency))
+        })
+        .collect()
 }
 
 /// All libraries reachable from `direct`, ordered dependents-first for the linker.

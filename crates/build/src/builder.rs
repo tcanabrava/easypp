@@ -533,7 +533,17 @@ fn build_targets(
             .collect();
         if !up_to_date(&exe, &cmd, &inputs) {
             ui::status("Linking", &exe.display().to_string());
-            run_step(&exe, &[], &cmd, opts, Step::Link(Some(project)))?;
+            run_step(
+                &exe,
+                &[],
+                &cmd,
+                opts,
+                Step::Link(Some(LinkContext {
+                    project,
+                    libraries: &target.libs,
+                    headers: &target.header_libraries,
+                })),
+            )?;
         }
     }
 
@@ -628,7 +638,17 @@ fn link_shared_library(
     let inputs: Vec<_> = objects.into_iter().chain(dependencies).collect();
     if !up_to_date(&output, &cmd, &inputs) {
         ui::status("Linking", &output.display().to_string());
-        run_step(&output, &[], &cmd, opts, Step::Link(Some(project)))?;
+        run_step(
+            &output,
+            &[],
+            &cmd,
+            opts,
+            Step::Link(Some(LinkContext {
+                project,
+                libraries: &lib.closure,
+                headers: &lib.header_libraries,
+            })),
+        )?;
     }
     Ok(())
 }
@@ -1081,7 +1101,13 @@ fn run_jobs(jobs: Vec<Job>, opts: &Options, project: &Project) -> Result<(), Str
 pub enum Step<'a> {
     Compile,
     Archive,
-    Link(Option<&'a Project>),
+    Link(Option<LinkContext<'a>>),
+}
+
+pub struct LinkContext<'a> {
+    project: &'a Project,
+    libraries: &'a [String],
+    headers: &'a std::collections::BTreeMap<String, Option<easypp_deps::system::SysDep>>,
 }
 
 /// Runs one build step. Linker errors get hints when project information is available.
@@ -1104,8 +1130,14 @@ pub fn run_step(
     let _ = err.write_all(&out.stderr);
     drop(err);
     if !out.status.success() {
-        if let Step::Link(Some(project)) = step {
-            for hint in hints::link(project, &String::from_utf8_lossy(&out.stderr)) {
+        if let Step::Link(Some(context)) = step {
+            for hint in hints::link(
+                context.project,
+                context.libraries,
+                context.headers,
+                &String::from_utf8_lossy(&out.stderr),
+                opts.verbose,
+            ) {
                 ui::help(&hint);
             }
         }

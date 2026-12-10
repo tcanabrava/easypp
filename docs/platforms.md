@@ -1,0 +1,101 @@
+# Firmware, kernel modules, and QEMU
+
+[Documentation index](README.md)
+
+## Bare-metal firmware
+
+Put each firmware image in `src/firmware/<board>/`. easypp currently supports
+QEMU's Cortex-M3 `mps2-an385` board with the Arm bare-metal GCC toolchain
+(`arm-none-eabi-gcc` and `arm-none-eabi-g++`). Firmware targets are
+freestanding and use the compiler runtime with C++ exceptions and RTTI disabled.
+
+```sh
+easypp build --board mps2-an385
+easypp run --board mps2-an385
+```
+
+Without `--board`, `build` builds the discovered board folders. `run` infers
+the board for a firmware project with one board folder. In a mixed project,
+use `--board` to select firmware for `run`. Libraries included from
+`src/libs` are compiled for the board and can also have host-side tests.
+
+By default the board profile provides the linker script, vector table, and
+reset handler. Startup initializes `.data` and `.bss`, calls the functions in
+the preinitialization and initialization arrays, then calls `main()`.
+
+To own the reset sequence, put C, C++, or assembly files in
+`src/firmware/<board>/startup/`. This replaces the profile startup for that
+board. With the default linker script, define `Reset_Handler` and place the
+vector table in `.isr_vector` or `.vectors`. If you also need a different
+memory layout, put `link.ld` in the same folder. Custom startup is responsible
+for initializing any RAM and C++ constructors its application uses.
+
+See [the firmware ticker example](../examples/firmware-ticker/README.md) for
+direct UART register access and a timer interrupt.
+
+## Linux kernel modules
+
+Put a standalone module in `src/kernel-module/<name>.c`. For a module with
+helper source files, put its C files and headers together in
+`src/kernel-module/<name>/`. Exactly one C file in that folder must contain
+`module_init`, `module_exit`, and `MODULE_LICENSE` calls. At the top level,
+C files without all three calls are ignored. The folder or file stem
+determines the module name.
+
+Run `easypp build` with `make` and the development headers for your running
+kernel installed. easypp generates Kbuild inputs and delegates compilation to
+the kernel build system. The output is
+`build/kernel-module/<kernel-release>/<name>.ko`. User-space programs in the
+same project still follow the usual layout.
+
+To build for ARM64, pass the configured target kernel's build directory:
+
+```sh
+easypp build --target aarch64-linux-gnu --kernel-build /path/to/kernel-build
+easypp kernel-test --target aarch64-linux-gnu --kernel-build /path/to/kernel-build
+```
+
+The kernel build tree must match the kernel you want to run, including its
+generated configuration and symbol metadata. Keep the project and kernel build
+paths to ASCII letters, digits, dots, underscores, plus signs, and hyphens so
+Kbuild can use them in its Make and shell rules. For `kernel-test`, build
+`arch/arm64/boot/Image` from that same tree. The kernel needs module loading
+and unloading, initramfs support, and the PL011 serial console for QEMU's
+`virt` machine. Any kernel drivers the modules need during the test must be
+built into the image or supplied by another project module.
+
+`kernel-test` uses `qemu-system-aarch64`, `cpio`, and an ARM64 GCC sysroot
+with static libc to make a small guest initramfs. It loads the project's
+modules, unloads them in reverse order, and shuts the guest down. Use
+`--timeout SECONDS` to override the default 120-second boot and test limit.
+The command prints the location of the guest console log.
+Pass `--program NAME` to build a statically linked `src/bin` program and run
+it in the guest after loading the modules. Its exit status contributes to the
+test result. See the [kernel dice example](../examples/kernel-dice/README.md)
+for a project with a kernel module, a C++ library, and a client.
+
+## ARM64 Linux in QEMU
+
+Install Clang, an ARM64 Linux GCC toolchain and sysroot, and QEMU user-mode
+tools. On Arch Linux the additional packages are `aarch64-linux-gnu-gcc`
+and `qemu-user`. Try the standard-library-only [C++ example](../examples/qemu-cpp):
+
+```sh
+cd examples/qemu-cpp
+easypp doctor --target aarch64-linux-gnu
+easypp build --target aarch64-linux-gnu
+easypp run --target aarch64-linux-gnu
+easypp test --target aarch64-linux-gnu
+```
+
+The default sysroot is `/usr/aarch64-linux-gnu`. Pass `--sysroot DIR` to
+use another compatible ARM64 Linux SDK and runtime root. easypp uses that
+root for target `pkg-config` metadata and passes it to QEMU as the guest
+loader prefix. Native and ARM64 outputs and discovery databases are separate.
+`easypp clean --target aarch64-linux-gnu` removes the selected target's
+outputs. Debug cross builds use debug information with sanitizers disabled.
+
+This profile is for hosted Linux C/C++ programs running under QEMU user mode.
+It covers project libraries and SDK packages. Conan, CUDA, C++ modules, Qt/KDE
+code generation, remote debugging, and cross-target CMake export remain
+outside this profile.

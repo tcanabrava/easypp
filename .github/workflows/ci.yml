@@ -5,6 +5,18 @@ on:
   pull_request:
 
 jobs:
+  beginner:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install the basic C++ and Rust toolchains
+        run: pacman -Syu --noconfirm --needed git rust gcc clang compiler-rt
+
+      - uses: actions/checkout@v4
+
+      - name: Build, diagnose, and test a first assignment
+        run: cargo test --locked --test cli beginner_assignment_walkthrough
+
   test:
     runs-on: ubuntu-latest
     # Arch Linux: current clang, Qt 6, GTK 4 and Boost, with the same package

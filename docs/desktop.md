@@ -1,0 +1,47 @@
+# Qt, KDE Frameworks, and GLib
+
+[Documentation index](README.md)
+
+- **Qt 6** (Qt 5 is not supported): `<QtWidgets/...>`, `<QtWidgets>` or a bare `<QPushButton>`
+  links the right module, and pkg-config brings in the modules it needs (Core,
+  Gui). Anything using Qt is compiled with `-fPIC`, which Qt requires. Code
+  generation needs no setup either:
+  - **moc**: a header with `Q_OBJECT`, `Q_GADGET` or `Q_NAMESPACE` gets
+    `moc_<name>.cpp`, compiled into its library or program. A `.cpp` with
+    `Q_OBJECT` gets `<name>.moc`, for `#include "<name>.moc"` at its end.
+  - **uic**: `form.ui` gives `ui_form.h`, generated before anything compiles.
+  - **rcc**: `res.qrc` gives `qrc_res.cpp`. For a library, the resources are
+    linked straight into each program that uses it (in a static archive they
+    would be dropped), and editing a file the `.qrc` lists regenerates it.
+  - **QML**: a C++ executable directory containing `.qml` files gets an
+    automatic resource bundle. For example, `src/bin/app/qml/Main.qml` is
+    available at `qrc:/qml/Main.qml` to `QQmlApplicationEngine`. The bundle
+    preserves relative paths and includes `.js`, `.mjs`, and `qmldir` files.
+    Libraries use `qrc:/libs/<library>/` as their resource prefix. Use a
+    `.qrc` for additional assets or custom aliases. CMake exports use the
+    same resource URLs. See [the Qt QML example](../examples/qt-qml).
+    For automatic C++ type registration, put a `module Your.Uri` declaration
+    in the executable's `qml/qmldir` and annotate C++ types in headers with
+    `QML_ELEMENT` or `QML_NAMED_ELEMENT`. easypp registers the module at version
+    1.0, embeds it under `qrc:/qt/qml/`, and runs `qmllint` for it through
+    `easypp lint`. See the [named module example](../examples/qt-qml-module).
+    If a QML app fails to start because Qt reports a missing import,
+    `easypp run` names the module and explains how to make it available.
+
+  Generated files go to `build/<profile>/gen/`, which is on the include path of
+  the component and of everything that uses it. The tools are found through
+  pkg-config (`/usr/lib/qt6/moc` and so on), not PATH.
+- **KDE Frameworks 6**: installed KDE imported-target metadata supplies include
+  paths and public library dependencies when no pkg-config package is available.
+  This reads literal system export properties, without invoking CMake or requiring
+  a project build file. `.kcfgc` files are discovered beside sources: their `File=`
+  schema is passed to `kconfig_compiler_kf6`, generating `.h`/`.cpp` files before
+  moc and compilation. Schema/options edits and missing generated outputs trigger
+  regeneration. Generated files stay under `build/<profile>/gen/`.
+- **Runtime data**: put shared assets under `data/<application>/`.
+  `easypp run` and `easypp debug` prepend the project's `data/` to `XDG_DATA_DIRS`.
+  The [KMines example](../examples/kmines/) uses these conventions.
+- **GLib resources**: a `.gresource.xml` manifest runs `glib-compile-resources`.
+  Changes to listed files regenerate the C source, which links directly into
+  executables so registration runs at startup. The [VTE example](../examples/vte/) contains the
+  upstream GTK 4 demo.

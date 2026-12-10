@@ -10,7 +10,7 @@ easypp run
 easypp test
 ```
 
-With the [ARM64 toolchain and QEMU user-mode tools](../../README.md#arm64-linux-in-qemu),
+With the [ARM64 toolchain and QEMU user-mode tools](../../docs/platforms.md#arm64-linux-in-qemu),
 cross-build and run the same program and test:
 
 ```sh
