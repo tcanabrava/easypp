@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+type HeaderResolution = Arc<Mutex<Option<PathBuf>>>;
 
 #[derive(Default, Debug)]
 struct Unit {
@@ -32,7 +34,7 @@ pub struct Modules {
     providers: BTreeMap<String, (PathBuf, Option<String>)>,
     plans: BTreeMap<PathBuf, Plan>,
     standard: BTreeMap<PathBuf, Vec<String>>,
-    header_resolutions: Mutex<HashMap<Vec<String>, PathBuf>>,
+    header_resolutions: Mutex<HashMap<Vec<String>, HeaderResolution>>,
 }
 
 #[derive(Default, Debug)]
@@ -135,8 +137,15 @@ impl Modules {
             "--".into(),
             name.into(),
         ]);
-        let mut resolutions = self.header_resolutions.lock().unwrap();
-        if let Some(path) = resolutions.get(&command) {
+        let entry = self
+            .header_resolutions
+            .lock()
+            .unwrap()
+            .entry(command.clone())
+            .or_default()
+            .clone();
+        let mut resolution = entry.lock().unwrap();
+        if let Some(path) = &*resolution {
             return Some(path.clone());
         }
         let output = Command::new(&command[0])
@@ -148,7 +157,7 @@ impl Modules {
         }
         let text = String::from_utf8(output.stdout).ok()?;
         let path = depfile::paths(&text).first()?.canonicalize().ok()?;
-        resolutions.insert(command, path.clone());
+        *resolution = Some(path.clone());
         Some(path)
     }
 
@@ -572,4 +581,33 @@ fn module_name(text: &str) -> Option<String> {
         name.extend(delimiter);
     }
     (!name.is_empty() && !name.ends_with(['.', ':'])).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "spawns external commands")]
+    fn independent_header_probes_can_overlap() {
+        let dir = tempfile::tempdir().unwrap();
+        let modules = Modules::default();
+        std::thread::scope(|scope| {
+            let start = |own: &str, other: &str| {
+                let modules = &modules;
+                let own = dir.path().join(own);
+                let other = dir.path().join(other);
+                scope.spawn(move || {
+                    let cmd = vec!["sh".into(), "-c".into(),
+                        "touch \"$1\"; for i in $(seq 100); do if [ -f \"$2\" ]; then printf 'header: %s\\n' \"$1\"; exit; fi; sleep .02; done; exit 1".into(),
+                        "probe".into(), own.to_string_lossy().into_owned(), other.to_string_lossy().into_owned()];
+                    assert_eq!(modules.resolve_header(cmd, "header.h"), Some(own));
+                })
+            };
+            let first = start("first", "second");
+            let second = start("second", "first");
+            first.join().unwrap();
+            second.join().unwrap();
+        });
+    }
 }
