@@ -420,6 +420,20 @@ fn build_selects_libraries_programs_and_tests_without_running_them() {
 
     p.fails(&["test", "check", "--release"]);
     assert!(p.exists("test-ran"));
+
+    p.write("src/tests/check.c", "int main(void) { return 0; }\n");
+    p.ok(&["build", "--release", "--libs"]);
+    p.ok(&["build", "--release", "--binaries"]);
+    assert!(p.exists("build/release/tests/check"));
+    assert!(
+        p.fails(&["build", "--release", "--test"])
+            .contains("would both produce an executable named 'check'")
+    );
+
+    p.remove("src/tests/check.c");
+    p.write("src/bin/check.c", "int main(void) { return 0; }\n");
+    p.ok(&["build", "--release", "--test"]);
+    assert!(p.exists("build/release/bin/check"));
 }
 
 #[test]
@@ -1318,9 +1332,9 @@ esac
 "#,
     );
     fs::set_permissions(p.dir.join("lmod"), fs::Permissions::from_mode(0o755)).unwrap();
-    let run = || {
+    let invoke = |args: &[&str]| {
         Command::new(easypp())
-            .args(["run", "--release"])
+            .args(args)
             .current_dir(&p.dir)
             .env("LMOD_CMD", p.dir.join("lmod"))
             .env("LOADEDMODULES", "compiler/Base/1")
@@ -1332,6 +1346,7 @@ esac
             .output()
             .unwrap()
     };
+    let run = || invoke(&["run", "--release"]);
     let output = run();
     assert!(output.status.success(), "{}", text(&output));
     let recorded = fs::read_to_string(p.dir.join("hpc.conf")).unwrap();
@@ -1355,6 +1370,25 @@ esac
         "{output}"
     );
     assert!(!p.exists("hpc.conf"));
+
+    p.write(
+        "src/libs/helper/helper.c",
+        "int helper(void) { return 0; }\n",
+    );
+    fs::create_dir_all(p.dir.join("src/tests")).unwrap();
+    fs::rename(
+        p.dir.join("src/bin/example.cpp"),
+        p.dir.join("src/tests/example.cpp"),
+    )
+    .unwrap();
+    let output = invoke(&["build", "--release", "--libs"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(p.exists("build/release/lib/libhelper.a"));
+    assert!(!p.exists("hpc.conf"));
+
+    let output = invoke(&["build", "--release", "--test"]);
+    assert!(!output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("Several Lmod modules supply <transform3.h>"));
 }
 
 #[test]

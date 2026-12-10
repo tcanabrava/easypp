@@ -16,7 +16,7 @@ use easypp_build::{
 };
 use easypp_core::{
     cross,
-    layout::{self, BIN_DIR, LIBS_DIR, TESTS_DIR},
+    layout::{self, BIN_DIR, ExecutableSelection, LIBS_DIR, TESTS_DIR},
     options::Options,
     process, toolchain, ui,
 };
@@ -152,6 +152,13 @@ fn run_action(
     if selected_build && opts.board.is_some() {
         return Err("--board cannot be combined with --libs, --binaries, or --test".into());
     }
+    let executables = match action {
+        Actions::Build { binaries, test, .. } if selected_build => ExecutableSelection {
+            binaries,
+            tests: test,
+        },
+        _ => ExecutableSelection::ALL,
+    };
     let environment = match &action {
         Actions::Build { environment, .. } => Some(environment),
         Actions::Test(args) => Some(&args.environment),
@@ -202,7 +209,7 @@ fn run_action(
             Actions::Build { .. } | Actions::Run(_) | Actions::Test(_) | Actions::Debug(_)
         )
     {
-        hpc::resolve(&root)?;
+        hpc::resolve(&root, executables)?;
     }
     std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
 
@@ -313,7 +320,7 @@ fn run_action(
     {
         conan::ensure_installed(&root, &opts)?;
     }
-    let project = project::load(&root, &opts).map_err(|error| {
+    let project = project::load_selected(&root, &opts, executables).map_err(|error| {
         if expected.is_some() {
             format!("frozen build: {error}")
         } else {

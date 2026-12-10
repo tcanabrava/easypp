@@ -192,10 +192,13 @@ compilation or test execution.
 
 Use `easypp build --libs`, `easypp build --binaries`, or `easypp build --test`
 to select user-space targets. You can combine the flags. Binaries and tests
-also build project libraries. `--test` compiles test executables without
-starting them, so cross-target tests can be built before an emulator is
-available. Use `easypp test --report` to record a test run's arguments and
-timeout for frozen grading.
+also build project libraries. Selective builds skip discovery of unselected
+executables and preserve their existing build outputs. Automatic Lmod and
+EasyBuild discovery follows that selection. The Conan recipe and any recorded
+`hpc.conf` still apply to the whole project.
+`--test` compiles test executables without starting them, so cross-target
+tests can be built before an emulator is available. Use `easypp test --report`
+to record a test run's arguments and timeout for frozen grading.
 
 Use `--results` to save machine-readable outcomes for a grading script.
 

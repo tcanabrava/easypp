@@ -3,7 +3,7 @@
 use crate::config::valid_name;
 use crate::easybuild::EasyBuild;
 use crate::environment::Environment;
-use easypp_core::ui;
+use easypp_core::{layout::ExecutableSelection, ui};
 use easypp_deps::requirements::{self, Probe, Requirement};
 use easypp_deps::system::System;
 use std::collections::BTreeSet;
@@ -34,8 +34,9 @@ pub(super) fn resolve(
     root: &Path,
     lmod: &OsStr,
     environment: Environment,
+    executables: ExecutableSelection,
 ) -> Result<(Environment, Vec<String>), String> {
-    let requirements = requirements::for_project(root, crate::slurm::uses_pmix());
+    let requirements = requirements::for_project(root, crate::slurm::uses_pmix(), executables);
     if requirements.is_empty() {
         return Ok((environment, Vec::new()));
     }

@@ -1,7 +1,7 @@
 //! Source classification and lightweight scanning for project conventions.
 
 use crate::cond::Conditions;
-use crate::layout::{BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, sorted_entries, walk};
+use crate::layout::{ExecutableSelection, LIBS_DIR, THIRDPARTY_DIR, sorted_entries, walk};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -141,17 +141,18 @@ pub fn is_header(path: &Path) -> bool {
     Lang::of(path).is_none()
 }
 
-fn project_sources(root: &Path) -> impl Iterator<Item = PathBuf> {
-    [BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR]
+fn project_sources(root: &Path, executables: ExecutableSelection) -> impl Iterator<Item = PathBuf> {
+    [LIBS_DIR, THIRDPARTY_DIR]
         .into_iter()
+        .chain(executables.directories())
         .flat_map(|dir| walk(&root.join(dir)))
 }
 
-pub fn uses_cuda(root: &Path) -> bool {
-    project_sources(root).any(|file| Lang::of(&file) == Some(Lang::Cuda))
+pub fn uses_cuda(root: &Path, executables: ExecutableSelection) -> bool {
+    project_sources(root, executables).any(|file| Lang::of(&file) == Some(Lang::Cuda))
 }
 
-pub fn project_includes(root: &Path) -> BTreeSet<String> {
+pub fn project_includes(root: &Path, executables: ExecutableSelection) -> BTreeSet<String> {
     let thirdparty = root.join(THIRDPARTY_DIR);
     let mut local = vec![root.join(LIBS_DIR), thirdparty.clone()];
     local.extend(
@@ -164,7 +165,7 @@ pub fn project_includes(root: &Path) -> BTreeSet<String> {
             }),
     );
     let mut external = BTreeSet::new();
-    for file in project_sources(root) {
+    for file in project_sources(root, executables) {
         if let (Ok(text), Some(parent)) = (fs::read_to_string(&file), file.parent()) {
             external.extend(includes(&text).into_iter().filter(|name| {
                 !name.starts_with('#')

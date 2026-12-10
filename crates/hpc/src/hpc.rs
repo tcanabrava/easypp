@@ -2,7 +2,7 @@
 use crate::config::{CONFIG, Config, EasyBuild as Recipes, Lmod, valid_name};
 use crate::easybuild::EasyBuild;
 use crate::environment::Environment;
-use easypp_core::{generated, ui};
+use easypp_core::{generated, layout::ExecutableSelection, ui};
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -148,7 +148,7 @@ pub fn record(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn resolve(root: &Path) -> Result<(), String> {
+pub fn resolve(root: &Path, executables: ExecutableSelection) -> Result<(), String> {
     let initial = Environment::current();
     let mut environment = initial.clone();
     if let Some(prefix) = crate::slurm::easybuild_prefix(root)? {
@@ -160,7 +160,7 @@ pub fn resolve(root: &Path) -> Result<(), String> {
     if let Some(lmod) = environment.lmod() {
         let before = environment.clone();
         let recipes;
-        (environment, recipes) = crate::discovery::resolve(root, &lmod, environment)?;
+        (environment, recipes) = crate::discovery::resolve(root, &lmod, environment, executables)?;
         if environment != before {
             let mut modules = Vec::new();
             let mut recorded_recipes = Vec::new();

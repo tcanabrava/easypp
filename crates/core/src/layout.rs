@@ -11,6 +11,25 @@ pub const BIN_DIR: &str = "src/bin";
 pub const TESTS_DIR: &str = "src/tests";
 pub const THIRDPARTY_DIR: &str = "src/thirdparty";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecutableSelection {
+    pub binaries: bool,
+    pub tests: bool,
+}
+
+impl ExecutableSelection {
+    pub const ALL: Self = Self {
+        binaries: true,
+        tests: true,
+    };
+
+    pub fn directories(self) -> impl Iterator<Item = &'static str> {
+        [(self.binaries, BIN_DIR), (self.tests, TESTS_DIR)]
+            .into_iter()
+            .filter_map(|(selected, dir)| selected.then_some(dir))
+    }
+}
+
 /// Keep generated state consistent across commands. The root directory lock
 /// survives `easypp clean` and covers the compilation database shared by profiles.
 pub fn lock(root: &Path) -> Result<File, String> {

@@ -10,7 +10,7 @@ use crate::hints;
 use crate::project::{Kind, Project, Target};
 use easypp_core::{
     depfile, generated,
-    layout::{BUILD_DIR, LIBS_DIR},
+    layout::{BUILD_DIR, ExecutableSelection, LIBS_DIR},
     options::Options,
     parallel, process,
     source::Lang,
@@ -703,6 +703,10 @@ fn link_cuda_device_code(
 /// Returns how many files were removed.
 fn prune(plan: &BuildPlan<'_>) -> usize {
     let (project, opts) = (plan.project, plan.opts);
+    // Undiscovered targets may still own files in the shared build tree.
+    if project.executables != ExecutableSelection::ALL {
+        return 0;
+    }
     let mut expected: HashSet<PathBuf> = HashSet::new();
     for (src, _) in project.modules.standard_sources() {
         expect_compiled(&mut expected, object_path(opts, src));

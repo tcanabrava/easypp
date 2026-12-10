@@ -13,7 +13,10 @@
 
 use crate::cache::{Cache, IncludeIndex};
 use easypp_core::{
-    layout::{BIN_DIR, BUILD_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, sorted_entries, walk},
+    layout::{
+        BIN_DIR, BUILD_DIR, ExecutableSelection, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR,
+        sorted_entries, walk,
+    },
     options::Options,
     process,
     source::{DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, includes},
@@ -117,6 +120,7 @@ pub struct Project {
     /// moc/uic/rcc, when some component needs them.
     pub qt_tools: Option<QtTools>,
     pub modules: crate::modules::Modules,
+    pub(crate) executables: ExecutableSelection,
 }
 
 impl Project {
@@ -146,6 +150,14 @@ impl Project {
 /// Discovers the project at `root` (the current directory), using the cache
 /// unless disabled. The cache is released before returning.
 pub fn load(root: &Path, opts: &Options) -> Result<Project, String> {
+    load_selected(root, opts, ExecutableSelection::ALL)
+}
+
+pub fn load_selected(
+    root: &Path,
+    opts: &Options,
+    executables: ExecutableSelection,
+) -> Result<Project, String> {
     if let Some(target) = &opts.cross {
         target.check_sysroot()?;
     }
@@ -167,7 +179,7 @@ pub fn load(root: &Path, opts: &Options) -> Result<Project, String> {
     } else {
         None
     };
-    let project = discover(root, opts, cache.as_mut(), None)?;
+    let project = discover(root, opts, cache.as_mut(), None, executables)?;
     if let Some(cuda) = &project.cuda {
         if let Some(cache) = &cache {
             cuda.restore(cache)?;
@@ -201,7 +213,7 @@ pub fn inspect_headers(
     opts: &Options,
     check: impl Fn(&System, &str),
 ) -> Result<Project, String> {
-    discover(root, opts, None, Some(&check))
+    discover(root, opts, None, Some(&check), ExecutableSelection::ALL)
 }
 
 type HeaderCheck<'a> = &'a dyn Fn(&System, &str);
@@ -213,6 +225,7 @@ fn discover(
     opts: &Options,
     mut cache: Option<&mut Cache>,
     check_header: Option<HeaderCheck<'_>>,
+    executables: ExecutableSelection,
 ) -> Result<Project, String> {
     // Libraries.
     let mut libs = BTreeMap::new();
@@ -281,8 +294,8 @@ fn discover(
                     .map(|src| (src, Some(lib.name.clone())))
             })
             .chain(
-                [BIN_DIR, TESTS_DIR]
-                    .into_iter()
+                executables
+                    .directories()
                     .flat_map(|dir| walk(Path::new(dir)))
                     .map(|src| (src, None)),
             ),
@@ -393,8 +406,16 @@ fn discover(
         modules: &modules,
         check_header,
     };
-    let bins = discover_targets(Path::new(BIN_DIR), Kind::Bin, &ctx)?;
-    let tests = discover_targets(Path::new(TESTS_DIR), Kind::Test, &ctx)?;
+    let bins = if executables.binaries {
+        discover_targets(Path::new(BIN_DIR), Kind::Bin, &ctx)?
+    } else {
+        Vec::new()
+    };
+    let tests = if executables.tests {
+        discover_targets(Path::new(TESTS_DIR), Kind::Test, &ctx)?
+    } else {
+        Vec::new()
+    };
 
     if let Some(c) = cache
         && let Err(e) = c.save(&system, resolver.index.into_inner())
@@ -482,6 +503,7 @@ fn discover(
         system_includes,
         qt_tools,
         modules,
+        executables,
     })
 }
 
