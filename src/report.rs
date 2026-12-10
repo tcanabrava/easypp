@@ -2,7 +2,7 @@
 
 use easypp_build::{
     cuda,
-    project::{Project, Target},
+    project::{Kind, Project, Target},
 };
 use easypp_core::{
     cross, generated, layout, options::Options, process, source::Lang, toolchain, ui,
@@ -24,20 +24,14 @@ const SCHEMA_VERSION: u64 = 1;
 #[derive(Clone, Copy)]
 pub enum TargetKind<'a> {
     Programs,
+    TestBuild { binaries: bool },
     Tests { args: &'a [String], timeout: u64 },
 }
 
 impl TargetKind<'_> {
-    fn key(self) -> &'static str {
-        match self {
-            Self::Programs => "programs",
-            Self::Tests { .. } => "tests",
-        }
-    }
-
     fn filename(self) -> &'static str {
         match self {
-            Self::Programs => "build-report.json",
+            Self::Programs | Self::TestBuild { .. } => "build-report.json",
             Self::Tests { .. } => "test-build-report.json",
         }
     }
@@ -59,7 +53,7 @@ pub fn read(path: &Path) -> Result<Value, String> {
 }
 
 pub fn check(
-    expected: Value,
+    mut expected: Value,
     project: &Project,
     opts: &Options,
     targets: &[&Target],
@@ -76,6 +70,11 @@ pub fn check(
         )
     {
         return Err("frozen build: select the recorded CUDA architecture with `easypp cuda-arch` before building".into());
+    }
+    if matches!(kind, TargetKind::TestBuild { .. })
+        && let Some(fields) = expected.as_object_mut()
+    {
+        fields.remove("test_invocation");
     }
     let root = project.root.to_string_lossy();
     let expected = comparable(expected, &root);
@@ -205,18 +204,21 @@ fn snapshot(
             })
         })
         .collect();
-    let executables: Vec<_> = targets
-        .iter()
-        .map(|target| {
-            json!({
-                "name": target.name,
-                "project_libraries": target.libs,
-                "dependencies": labels(&target.system),
-                "compile_flags": target.cflags,
-                "link_flags": target.link_flags,
+    let executables = |target_kind| {
+        targets
+            .iter()
+            .filter(|target| target.kind == target_kind)
+            .map(|target| {
+                json!({
+                    "name": target.name,
+                    "project_libraries": target.libs,
+                    "dependencies": labels(&target.system),
+                    "compile_flags": target.cflags,
+                    "link_flags": target.link_flags,
+                })
             })
-        })
-        .collect();
+            .collect::<Vec<_>>()
+    };
     let dependencies: BTreeSet<_> = project
         .libs
         .values()
@@ -247,10 +249,18 @@ fn snapshot(
         "loaded_modules": modules.split(':').filter(|module| !module.is_empty()).collect::<Vec<_>>(),
         "dependencies": dependencies.into_iter().map(|dep| dependency(dep, opts)).collect::<Vec<_>>(),
         "libraries": libraries,
-        (kind.key()): executables,
     });
-    if let TargetKind::Tests { args, timeout } = kind {
+    if matches!(
+        kind,
+        TargetKind::Programs | TargetKind::TestBuild { binaries: true }
+    ) {
+        report["programs"] = json!(executables(Kind::Bin));
+    }
+    if !matches!(kind, TargetKind::Programs) {
+        report["tests"] = json!(executables(Kind::Test));
         report["test_files"] = json!(test_files(&project.root)?);
+    }
+    if let TargetKind::Tests { args, timeout } = kind {
         report["test_invocation"] = json!({
             "arguments": args,
             "timeout_seconds": timeout,

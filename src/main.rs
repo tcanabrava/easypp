@@ -143,8 +143,17 @@ fn run_action(
         });
     }
     let root = layout::find_root(&invoked_from)?;
+    let selected_build = matches!(
+        action,
+        Actions::Build { libs: true, .. }
+            | Actions::Build { binaries: true, .. }
+            | Actions::Build { test: true, .. }
+    );
+    if selected_build && opts.board.is_some() {
+        return Err("--board cannot be combined with --libs, --binaries, or --test".into());
+    }
     let environment = match &action {
-        Actions::Build { environment } => Some(environment),
+        Actions::Build { environment, .. } => Some(environment),
         Actions::Test(args) => Some(&args.environment),
         _ => None,
     };
@@ -162,6 +171,7 @@ fn run_action(
     }
     let expected = if let Some(path) = environment.and_then(|args| args.frozen.as_deref()) {
         if matches!(action, Actions::Build { .. })
+            && !selected_build
             && (opts.board.is_some()
                 || root.join(firmware::SOURCE_DIR).is_dir()
                 || root.join(kernel::SOURCE_DIR).is_dir())
@@ -246,7 +256,7 @@ fn run_action(
 
     if opts.cross.is_none() && (opts.board.is_some() || Path::new(firmware::SOURCE_DIR).is_dir()) {
         match &action {
-            Actions::Build { .. } => {
+            Actions::Build { .. } if !selected_build => {
                 firmware::build(&opts)?;
                 if opts.board.is_some()
                     || (!write_report
@@ -277,7 +287,10 @@ fn run_action(
         )?;
         return Ok(ExitCode::SUCCESS);
     }
-    if matches!(action, Actions::Build { .. }) && Path::new(kernel::SOURCE_DIR).is_dir() {
+    if matches!(action, Actions::Build { .. })
+        && !selected_build
+        && Path::new(kernel::SOURCE_DIR).is_dir()
+    {
         kernel::build(&root, &opts)?;
         if !has_userspace() {
             return Ok(ExitCode::SUCCESS);
@@ -308,16 +321,35 @@ fn run_action(
         }
     })?;
     match action {
-        Actions::Build { .. } => {
-            let targets: Vec<&Target> = project.bins.iter().collect();
-            build_with_report(
-                &project,
-                &opts,
-                &targets,
-                TargetKind::Programs,
-                write_report,
-                expected,
-            )?;
+        Actions::Build {
+            libs,
+            binaries,
+            test,
+            ..
+        } => {
+            if libs && project.libs.is_empty() {
+                return Err("no project libraries found".into());
+            }
+            if binaries && project.bins.is_empty() {
+                return Err("no program executables found".into());
+            }
+            if test && project.tests.is_empty() {
+                return Err("no tests found".into());
+            }
+            let binaries = binaries || !selected_build;
+            let mut targets = Vec::new();
+            if binaries {
+                targets.extend(&project.bins);
+            }
+            if test {
+                targets.extend(&project.tests);
+            }
+            let kind = if test {
+                TargetKind::TestBuild { binaries }
+            } else {
+                TargetKind::Programs
+            };
+            build_with_report(&project, &opts, &targets, kind, write_report, expected)?;
             Ok(ExitCode::SUCCESS)
         }
         Actions::Run(args) => run_bin(&project, &mut opts, &args, &invoked_from),

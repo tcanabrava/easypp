@@ -112,6 +112,15 @@ pub enum Actions {
     Build {
         #[command(flatten)]
         environment: ReportArgs,
+        /// Build project libraries.
+        #[arg(long)]
+        libs: bool,
+        /// Build program executables.
+        #[arg(long)]
+        binaries: bool,
+        /// Build test executables without running them.
+        #[arg(long, visible_alias = "tests")]
+        test: bool,
     },
     /// Build and install programs, project libraries, and XDG data.
     #[command(

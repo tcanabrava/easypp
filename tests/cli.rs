@@ -215,6 +215,9 @@ int main(int argc, char** argv) {
         ])
         .contains("ARM64 42")
     );
+    let built = p.ok(&["build", "--target", "aarch64-linux-gnu", "--test"]);
+    assert!(built.contains("Compiling"), "{built}");
+    assert!(!built.contains("running 1 test"), "{built}");
     assert!(
         p.ok(&["test", "--target", "aarch64-linux-gnu"])
             .contains("1 passed")
@@ -380,6 +383,43 @@ fn list_tests_previews_the_filter_without_preparing_a_build() {
     let output = list(&[]);
     assert!(!output.status.success());
     assert!(text(&output).contains("would both produce an executable named 'alpha'"));
+}
+
+#[test]
+fn build_selects_libraries_programs_and_tests_without_running_them() {
+    let p = Project::temporary("build-selection");
+    p.write("src/firmware/unknown/placeholder.txt", "");
+    p.write("src/kernel-module/placeholder.txt", "");
+    p.write(
+        "src/libs/helper/helper.c",
+        "int helper(void) { return 0; }\n",
+    );
+    p.write("src/bin/check.cpp", "int main() { return 0; }\n");
+    p.write(
+        "src/tests/check.cpp",
+        "#include <cstdio>\nint main() { if (auto *file = std::fopen(\"test-ran\", \"w\")) std::fclose(file); return 1; }\n",
+    );
+    p.ok(&["build", "--release", "--libs"]);
+    assert!(p.exists("build/release/lib/libhelper.a"));
+    assert!(!p.exists("build/release/bin/check"));
+    assert!(!p.exists("build/release/tests/check"));
+    p.ok(&["build", "--release", "--test", "--report"]);
+    assert!(p.exists("build/release/tests/check"));
+    assert!(!p.exists("build/release/bin/check"));
+    let report = "build/release/build-report.json";
+    assert!(!p.exists("test-ran"));
+    p.ok(&["build", "--release", "--test", "--frozen", report]);
+    assert!(!p.exists("test-ran"));
+    p.ok(&["build", "--release", "--binaries", "--test", "--report"]);
+    assert!(p.exists("build/release/bin/check"));
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.dir.join(report)).unwrap()).unwrap();
+    assert_eq!(manifest["programs"][0]["name"], "check");
+    assert_eq!(manifest["tests"][0]["name"], "check");
+    assert!(!p.exists("test-ran"));
+
+    p.fails(&["test", "check", "--release"]);
+    assert!(p.exists("test-ran"));
 }
 
 #[test]
