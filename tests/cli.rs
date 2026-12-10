@@ -338,7 +338,7 @@ fn doctor_explains_installed_header_providers_and_alternatives() {
         "Provider audit2",
         "Version 2.0",
         "/pc/audit2.pc",
-        "Other installed packages with this header: audit1",
+        "Other installed packages with this header",
         "#include <missing_doctor_fixture_xyz.h>",
         "no compiler header or eligible package supplied this include",
         "compiler/1, math/2",
@@ -354,6 +354,12 @@ fn doctor_explains_installed_header_providers_and_alternatives() {
         .0;
     assert!(audit.contains("Used by src/bin/bridge.hpp"));
     assert!(audit.contains("Used by src/bin/main.cpp"));
+    assert!(audit.lines().any(|line| line.contains("Provider header")
+        && line.ends_with("/include/audit-2.0/auditfixture.h")));
+    assert!(
+        audit.lines().any(|line| line.contains("audit1 at")
+            && line.ends_with("/include/audit-1.0/auditfixture.h"))
+    );
     assert_eq!(diagnostics.matches("#include <auditfixture.h>").count(), 1);
     assert!(!p.exists("build"));
 }

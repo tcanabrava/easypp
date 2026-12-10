@@ -225,13 +225,23 @@ fn explain_header(
     if let Some(path) = resolution.compiler_header {
         eprintln!("  Compiler header {}", path.display());
     }
+    if let Some(path) = resolution.provider_header {
+        eprintln!("  Provider header {}", path.display());
+    }
     if !resolution.other_packages.is_empty() {
-        let alternatives = resolution
-            .other_packages
-            .into_iter()
-            .collect::<Vec<_>>()
-            .join(", ");
-        eprintln!("  Other installed packages with this header: {alternatives}");
+        eprintln!("  Other installed packages with this header");
+        for candidate in resolution.other_packages {
+            let note = if candidate.unsupported {
+                " (unsupported Qt version)"
+            } else {
+                ""
+            };
+            eprintln!(
+                "    {}{note} at {}",
+                candidate.name,
+                candidate.header.display()
+            );
+        }
     }
 }
 

@@ -21,6 +21,7 @@ use easypp_core::{
     toolchain, ui,
 };
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,8 +49,15 @@ const RULES_VERSION: u32 = 10; // 10: CUDA runtime header classification
 pub struct HeaderResolution {
     pub provider: Option<SysDep>,
     pub rule: &'static str,
-    pub other_packages: BTreeSet<String>,
+    pub provider_header: Option<PathBuf>,
+    pub other_packages: Vec<HeaderCandidate>,
     pub compiler_header: Option<PathBuf>,
+}
+
+pub struct HeaderCandidate {
+    pub name: String,
+    pub header: PathBuf,
+    pub unsupported: bool,
 }
 
 impl SysDep {
@@ -474,25 +482,23 @@ impl System {
             Some(SysDep::Pkg(name)) => Some(name.as_str()),
             _ => None,
         };
-        let other_packages = self
-            .snapshot
-            .packages
+        let mut matches: Vec<_> = self.header_matches(include).collect();
+        matches.sort_by(compare_header_matches);
+        let provider_header = matches
             .iter()
-            .filter(|package| Some(package.name.as_str()) != selected)
-            .filter(|package| {
-                package
-                    .include_dirs
-                    .iter()
-                    .any(|dir| dir.join(include).is_file())
+            .find(|(package, _)| Some(package.name.as_str()) == selected)
+            .map(|(_, directory)| directory.join(include));
+        let mut seen = BTreeSet::new();
+        let other_packages = matches
+            .into_iter()
+            .filter(|(package, _)| Some(package.name.as_str()) != selected)
+            .filter(|(package, _)| seen.insert(package.name.as_str()))
+            .map(|(package, directory)| HeaderCandidate {
+                name: package.name.clone(),
+                header: directory.join(include),
+                unsupported: crate::qt::is_unsupported_package(&package.name),
             })
-            .map(|package| {
-                if crate::qt::is_unsupported_package(&package.name) {
-                    format!("{} (unsupported Qt version)", package.name)
-                } else {
-                    package.name.clone()
-                }
-            })
-            .collect::<BTreeSet<_>>();
+            .collect();
         let compiler_header = self
             .snapshot
             .include_dirs
@@ -502,9 +508,26 @@ impl System {
         HeaderResolution {
             provider,
             rule,
+            provider_header,
             other_packages,
             compiler_header,
         }
+    }
+
+    fn header_matches<'a>(
+        &'a self,
+        include: &'a str,
+    ) -> impl Iterator<Item = (&'a Package, &'a Path)> + 'a {
+        self.snapshot
+            .packages
+            .iter()
+            .flat_map(|package| {
+                package
+                    .include_dirs
+                    .iter()
+                    .map(move |dir| (package, dir.as_path()))
+            })
+            .filter(move |(_, dir)| dir.join(include).is_file())
     }
 
     fn lookup(&self, include: &str) -> (Option<SysDep>, &'static str) {
@@ -587,22 +610,9 @@ impl System {
         // SDL), then the package with the fewest folders, then the shortest
         // name (gtk4 over gtk4-x11, which share gtk-4.0).
         let provider = self
-            .snapshot
-            .packages
-            .iter()
-            .filter(|p| !crate::qt::is_unsupported_package(&p.name))
-            .flat_map(|p| p.include_dirs.iter().map(move |d| (p, d)))
-            .filter(|(_, d)| d.join(include).is_file())
-            .min_by(|(pa, da), (pb, db)| {
-                let depth = |d: &PathBuf| d.components().count();
-                depth(db)
-                    .cmp(&depth(da))
-                    .then(folder_version(db).cmp(&folder_version(da)))
-                    .then_with(|| gtk_variant(db).cmp(&gtk_variant(da)))
-                    .then(pa.include_dirs.len().cmp(&pb.include_dirs.len()))
-                    .then(pa.name.len().cmp(&pb.name.len()))
-                    .then(pa.name.cmp(&pb.name))
-            })
+            .header_matches(include)
+            .filter(|(package, _)| !crate::qt::is_unsupported_package(&package.name))
+            .min_by(compare_header_matches)
             .map(|(p, _)| SysDep::Pkg(p.name.clone()));
         let rule = if provider.is_some() {
             "package header match ranked by include path specificity and version"
@@ -805,6 +815,21 @@ fn module_library(include: &str) -> Option<String> {
 /// `glibmm-2.68` -> [2, 68], `SDL2` -> [2], `SDL` -> []. (Package names are
 /// not reliable for this: `gdk-x11-3.0` would read as version 11.)
 // Some packages install parallel GTK variants, e.g. vte-2.91 and vte-2.91-gtk4.
+fn compare_header_matches(
+    (left, left_dir): &(&Package, &Path),
+    (right, right_dir): &(&Package, &Path),
+) -> Ordering {
+    right_dir
+        .components()
+        .count()
+        .cmp(&left_dir.components().count())
+        .then_with(|| folder_version(right_dir).cmp(&folder_version(left_dir)))
+        .then_with(|| gtk_variant(right_dir).cmp(&gtk_variant(left_dir)))
+        .then(left.include_dirs.len().cmp(&right.include_dirs.len()))
+        .then(left.name.len().cmp(&right.name.len()))
+        .then(left.name.cmp(&right.name))
+}
+
 fn gtk_variant(dir: &Path) -> u32 {
     dir.file_name()
         .and_then(|n| n.to_str())
