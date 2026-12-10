@@ -697,16 +697,11 @@ fn link_cuda_device_code(
     Ok(output)
 }
 
-/// Deletes files under build/<profile>/{bin,tests,lib,obj,gen} that no current
-/// library, program, test or source produces (deleted targets, renamed
-/// files, ...), with their .cmd/.d companions, and then empty folders.
+/// Deletes stale build files and their .cmd/.d companions in discovered
+/// target directories. Shared module artifacts require complete discovery.
 /// Returns how many files were removed.
 fn prune(plan: &BuildPlan<'_>) -> usize {
     let (project, opts) = (plan.project, plan.opts);
-    // Undiscovered targets may still own files in the shared build tree.
-    if project.executables != ExecutableSelection::ALL {
-        return 0;
-    }
     let mut expected: HashSet<PathBuf> = HashSet::new();
     for (src, _) in project.modules.standard_sources() {
         expect_compiled(&mut expected, object_path(opts, src));
@@ -753,16 +748,30 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
         expected.insert(src);
     }
 
-    let dir = opts.dir();
-    let Ok(root) = open_prune_root(&dir) else {
-        return 0;
+    let directories = if project.executables == ExecutableSelection::ALL {
+        vec!["bin", "tests", "lib", "obj", "gen"]
+    } else {
+        let mut directories = vec![
+            "lib",
+            "obj/libs",
+            "obj/thirdparty",
+            "obj/gen/libs",
+            "gen/libs",
+        ];
+        if project.executables.binaries {
+            directories.extend(["bin", "obj/bin", "obj/gen/bin", "gen/bin"]);
+        }
+        if project.executables.tests {
+            directories.extend(["tests", "obj/tests", "obj/gen/tests", "gen/tests"]);
+        }
+        directories
     };
-    ["bin", "tests", "lib", "obj", "gen"]
+    directories
         .into_iter()
         .filter_map(|sub| {
-            let fd =
-                rustix::fs::openat(&root, sub, PRUNE_DIR_FLAGS, rustix::fs::Mode::empty()).ok()?;
-            Some(prune_dir(&fd, &dir.join(sub), &expected))
+            let dir = opts.dir().join(sub);
+            let fd = open_prune_root(&dir).ok()?;
+            Some(prune_dir(&fd, &dir, &expected))
         })
         .sum()
 }

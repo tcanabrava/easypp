@@ -437,6 +437,31 @@ fn build_selects_libraries_programs_and_tests_without_running_them() {
 }
 
 #[test]
+fn selective_cleanup_preserves_outputs_from_unselected_targets() {
+    let p = Project::temporary("selective-cleanup");
+    p.write(
+        "src/libs/helper/helper.c",
+        "int helper(void) { return 0; }\n",
+    );
+    p.write("src/bin/example.c", "int main(void) { return 0; }\n");
+    p.write("src/bin/other.c", "int main(void) { return 0; }\n");
+    p.write("src/tests/check.c", "int main(void) { return 0; }\n");
+    p.ok(&["build", "--release", "--binaries", "--test"]);
+    for path in ["src/libs/helper", "src/bin/example.c", "src/tests/check.c"] {
+        p.remove(path);
+    }
+
+    p.ok(&["build", "--release", "--binaries"]);
+    assert!(!p.exists("build/release/lib/libhelper.a"));
+    assert!(!p.exists("build/release/obj/libs/helper/helper.c.o"));
+    assert!(!p.exists("build/release/bin/example"));
+    assert!(!p.exists("build/release/obj/bin/example.c.o"));
+    assert!(p.exists("build/release/bin/other"));
+    assert!(p.exists("build/release/tests/check"));
+    assert!(p.exists("build/release/obj/tests/check.c.o"));
+}
+
+#[test]
 fn new_project_builds_runs_and_tests() {
     let p = Project::new("new");
     assert!(p.ok(&["run"]).contains("Hello, world!"));
