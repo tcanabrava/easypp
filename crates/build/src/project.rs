@@ -19,7 +19,7 @@ use easypp_core::{
     },
     options::Options,
     process,
-    source::{DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, includes},
+    source::{DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, executable_name, includes},
     ui,
 };
 use easypp_deps::{
@@ -296,7 +296,12 @@ fn discover(
             .chain(
                 executables
                     .directories()
-                    .flat_map(|dir| walk(Path::new(dir)))
+                    .flat_map(|dir| {
+                        easypp_core::source::target_files(
+                            Path::new(dir),
+                            executables.name.as_deref(),
+                        )
+                    })
                     .map(|src| (src, None)),
             ),
         opts,
@@ -407,12 +412,22 @@ fn discover(
         check_header,
     };
     let bins = if executables.binaries {
-        discover_targets(Path::new(BIN_DIR), Kind::Bin, &ctx)?
+        discover_targets(
+            Path::new(BIN_DIR),
+            Kind::Bin,
+            &ctx,
+            executables.name.as_deref(),
+        )?
     } else {
         Vec::new()
     };
     let tests = if executables.tests {
-        discover_targets(Path::new(TESTS_DIR), Kind::Test, &ctx)?
+        discover_targets(
+            Path::new(TESTS_DIR),
+            Kind::Test,
+            &ctx,
+            executables.name.as_deref(),
+        )?
     } else {
         Vec::new()
     };
@@ -552,20 +567,22 @@ struct TargetLayout {
     sources: Vec<PathBuf>,
 }
 
-fn target_layouts(dir: &Path) -> Result<Vec<TargetLayout>, String> {
+fn target_layouts(dir: &Path, selected: Option<&str>) -> Result<Vec<TargetLayout>, String> {
     let mut targets = Vec::new();
     let mut seen: HashMap<String, PathBuf> = HashMap::new();
 
     for entry in sorted_entries(dir) {
-        let (name, files) = if entry.is_dir() {
-            (file_name(&entry), walk(&entry))
-        } else if Lang::of(&entry).is_some() {
-            let stem = entry.file_stem().unwrap().to_string_lossy().into_owned();
-            (stem, vec![entry.clone()])
-        } else {
+        let Some(name) = executable_name(&entry) else {
             continue;
         };
-
+        if selected.is_some_and(|selected| selected != name) {
+            continue;
+        }
+        let files = if entry.is_dir() {
+            walk(&entry)
+        } else {
+            vec![entry.clone()]
+        };
         let sources: Vec<PathBuf> = files
             .iter()
             .filter(|f| Lang::of(f).is_some())
@@ -596,20 +613,25 @@ fn target_layouts(dir: &Path) -> Result<Vec<TargetLayout>, String> {
 }
 
 pub fn test_names(root: &Path) -> Result<Vec<String>, String> {
-    Ok(target_layouts(&root.join(TESTS_DIR))?
+    Ok(target_layouts(&root.join(TESTS_DIR), None)?
         .into_iter()
         .map(|target| target.name)
         .collect())
 }
 
-fn discover_targets(dir: &Path, kind: Kind, ctx: &Context) -> Result<Vec<Target>, String> {
+fn discover_targets(
+    dir: &Path,
+    kind: Kind,
+    ctx: &Context,
+    selected: Option<&str>,
+) -> Result<Vec<Target>, String> {
     let mut targets = Vec::new();
     for TargetLayout {
         name,
         entry,
         files,
         sources,
-    } in target_layouts(dir)?
+    } in target_layouts(dir, selected)?
     {
         let scan = ctx.resolver.scan(files.clone(), None, ctx.modules);
         scan.check_headers(ctx.system, ctx.check_header);

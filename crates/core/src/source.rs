@@ -141,18 +141,54 @@ pub fn is_header(path: &Path) -> bool {
     Lang::of(path).is_none()
 }
 
-fn project_sources(root: &Path, executables: ExecutableSelection) -> impl Iterator<Item = PathBuf> {
-    [LIBS_DIR, THIRDPARTY_DIR]
-        .into_iter()
-        .chain(executables.directories())
-        .flat_map(|dir| walk(&root.join(dir)))
+/// The executable name of a top-level source file or target directory.
+pub fn executable_name(entry: &Path) -> Option<String> {
+    let name = if entry.is_dir() {
+        entry.file_name()
+    } else if Lang::of(entry).is_some() {
+        entry.file_stem()
+    } else {
+        None
+    }?;
+    Some(name.to_string_lossy().into_owned())
 }
 
-pub fn uses_cuda(root: &Path, executables: ExecutableSelection) -> bool {
+pub fn target_files(dir: &Path, name: Option<&str>) -> Vec<PathBuf> {
+    let Some(name) = name else {
+        return walk(dir);
+    };
+    sorted_entries(dir)
+        .into_iter()
+        .filter(|entry| executable_name(entry).as_deref() == Some(name))
+        .flat_map(|entry| {
+            if entry.is_dir() {
+                walk(&entry)
+            } else {
+                vec![entry]
+            }
+        })
+        .collect()
+}
+
+fn project_sources<'a>(
+    root: &'a Path,
+    executables: &'a ExecutableSelection,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    [LIBS_DIR, THIRDPARTY_DIR]
+        .into_iter()
+        .flat_map(|dir| walk(&root.join(dir)))
+        .chain(
+            executables
+                .directories()
+                .flat_map(|dir| target_files(&root.join(dir), executables.name.as_deref())),
+        )
+}
+
+pub fn uses_cuda(root: &Path, executables: &ExecutableSelection) -> bool {
     project_sources(root, executables).any(|file| Lang::of(&file) == Some(Lang::Cuda))
 }
 
-pub fn project_includes(root: &Path, executables: ExecutableSelection) -> BTreeSet<String> {
+pub fn project_includes(root: &Path, executables: &ExecutableSelection) -> BTreeSet<String> {
     let thirdparty = root.join(THIRDPARTY_DIR);
     let mut local = vec![root.join(LIBS_DIR), thirdparty.clone()];
     local.extend(

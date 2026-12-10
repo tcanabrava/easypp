@@ -506,6 +506,39 @@ fn selective_build_keeps_compile_commands_for_unselected_sources() {
 }
 
 #[test]
+fn named_run_and_debug_skip_unrelated_executable_discovery() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("named-executable");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n");
+    p.write("src/bin/unrelated.c", "int main(void) { return 0; }\n");
+    p.write("src/tests/check.c", "int main(void) { return 0; }\n");
+    p.ok(&["build", "--release", "--binaries", "--test"]);
+    p.write("src/bin/unrelated.cpp", "int main() { # }\n");
+    p.ok(&["run", "main", "--release"]);
+    assert!(p.exists("build/release/bin/unrelated"));
+    let database = fs::read_to_string(p.dir.join("compile_commands.json")).unwrap();
+    assert!(database.contains("src/bin/unrelated.c"));
+    assert!(database.contains("src/tests/check.c"));
+
+    p.write("tools/lldb", "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
+    fs::set_permissions(p.dir.join("tools/lldb"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = Command::new(easypp())
+        .args(["debug", "check", "--release"])
+        .current_dir(&p.dir)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("build/release/tests/check"));
+}
+
+#[test]
 fn new_project_builds_runs_and_tests() {
     let p = Project::new("new");
     assert!(p.ok(&["run"]).contains("Hello, world!"));

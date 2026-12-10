@@ -124,6 +124,10 @@ easypp clean
 Run `easypp --help` to list commands. Use `easypp help run` for a command's
 options or `easypp help deps add` for a nested command.
 
+Use `easypp run <name>` or `easypp debug <name>` to discover and build a
+specific executable with the project libraries. A named debug target can
+also be a test executable.
+
 `easypp doctor` works before you create a project. Inside a project it also
 checks the tools and libraries it can infer from the sources, including Qt,
 OpenMP, CUDA, and Conan setup. It reports required fixes without creating

@@ -23,7 +23,7 @@ impl Requirement {
     }
 }
 
-pub fn for_project(root: &Path, pmix: bool, executables: ExecutableSelection) -> Vec<Requirement> {
+pub fn for_project(root: &Path, pmix: bool, executables: &ExecutableSelection) -> Vec<Requirement> {
     let mut headers = source::project_includes(root, executables);
     let cuda_headers = headers.remove("cuda_runtime.h") | headers.remove("cuda_runtime_api.h");
     headers.remove("");

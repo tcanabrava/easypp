@@ -34,7 +34,7 @@ pub(super) fn resolve(
     root: &Path,
     lmod: &OsStr,
     environment: Environment,
-    executables: ExecutableSelection,
+    executables: &ExecutableSelection,
 ) -> Result<(Environment, Vec<String>), String> {
     let requirements = requirements::for_project(root, crate::slurm::uses_pmix(), executables);
     if requirements.is_empty() {

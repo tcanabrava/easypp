@@ -328,7 +328,20 @@ impl<'a> BuildPlan<'a> {
                 };
                 let unselected = (!project.executables.binaries && file.starts_with(BIN_DIR))
                     || (!project.executables.tests && file.starts_with(TESTS_DIR));
-                unselected && project.root.join(file).is_file()
+                let other_name = project.executables.name.as_ref().is_some_and(|name| {
+                    [BIN_DIR, TESTS_DIR].into_iter().any(|dir| {
+                        file.strip_prefix(dir)
+                            .ok()
+                            .and_then(|path| path.iter().next())
+                            .and_then(|entry| {
+                                easypp_core::source::executable_name(
+                                    &project.root.join(dir).join(entry),
+                                )
+                            })
+                            .is_some_and(|entry| entry != *name)
+                    })
+                });
+                (unselected || other_name) && project.root.join(file).is_file()
             }));
         }
         let mut content = serde_json::to_string_pretty(&entries)
@@ -779,10 +792,10 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             "obj/gen/libs",
             "gen/libs",
         ];
-        if project.executables.binaries {
+        if project.executables.binaries && project.executables.name.is_none() {
             directories.extend(["bin", "obj/bin", "obj/gen/bin", "gen/bin"]);
         }
-        if project.executables.tests {
+        if project.executables.tests && project.executables.name.is_none() {
             directories.extend(["tests", "obj/tests", "obj/gen/tests", "gen/tests"]);
         }
         directories

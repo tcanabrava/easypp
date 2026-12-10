@@ -18,7 +18,7 @@ use easypp_core::{
     cross,
     layout::{self, BIN_DIR, ExecutableSelection, LIBS_DIR, TESTS_DIR},
     options::Options,
-    process, toolchain, ui,
+    process, source, toolchain, ui,
 };
 use easypp_deps::{conan, qt, system::SysDep};
 use easypp_hpc::{self as hpc, slurm};
@@ -156,11 +156,30 @@ fn run_action(
         Actions::Build { binaries, test, .. } if selected_build => ExecutableSelection {
             binaries,
             tests: test,
+            name: None,
         },
         Actions::Test(_) => ExecutableSelection {
             binaries: false,
             tests: true,
+            name: None,
         },
+        Actions::Run(ref args) => ExecutableSelection {
+            binaries: true,
+            tests: false,
+            name: args.name.clone(),
+        },
+        Actions::Debug(ref args) => {
+            let test = args.name.as_ref().is_some_and(|name| {
+                !source::target_files(&root.join(BIN_DIR), Some(name))
+                    .iter()
+                    .any(|entry| source::Lang::of(entry).is_some())
+            });
+            ExecutableSelection {
+                binaries: !test,
+                tests: test,
+                name: args.name.clone(),
+            }
+        }
         _ => ExecutableSelection::ALL,
     };
     let environment = match &action {
@@ -213,7 +232,7 @@ fn run_action(
             Actions::Build { .. } | Actions::Run(_) | Actions::Test(_) | Actions::Debug(_)
         )
     {
-        hpc::resolve(&root, executables)?;
+        hpc::resolve(&root, &executables)?;
     }
     std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
 
@@ -454,7 +473,17 @@ fn pick_target<'a>(
             .iter()
             .find(|b| b.name == name)
             .copied()
-            .ok_or_else(|| format!("no program named '{name}'. Available: {}", names())),
+            .ok_or_else(|| {
+                let dirs = [Some(BIN_DIR), with_tests.then_some(TESTS_DIR)];
+                let available = dirs
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|dir| layout::sorted_entries(&project.root.join(dir)))
+                    .filter_map(|entry| source::executable_name(&entry))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("no program named '{name}'. Available: {available}")
+            }),
         None => match project.bins.as_slice() {
             [only] => Ok(only),
             [] => Err("there is nothing to run: src/bin has no .c/.cpp files".into()),

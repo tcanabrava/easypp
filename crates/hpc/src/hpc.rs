@@ -148,7 +148,7 @@ pub fn record(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn resolve(root: &Path, executables: ExecutableSelection) -> Result<(), String> {
+pub fn resolve(root: &Path, executables: &ExecutableSelection) -> Result<(), String> {
     let initial = Environment::current();
     let mut environment = initial.clone();
     if let Some(prefix) = crate::slurm::easybuild_prefix(root)? {
