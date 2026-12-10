@@ -9,9 +9,9 @@ use easypp_core::{
 };
 use easypp_deps::{conan, system};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> {
@@ -109,11 +109,15 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
         }
 
         let packages = RefCell::new(BTreeSet::new());
-        let explained = RefCell::new(BTreeSet::new());
+        let explanations = RefCell::new(BTreeMap::new());
         let openmp = Cell::new(false);
-        let check = |system: &system::System, header: &str| {
-            if explain && explained.borrow_mut().insert(header.to_owned()) {
-                explain_header(system, header, opts);
+        let check = |system: &system::System, header: &str, file: &Path| {
+            if explain {
+                let mut explanations = explanations.borrow_mut();
+                let (_, origins) = explanations
+                    .entry(header.to_owned())
+                    .or_insert_with(|| (system.explain_header(header), BTreeSet::new()));
+                origins.insert(file.strip_prefix(&root).unwrap_or(file).to_owned());
             }
             if matches!(header, "omp.h" | OPENMP_PRAGMA) {
                 openmp.set(true);
@@ -158,6 +162,9 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
                 ok = false;
             }
         }
+        for (header, (resolution, origins)) in explanations.into_inner() {
+            explain_header(&header, resolution, origins, opts);
+        }
         for package in packages.into_inner() {
             ui::error(&format!(
                 "Missing {package}. Install its development package so pkg-config can find it."
@@ -187,14 +194,21 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
     Ok(ok)
 }
 
-fn explain_header(system: &system::System, header: &str, opts: &Options) {
-    let resolution = system.explain_header(header);
+fn explain_header(
+    header: &str,
+    resolution: system::HeaderResolution,
+    origins: BTreeSet<PathBuf>,
+    opts: &Options,
+) {
     let include = if header == OPENMP_PRAGMA {
         "#pragma omp".to_owned()
     } else {
         format!("#include <{header}>")
     };
     ui::status("Dependency", &include);
+    for path in origins {
+        eprintln!("  Used by {}", path.display());
+    }
     eprintln!("  {}", resolution.rule);
     if let Some(provider) = resolution.provider {
         eprintln!("  Provider {}", provider.label());

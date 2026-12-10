@@ -211,12 +211,12 @@ pub fn load_selected(
 pub fn inspect_headers(
     root: &Path,
     opts: &Options,
-    check: impl Fn(&System, &str),
+    check: impl Fn(&System, &str, &Path),
 ) -> Result<Project, String> {
     discover(root, opts, None, Some(&check), ExecutableSelection::ALL)
 }
 
-type HeaderCheck<'a> = &'a dyn Fn(&System, &str);
+type HeaderCheck<'a> = &'a dyn Fn(&System, &str, &Path);
 
 /// Discovers the project from the current directory. With a cache,
 /// unchanged files are not re-read and the system is not re-detected.
@@ -336,7 +336,7 @@ fn discover(
                         } else {
                             walk(&path)
                         };
-                        let scan = resolver.scan(files, None, &empty);
+                        let scan = resolver.scan(files, None, &empty, None);
                         dependencies.extend(
                             scan.external
                                 .iter()
@@ -355,8 +355,12 @@ fn discover(
         } else {
             walk(&lib.dir)
         };
-        let scan = resolver.scan(files.clone(), Some(&lib.name), &modules);
-        scan.check_headers(&system, check_header);
+        let scan = resolver.scan(
+            files.clone(),
+            Some(&lib.name),
+            &modules,
+            check_header.map(|check| (&system, check)),
+        );
         lib.deps = scan.libs;
         lib.deps
             .extend(modules.libraries(&lib.sources, Some(&lib.name))?);
@@ -633,8 +637,12 @@ fn discover_targets(
         sources,
     } in target_layouts(dir, selected)?
     {
-        let scan = ctx.resolver.scan(files.clone(), None, ctx.modules);
-        scan.check_headers(ctx.system, ctx.check_header);
+        let scan = ctx.resolver.scan(
+            files.clone(),
+            None,
+            ctx.modules,
+            ctx.check_header.map(|check| (ctx.system, check)),
+        );
         let mut dependencies = scan.libs;
         dependencies.extend(ctx.modules.libraries(&sources, None)?);
         let libs = link_order(&dependencies, ctx.libs, ctx.lib_order);
@@ -867,6 +875,7 @@ impl Resolver {
         files: Vec<PathBuf>,
         own_lib: Option<&str>,
         modules: &crate::modules::Modules,
+        check_header: Option<(&System, HeaderCheck<'_>)>,
     ) -> Scan {
         let mut found = BTreeSet::new();
         let mut external = BTreeSet::new();
@@ -921,6 +930,9 @@ impl Resolver {
                             self.display(&file)
                         ));
                     }
+                    if let Some((system, check)) = check_header {
+                        check(system, include, own.get(&file).unwrap_or(&file));
+                    }
                     external.insert(include.to_string());
                     continue;
                 };
@@ -957,16 +969,6 @@ struct Scan {
     moc: Vec<PathBuf>,
     /// One of its own files defines main().
     defines_main: bool,
-}
-
-impl Scan {
-    fn check_headers(&self, system: &System, check: Option<HeaderCheck<'_>>) {
-        if let Some(check) = check {
-            for header in &self.external {
-                check(system, header);
-            }
-        }
-    }
 }
 
 /// The files of a third-party folder that belong to the library: those in the

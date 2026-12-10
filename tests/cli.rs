@@ -312,8 +312,9 @@ fn doctor_explains_installed_header_providers_and_alternatives() {
     let p = Project::temporary("doctor-explain");
     p.write(
         "src/bin/main.cpp",
-        "#include <auditfixture.h>\n#include <missing_doctor_fixture_xyz.h>\nint main() {}\n",
+        "#include \"bridge.hpp\"\n#include <auditfixture.h>\n#include <missing_doctor_fixture_xyz.h>\nint main() {}\n",
     );
+    p.write("src/bin/bridge.hpp", "#include <auditfixture.h>\n");
     for version in [1, 2] {
         p.write(&format!("include/audit-{version}.0/auditfixture.h"), "");
         p.write(&format!("pc/audit{version}.pc"), &format!(
@@ -331,6 +332,8 @@ fn doctor_explains_installed_header_providers_and_alternatives() {
     let diagnostics = text(&output);
     for expected in [
         "#include <auditfixture.h>",
+        "Used by src/bin/bridge.hpp",
+        "Used by src/bin/main.cpp",
         "package header match ranked by include path specificity and version",
         "Provider audit2",
         "Version 2.0",
@@ -342,6 +345,16 @@ fn doctor_explains_installed_header_providers_and_alternatives() {
     ] {
         assert!(diagnostics.contains(expected), "{diagnostics}");
     }
+    let audit = diagnostics
+        .split_once("#include <auditfixture.h>")
+        .unwrap()
+        .1
+        .split_once("#include <missing_doctor_fixture_xyz.h>")
+        .unwrap()
+        .0;
+    assert!(audit.contains("Used by src/bin/bridge.hpp"));
+    assert!(audit.contains("Used by src/bin/main.cpp"));
+    assert_eq!(diagnostics.matches("#include <auditfixture.h>").count(), 1);
     assert!(!p.exists("build"));
 }
 

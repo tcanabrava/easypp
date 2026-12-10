@@ -134,7 +134,7 @@ OpenMP, CUDA, and Conan setup. It reports required fixes without creating
 project build files or installing packages. Use `--release` to check the
 Release profile.
 
-Use `easypp doctor --explain` to see which external includes trigger
-dependency lookup, how easypp chooses an installed provider, and which other
+Use `easypp doctor --explain` to see which project files include each
+external header, how easypp chooses an installed provider, and which other
 installed packages supply the same header. It also shows loaded HPC modules
 when available. The explanation uses the current environment.
