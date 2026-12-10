@@ -305,6 +305,47 @@ fn doctor_checks_the_toolchain_inside_and_outside_projects() {
 }
 
 #[test]
+fn doctor_explains_installed_header_providers_and_alternatives() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("doctor-explain");
+    p.write(
+        "src/bin/main.cpp",
+        "#include <auditfixture.h>\n#include <missing_doctor_fixture_xyz.h>\nint main() {}\n",
+    );
+    for version in [1, 2] {
+        p.write(&format!("include/audit-{version}.0/auditfixture.h"), "");
+        p.write(&format!("pc/audit{version}.pc"), &format!(
+            "Name: audit{version}\nDescription: Doctor fixture\nVersion: {version}.0\nCflags: -I${{pcfiledir}}/../include/audit-{version}.0\n"
+        ));
+    }
+    let output = Command::new(easypp())
+        .args(["doctor", "--explain"])
+        .current_dir(&p.dir)
+        .env("PKG_CONFIG_PATH", p.dir.join("pc"))
+        .env("LOADEDMODULES", "compiler/1:math/2")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    let diagnostics = text(&output);
+    for expected in [
+        "#include <auditfixture.h>",
+        "package header match ranked by include path specificity and version",
+        "Provider audit2",
+        "Version 2.0",
+        "/pc/audit2.pc",
+        "Other installed packages with this header: audit1",
+        "#include <missing_doctor_fixture_xyz.h>",
+        "no compiler header or eligible package supplied this include",
+        "compiler/1, math/2",
+    ] {
+        assert!(diagnostics.contains(expected), "{diagnostics}");
+    }
+    assert!(!p.exists("build"));
+}
+
+#[test]
 fn doctor_reports_missing_cuda_and_conan_without_installing_or_building() {
     let project = Project::new("doctor-missing");
     project.write("src/bin/kernel.cu", "int main() { return 0; }\n");

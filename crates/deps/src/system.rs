@@ -45,6 +45,13 @@ pub enum SysDep {
 /// older rules are thrown away (it is part of the fingerprint).
 const RULES_VERSION: u32 = 10; // 10: CUDA runtime header classification
 
+pub struct HeaderResolution {
+    pub provider: Option<SysDep>,
+    pub rule: &'static str,
+    pub other_packages: BTreeSet<String>,
+    pub compiler_header: Option<PathBuf>,
+}
+
 impl SysDep {
     /// Whether this dependency supplies an MPI implementation.
     pub fn is_mpi(&self) -> bool {
@@ -387,7 +394,7 @@ impl System {
         if let Some(hit) = self.resolved.borrow().get(include) {
             return hit.clone();
         }
-        let dep = self.lookup(include);
+        let (dep, _) = self.lookup(include);
         self.resolved
             .borrow_mut()
             .insert(include.to_string(), dep.clone());
@@ -460,29 +467,72 @@ impl System {
         })
     }
 
-    fn lookup(&self, include: &str) -> Option<SysDep> {
+    /// Describe the same resolution rule used by a build.
+    pub fn explain_header(&self, include: &str) -> HeaderResolution {
+        let (provider, rule) = self.lookup(include);
+        let selected = match &provider {
+            Some(SysDep::Pkg(name)) => Some(name.as_str()),
+            _ => None,
+        };
+        let other_packages = self
+            .snapshot
+            .packages
+            .iter()
+            .filter(|package| Some(package.name.as_str()) != selected)
+            .filter(|package| {
+                package
+                    .include_dirs
+                    .iter()
+                    .any(|dir| dir.join(include).is_file())
+            })
+            .map(|package| {
+                if crate::qt::is_unsupported_package(&package.name) {
+                    format!("{} (unsupported Qt version)", package.name)
+                } else {
+                    package.name.clone()
+                }
+            })
+            .collect::<BTreeSet<_>>();
+        let compiler_header = self
+            .snapshot
+            .include_dirs
+            .iter()
+            .map(|dir| dir.join(include))
+            .find(|path| path.is_file());
+        HeaderResolution {
+            provider,
+            rule,
+            other_packages,
+            compiler_header,
+        }
+    }
+
+    fn lookup(&self, include: &str) -> (Option<SysDep>, &'static str) {
         if include == "mpi.h"
             && let Some(dep) = easypp_core::source::MPI_PACKAGES
                 .iter()
                 .find_map(|name| self.package(name))
         {
-            return Some(dep);
+            return (Some(dep), "MPI package precedence");
         }
         if matches!(include, "cuda_runtime.h" | "cuda_runtime_api.h") {
-            return Some(SysDep::CudaRuntime);
+            return (Some(SysDep::CudaRuntime), "CUDA runtime header");
         }
         // <omp.h> ships with the compiler, so it would otherwise count as a built-in.
         if include == "omp.h" || include == OPENMP_PRAGMA {
-            return Some(SysDep::OpenMp);
+            return (Some(SysDep::OpenMp), "OpenMP header or pragma");
         }
         if let Some(dep) = self.qt_module(include) {
-            return Some(dep);
+            return (Some(dep), "Qt module name");
         }
         if let Some(name) = libc_extra(include) {
-            return Some(SysDep::Lib {
-                name: name.into(),
-                dir: None,
-            });
+            return (
+                Some(SysDep::Lib {
+                    name: name.into(),
+                    dir: None,
+                }),
+                "C library header with a separate linker library",
+            );
         }
 
         // Prefer a selected Conan package that actually ships this header.
@@ -503,7 +553,10 @@ impl System {
                 .chain(conan_matches)
                 .min_by_key(|p| rank(p).unwrap_or(usize::MAX))
                 .unwrap();
-            return Some(SysDep::Pkg(package.name.clone()));
+            return (
+                Some(SysDep::Pkg(package.name.clone())),
+                "selected Conan package supplies the header",
+            );
         }
 
         // In the compiler's default folders: guess the library from the header's name.
@@ -514,11 +567,17 @@ impl System {
             .find(|d| d.join(include).is_file())
         {
             if self.snapshot.builtin_dirs.contains(dir) {
-                return None;
+                return (None, "compiler builtin header");
             }
-            return self
+            let provider = self
                 .package_named_like(include)
                 .or_else(|| self.library_file_named_like(include));
+            let rule = if provider.is_some() {
+                "header is in compiler search paths; provider matches its name"
+            } else {
+                "header is in compiler search paths; no separate library was inferred"
+            };
+            return (provider, rule);
         }
 
         // Elsewhere: the package whose own include folder holds it. When several
@@ -527,7 +586,8 @@ impl System {
         // highest version in the folder's name (gtk-4.0 over gtk-3.0, SDL2 over
         // SDL), then the package with the fewest folders, then the shortest
         // name (gtk4 over gtk4-x11, which share gtk-4.0).
-        self.snapshot
+        let provider = self
+            .snapshot
             .packages
             .iter()
             .filter(|p| !crate::qt::is_unsupported_package(&p.name))
@@ -543,7 +603,13 @@ impl System {
                     .then(pa.name.len().cmp(&pb.name.len()))
                     .then(pa.name.cmp(&pb.name))
             })
-            .map(|(p, _)| SysDep::Pkg(p.name.clone()))
+            .map(|(p, _)| SysDep::Pkg(p.name.clone()));
+        let rule = if provider.is_some() {
+            "package header match ranked by include path specificity and version"
+        } else {
+            "no compiler header or eligible package supplied this include"
+        };
+        (provider, rule)
     }
 
     /// For a program without main(): a test framework's variant that provides

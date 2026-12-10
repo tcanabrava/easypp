@@ -14,7 +14,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-pub fn run(start: &Path, opts: &Options) -> Result<bool, String> {
+pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> {
     let root = layout::find_root(start).ok();
     match &root {
         Some(root) => ui::status("Checking", &root.display().to_string()),
@@ -101,10 +101,20 @@ pub fn run(start: &Path, opts: &Options) -> Result<bool, String> {
             );
             ok = false;
         }
+        if explain
+            && let Ok(modules) = std::env::var("LOADEDMODULES")
+            && !modules.is_empty()
+        {
+            ui::status("Loaded HPC modules", &modules.replace(':', ", "));
+        }
 
         let packages = RefCell::new(BTreeSet::new());
+        let explained = RefCell::new(BTreeSet::new());
         let openmp = Cell::new(false);
         let check = |system: &system::System, header: &str| {
+            if explain && explained.borrow_mut().insert(header.to_owned()) {
+                explain_header(system, header, opts);
+            }
             if matches!(header, "omp.h" | OPENMP_PRAGMA) {
                 openmp.set(true);
             }
@@ -175,6 +185,40 @@ pub fn run(start: &Path, opts: &Options) -> Result<bool, String> {
         ui::status("Ready", "No required build tools are missing");
     }
     Ok(ok)
+}
+
+fn explain_header(system: &system::System, header: &str, opts: &Options) {
+    let resolution = system.explain_header(header);
+    let include = if header == OPENMP_PRAGMA {
+        "#pragma omp".to_owned()
+    } else {
+        format!("#include <{header}>")
+    };
+    ui::status("Dependency", &include);
+    eprintln!("  {}", resolution.rule);
+    if let Some(provider) = resolution.provider {
+        eprintln!("  Provider {}", provider.label());
+        if let system::SysDep::Pkg(name) = provider {
+            let (version, path) = system::package_metadata(&name, opts.cross.as_ref());
+            if let Some(version) = version {
+                eprintln!("  Version {version}");
+            }
+            if let Some(path) = path {
+                eprintln!("  Package file {path}");
+            }
+        }
+    }
+    if let Some(path) = resolution.compiler_header {
+        eprintln!("  Compiler header {}", path.display());
+    }
+    if !resolution.other_packages.is_empty() {
+        let alternatives = resolution
+            .other_packages
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(", ");
+        eprintln!("  Other installed packages with this header: {alternatives}");
+    }
 }
 
 fn tool(name: &str, hint: &str) -> bool {
