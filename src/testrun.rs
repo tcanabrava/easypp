@@ -59,6 +59,7 @@ enum Outcome {
     Failed(ExitStatus),
     TimedOut,
     Interrupted,
+    Error(String),
 }
 
 struct Result {
@@ -91,14 +92,18 @@ impl Suite {
         let mut interrupted = 0;
         let mut details = String::new();
         for result in &self.results {
-            let outcome = match result.outcome {
+            let outcome = match &result.outcome {
+                Outcome::Error(_) => {
+                    failed += 1;
+                    "Execution error".to_owned()
+                }
                 Outcome::Passed => {
                     passed += 1;
                     "Passed".to_owned()
                 }
                 Outcome::Failed(status) => {
                     failed += 1;
-                    format!("Failed ({})", describe(status))
+                    format!("Failed ({})", describe(*status))
                 }
                 Outcome::TimedOut => {
                     timed_out += 1;
@@ -116,6 +121,9 @@ impl Suite {
                 result.took.as_secs_f64()
             )
             .unwrap();
+            if let Outcome::Error(message) = &result.outcome {
+                write_code_block(&mut details, message);
+            }
             if !result.output.is_empty() {
                 write_code_block(&mut details, &String::from_utf8_lossy(&result.output));
             }
@@ -223,27 +231,34 @@ impl ResultFile {
         if self.is_markdown() {
             return self.write(&suite.markdown());
         }
+        let mut errors = Vec::new();
         let tests: Vec<_> = suite
             .results
             .iter()
             .map(|result| {
-                let (outcome, exit_code, signal) = match result.outcome {
+                let (outcome, exit_code, signal) = match &result.outcome {
                     Outcome::Passed => ("passed", Some(0), None),
                     Outcome::Failed(status) => ("failed", status.code(), status.signal()),
                     Outcome::TimedOut => ("timed_out", None, None),
                     Outcome::Interrupted => ("interrupted", None, None),
+                    Outcome::Error(_) => ("error", None, None),
                 };
-                serde_json::json!({
+                let mut test = serde_json::json!({
                     "name": result.name,
                     "outcome": outcome,
                     "exit_code": exit_code,
                     "signal": signal,
                     "duration_ms": result.took.as_millis(),
                     "output": String::from_utf8_lossy(&result.output),
-                })
+                });
+                if let Outcome::Error(message) = &result.outcome {
+                    errors.push(format!("{}: {message}", result.name));
+                    test["error"] = serde_json::json!(message);
+                }
+                test
             })
             .collect();
-        self.write_json(serde_json::json!({
+        let mut report = serde_json::json!({
             "schema_version": RESULTS_SCHEMA_VERSION,
             "status": "completed",
             "passed": suite.passed(),
@@ -251,7 +266,12 @@ impl ResultFile {
             "not_run": suite.selected - tests.len(),
             "duration_ms": suite.took.as_millis(),
             "tests": tests,
-        }))
+        });
+        if !errors.is_empty() {
+            report["status"] = serde_json::json!("error");
+            report["error"] = serde_json::json!({ "phase": "run", "message": errors.join("\n") });
+        }
+        self.write_json(report)
     }
 
     fn is_markdown(&self) -> bool {
@@ -297,7 +317,6 @@ pub fn run(
 
     let start = Instant::now();
     let results: Mutex<Vec<Result>> = Mutex::new(Vec::new());
-    let spawn_error: Mutex<Option<String>> = Mutex::new(None);
     let interrupted = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&interrupted);
     ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))
@@ -307,27 +326,23 @@ pub fn run(
         tests.iter(),
         jobs,
         || !interrupted.load(Ordering::Relaxed),
-        |test| match run_one(test, args, root, timeout, cross, &interrupted) {
-            Ok(result) => {
-                let label = match result.outcome {
-                    Outcome::Passed => ui::green("ok"),
-                    Outcome::Failed(_) => ui::red("FAILED"),
-                    Outcome::TimedOut => ui::red("TIMEOUT"),
-                    Outcome::Interrupted => ui::red("INTERRUPTED"),
-                };
-                eprintln!(
-                    "test {} ... {label} ({:.2}s)",
-                    result.name,
-                    result.took.as_secs_f64()
-                );
-                results.lock().unwrap().push(result);
-            }
-            Err(e) => *spawn_error.lock().unwrap() = Some(e),
+        |test| {
+            let result = run_one(test, args, root, timeout, cross, &interrupted);
+            let label = match result.outcome {
+                Outcome::Passed => ui::green("ok"),
+                Outcome::Failed(_) => ui::red("FAILED"),
+                Outcome::TimedOut => ui::red("TIMEOUT"),
+                Outcome::Interrupted => ui::red("INTERRUPTED"),
+                Outcome::Error(_) => ui::red("ERROR"),
+            };
+            eprintln!(
+                "test {} ... {label} ({:.2}s)",
+                result.name,
+                result.took.as_secs_f64()
+            );
+            results.lock().unwrap().push(result);
         },
     );
-    if let Some(e) = spawn_error.into_inner().unwrap() {
-        return Err(e);
-    }
 
     let mut results = results.into_inner().unwrap();
     results.sort_by(|a, b| a.name.cmp(&b.name));
@@ -336,8 +351,9 @@ pub fn run(
         .filter(|r| !matches!(r.outcome, Outcome::Passed))
         .collect();
     for r in &failed {
-        let why = match r.outcome {
-            Outcome::Failed(status) => describe(status),
+        let why = match &r.outcome {
+            Outcome::Failed(status) => describe(*status),
+            Outcome::Error(message) => message.clone(),
             Outcome::TimedOut => format!("killed after {}s; see --timeout", timeout.as_secs()),
             Outcome::Interrupted => "test run interrupted".into(),
             Outcome::Passed => unreachable!(),
@@ -374,17 +390,30 @@ fn run_one(
     timeout: Duration,
     cross: Option<&cross::Target>,
     interrupted: &AtomicBool,
-) -> std::result::Result<Result, String> {
+) -> Result {
     let start = Instant::now();
-    let mut child = cross::command(cross, &test.exe)?
-        .args(args)
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(|e| format!("cannot run {}: {e}", test.exe.display()))?;
+    let child = cross::command(cross, &test.exe).and_then(|mut command| {
+        command
+            .args(args)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|e| format!("cannot run {}: {e}", test.exe.display()))
+    });
+    let mut child = match child {
+        Ok(child) => child,
+        Err(message) => {
+            return Result {
+                name: test.name.clone(),
+                outcome: Outcome::Error(message),
+                output: Vec::new(),
+                took: start.elapsed(),
+            };
+        }
+    };
 
     let pid = Pid::from_child(&child);
     let mut stdout = child.stdout.take().expect("piped stdout");
@@ -427,35 +456,41 @@ fn run_one(
         let _ = child.kill();
     }
     let status = child.wait();
-    let supervision_error = |e: io::Error| format!("cannot supervise {}: {e}", test.name);
-    let stopped = waited.map_err(supervision_error)?;
-    let status = status.map_err(supervision_error)?;
-    if let Err(e) = cleanup
-        && e != rustix::io::Errno::SRCH
-    {
-        return Err(supervision_error(e.into()));
-    }
-
-    let outcome = stopped.unwrap_or_else(|| {
-        if status.success() {
-            Outcome::Passed
-        } else {
-            Outcome::Failed(status)
+    let mut outcome = (|| {
+        let stopped = waited?;
+        let status = status?;
+        if let Err(e) = cleanup
+            && e != rustix::io::Errno::SRCH
+        {
+            return Err(e.into());
         }
-    });
+        Ok(stopped.unwrap_or_else(|| {
+            if status.success() {
+                Outcome::Passed
+            } else {
+                Outcome::Failed(status)
+            }
+        }))
+    })();
     let mut output = Vec::new();
-    if !matches!(outcome, Outcome::Passed) {
-        out.drain(&mut stdout).map_err(supervision_error)?;
-        err.drain(&mut stderr).map_err(supervision_error)?;
+    if !matches!(outcome, Ok(Outcome::Passed)) {
+        // Drain only after successfully configuring the pipes as nonblocking.
+        if outcome.is_ok()
+            && let Err(error) = out.drain(&mut stdout).and_then(|()| err.drain(&mut stderr))
+        {
+            outcome = Err(error);
+        }
         out.append_to(&mut output, "stdout");
         err.append_to(&mut output, "stderr");
     }
-    Ok(Result {
+    Result {
         name: test.name.clone(),
-        outcome,
+        outcome: outcome.unwrap_or_else(|e: io::Error| {
+            Outcome::Error(format!("cannot supervise {}: {e}", test.name))
+        }),
         output,
         took: start.elapsed(),
-    })
+    }
 }
 
 fn nonblocking(pipe: &impl AsFd) -> io::Result<()> {
@@ -509,5 +544,58 @@ pub fn describe(status: ExitStatus) -> String {
     match status.code() {
         Some(code) => format!("exit code {code}"),
         None => "abnormal exit".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "launches a subprocess and installs a signal handler")]
+    fn retains_completed_tests_and_each_execution_error() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let tests = [
+            Test {
+                name: "missing-b".into(),
+                exe: root.join("missing-b"),
+            },
+            Test {
+                name: "pass".into(),
+                exe: PathBuf::from("/bin/true"),
+            },
+            Test {
+                name: "missing-a".into(),
+                exe: root.join("missing-a"),
+            },
+        ];
+        let suite = run(&tests, &[], root, 3, Duration::from_secs(10), None).unwrap();
+        assert!(!suite.passed());
+        assert!(suite.markdown().contains("### pass\n\nPassed"));
+        assert!(suite.markdown().contains(&format!(
+            "### {}\n\nExecution error",
+            markdown_text("missing-a")
+        )));
+
+        let report = root.join("results.json");
+        ResultFile::new(&report)
+            .unwrap()
+            .write_suite(&suite)
+            .unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+        assert_eq!(json["status"], "error");
+        assert_eq!(json["error"]["phase"], "run");
+        assert_eq!(json["not_run"], 0);
+        let tests = json["tests"].as_array().unwrap();
+        assert_eq!(tests.len(), 3);
+        for (result, name) in tests.iter().zip(["missing-a", "missing-b"]) {
+            assert_eq!(result["name"], name);
+            assert_eq!(result["outcome"], "error");
+            assert!(result["error"].as_str().unwrap().contains(name));
+        }
+        assert_eq!(tests[2]["name"], "pass");
+        assert_eq!(tests[2]["outcome"], "passed");
     }
 }

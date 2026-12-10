@@ -231,8 +231,9 @@ Provide a fresh path for each run. A report with `status: "completed"` contains
 the suite status and per-test outcomes, durations, exit codes or signals, and
 bounded failure output. Easypp writes it even when a test fails or times out.
 A report with `status: "error"` contains the failing phase (`setup`, `build`,
-or `run`) and its error message. Compiler diagnostics still appear in the
-terminal.
+or `run`) and its error message. If a test cannot launch or be supervised, the
+report also includes the results from the other tests and records that test as
+`"outcome": "error"`. Compiler diagnostics still appear in the terminal.
 
 Use `--results feedback.md` for a report students can read or instructors can
 attach to feedback. It includes a summary, each test's outcome and duration,
