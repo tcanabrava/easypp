@@ -7,7 +7,7 @@ use easypp_build::{
     project::{Kind, Library, Project, Target},
 };
 use easypp_core::{generated, layout::LIBS_DIR};
-use easypp_deps::{conan, grammar, kde, qt, system::SysDep};
+use easypp_deps::{conan, glib, grammar, kde, qt, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -429,6 +429,11 @@ fn module_sources(project: &Project, sources: &[std::path::PathBuf]) -> (Vec<Str
     )
 }
 
+// These arguments already escape literal paths and may contain CMake variables.
+fn cmake_arguments(args: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    list(args.into_iter().map(|arg| format!("\"{}\"", arg.as_ref())))
+}
+
 fn grammar_sources(
     w: &mut String,
     inputs: &[grammar::Input],
@@ -442,28 +447,33 @@ fn grammar_sources(
     for input in inputs {
         let tool = input.generator.tool();
         let variable = format!("EASYPP_{}", tool.to_ascii_uppercase());
-        let source = format!("\"{dir}/{}\"", quoted_body(&input.source_name()));
-        let mut outputs = vec![source.clone()];
-        let mut header_option = String::new();
-        if let Some(header) = input.header_name() {
-            let header = format!("{dir}/{}", quoted_body(&header));
-            header_option = format!(" \"--defines={header}\"");
-            outputs.push(format!("\"{header}\""));
-        }
+        let source = format!("{dir}/{}", quoted_body(&input.source_name()));
+        let header = input
+            .header_name()
+            .map(|name| format!("{dir}/{}", quoted_body(&name)));
+        let outputs = std::iter::once(&source)
+            .chain(header.as_ref())
+            .map(|path| format!("\"{path}\""))
+            .collect::<Vec<_>>();
         let input_path = format!(
-            "\"${{CMAKE_CURRENT_SOURCE_DIR}}/{}\"",
+            "${{CMAKE_CURRENT_SOURCE_DIR}}/{}",
             quoted_body(&input.path.to_string_lossy())
         );
+        let args = cmake_arguments(grammar::Input::arguments(
+            &source,
+            header.as_deref(),
+            &input_path,
+        ));
         let _ = writeln!(w, "find_program({variable} {tool} REQUIRED)");
         let _ = writeln!(
             w,
-            "add_custom_command(OUTPUT {} COMMAND \"${{CMAKE_COMMAND}}\" -E make_directory \"{dir}\" COMMAND \"${{{variable}}}\" -o {source}{header_option} -- {input_path} DEPENDS {input_path} VERBATIM)",
+            "add_custom_command(OUTPUT {} COMMAND \"${{CMAKE_COMMAND}}\" -E make_directory \"{dir}\" COMMAND \"${{{variable}}}\" {args} DEPENDS \"{input_path}\" VERBATIM)",
             list(outputs.iter().cloned())
         );
         let flags = grammar::C_FLAGS.join(";");
         let _ = writeln!(
             w,
-            "set_source_files_properties({source} PROPERTIES COMPILE_OPTIONS \"{flags}\")"
+            "set_source_files_properties(\"{source}\" PROPERTIES COMPILE_OPTIONS \"{flags}\")"
         );
         sources.extend(outputs);
     }
@@ -583,12 +593,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
             .flat_map(|lib| &project.libs[lib].gresource),
     );
     for (i, manifest) in manifests.enumerate() {
-        let name = format!(
-            "easypp_{}_gresource_{i}",
-            target
-                .name
-                .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
-        );
+        let name = glib::symbol(&target.name, i);
         let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.c");
         let depfile = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.d");
         let input = format!(
@@ -599,13 +604,17 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &BTreeMap<
             "${{CMAKE_CURRENT_SOURCE_DIR}}/{}",
             quoted_body(&manifest.parent().unwrap().to_string_lossy())
         );
+        let tool = glib::TOOL;
+        let args = cmake_arguments(glib::arguments(
+            &name, &directory, &output, &depfile, &input,
+        ));
         let _ = writeln!(
             w,
-            "find_program(EASYPP_GLIB_COMPILE_RESOURCES glib-compile-resources REQUIRED)"
+            "find_program(EASYPP_GLIB_COMPILE_RESOURCES {tool} REQUIRED)"
         );
         let _ = writeln!(
             w,
-            "add_custom_command(OUTPUT \"{output}\" COMMAND \"${{EASYPP_GLIB_COMPILE_RESOURCES}}\" --generate-source --c-name {name} --sourcedir \"{directory}\" --target \"{output}\" --dependency-file \"{depfile}\" \"{input}\" DEPENDS \"{input}\" DEPFILE \"{depfile}\" VERBATIM)"
+            "add_custom_command(OUTPUT \"{output}\" COMMAND \"${{EASYPP_GLIB_COMPILE_RESOURCES}}\" {args} DEPENDS \"{input}\" DEPFILE \"{depfile}\" VERBATIM)"
         );
         let _ = writeln!(
             w,

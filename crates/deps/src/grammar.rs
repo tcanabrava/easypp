@@ -53,6 +53,15 @@ impl Input {
     pub fn header_name(&self) -> Option<String> {
         (self.generator == Generator::Bison).then(|| format!("{}.tab.h", self.stem))
     }
+
+    pub fn arguments(source: &str, header: Option<&str>, input: &str) -> Vec<String> {
+        let mut args = vec!["-o".into(), source.into()];
+        if let Some(header) = header {
+            args.push(format!("--defines={header}"));
+        }
+        args.extend(["--".into(), input.into()]);
+        args
+    }
 }
 
 pub fn discover(files: &[PathBuf]) -> Result<Vec<Input>, String> {
@@ -96,11 +105,15 @@ pub fn plan(inputs: &[Input], directory: &Path) -> Vec<Step> {
             let output = directory.join(input.source_name());
             let header = input.header_name().map(|name| directory.join(name));
             let tool = input.generator.tool();
-            let mut cmd = vec![tool.to_owned(), "-o".into(), output.display().to_string()];
-            if let Some(header) = &header {
-                cmd.push(format!("--defines={}", header.display()));
-            }
-            cmd.extend(["--".into(), input.path.display().to_string()]);
+            let mut cmd = vec![tool.to_owned()];
+            cmd.extend(Input::arguments(
+                &output.to_string_lossy(),
+                header
+                    .as_ref()
+                    .map(|path| path.to_string_lossy())
+                    .as_deref(),
+                &input.path.to_string_lossy(),
+            ));
             Step {
                 tool,
                 input: input.path.clone(),

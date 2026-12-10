@@ -6,6 +6,34 @@ use easypp_core::{depfile, process};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const TOOL: &str = "glib-compile-resources";
+
+pub fn symbol(component: &str, index: usize) -> String {
+    let component = component.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+    format!("easypp_{component}_gresource_{index}")
+}
+
+pub fn arguments<'a>(
+    symbol: &'a str,
+    directory: &'a str,
+    output: &'a str,
+    depfile: &'a str,
+    input: &'a str,
+) -> [&'a str; 10] {
+    [
+        "--generate-source",
+        "--c-name",
+        symbol,
+        "--sourcedir",
+        directory,
+        "--target",
+        output,
+        "--dependency-file",
+        depfile,
+        input,
+    ]
+}
+
 pub fn manifests(files: &[PathBuf]) -> Vec<PathBuf> {
     files
         .iter()
@@ -18,7 +46,7 @@ pub fn dependency(manifests: &[PathBuf], system: &System) -> Result<Option<SysDe
     if manifests.is_empty() {
         return Ok(None);
     }
-    if !process::in_path("glib-compile-resources") {
+    if !process::in_path(TOOL) {
         return Err(
             "GResource manifests need glib-compile-resources (install GLib development tools)"
                 .into(),
@@ -40,27 +68,23 @@ pub fn plan(manifests: &[PathBuf], dir: &Path) -> Vec<Step> {
         if let Ok(text) = fs::read_to_string(&depfile) {
             inputs.extend(depfile::paths(&text));
         }
+        let mut cmd = vec![TOOL.to_owned()];
+        cmd.extend(
+            arguments(
+                &symbol(&dir.to_string_lossy(), i),
+                &manifest.parent().unwrap().to_string_lossy(),
+                &output.to_string_lossy(),
+                &depfile.to_string_lossy(),
+                &manifest.to_string_lossy(),
+            )
+            .into_iter()
+            .map(str::to_owned),
+        );
         steps.push(Step {
-            tool: "glib-compile-resources",
+            tool: TOOL,
             input: manifest.clone(),
-            output: output.clone(),
-            cmd: vec![
-                "glib-compile-resources".into(),
-                "--generate-source".into(),
-                "--c-name".into(),
-                format!(
-                    "easypp_{}_gresource_{i}",
-                    dir.to_string_lossy()
-                        .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
-                ),
-                "--sourcedir".into(),
-                manifest.parent().unwrap().display().to_string(),
-                "--target".into(),
-                output.display().to_string(),
-                "--dependency-file".into(),
-                depfile.display().to_string(),
-                manifest.display().to_string(),
-            ],
+            output,
+            cmd,
             inputs,
             additional_outputs: vec![depfile],
         });
