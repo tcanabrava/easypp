@@ -1,6 +1,31 @@
 use super::support::*;
 
 #[test]
+fn running_tests_keep_their_executables_across_clean() {
+    use std::time::{Duration, Instant};
+    let p = Project::temporary("tests-concurrent-clean");
+    p.write("src/tests/a.c", "#include <stdio.h>\n#include <unistd.h>\nint main(void) { FILE *file = fopen(\"started\", \"w\"); if (!file) return 1; fclose(file); for (int i = 0; i < 10 && access(\"cleaned\", F_OK); ++i) sleep(1); return access(\"cleaned\", F_OK) != 0; }\n");
+    p.write("src/tests/b.c", "int main(void) { return 0; }\n");
+    let runner = Command::new(easypp())
+        .args(["test", "--release", "-j1"])
+        .current_dir(&p.dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !p.exists("started") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(p.exists("started"));
+    p.ok(&["clean"]);
+    p.write("cleaned", "");
+    let output = runner.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("2 passed; 0 failed"));
+}
+
+#[test]
 fn tests_can_invoke_easypp_after_building() {
     let p = Project::new("nested-test");
     p.write(

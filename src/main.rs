@@ -650,17 +650,23 @@ fn run_tests(
         args.environment.report,
         expected,
     )?;
-    opts.release_project();
-    if let Some(file) = results {
-        file.phase = testrun::Phase::Run;
-    }
-    let tests: Vec<testrun::Test> = tests
+    let mut tests: Vec<testrun::Test> = tests
         .iter()
         .map(|t| testrun::Test {
             name: t.name.clone(),
             exe: project.root.join(builder::exe_path(opts, t)),
         })
         .collect();
+    let libraries = project
+        .libs
+        .keys()
+        .filter(|_| opts.shared)
+        .map(|name| project.root.join(builder::library_path(opts, name)));
+    let _stage = testrun::snapshot(&project.root, &mut tests, libraries)?;
+    opts.release_project();
+    if let Some(file) = results {
+        file.phase = testrun::Phase::Run;
+    }
     let suite = testrun::run(
         &tests,
         &args.args,

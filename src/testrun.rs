@@ -22,6 +22,37 @@ pub struct Test {
     pub exe: PathBuf,
 }
 
+/// Keep the built executables and their shared libraries available after the
+/// project lock is released, including while another process runs clean.
+pub fn snapshot(
+    root: &Path,
+    tests: &mut [Test],
+    libraries: impl Iterator<Item = PathBuf>,
+) -> std::result::Result<tempfile::TempDir, String> {
+    let stage = tempfile::Builder::new()
+        .prefix(".easypp-tests-")
+        .tempdir_in(root)
+        .map_err(|error| format!("cannot prepare test executables: {error}"))?;
+    let link = |source: &Path, directory: &str| {
+        let directory = stage.path().join(directory);
+        let destination = directory.join(source.file_name().unwrap());
+        std::fs::create_dir_all(&directory)
+            .and_then(|()| {
+                std::fs::hard_link(source, &destination)
+                    .or_else(|_| std::fs::copy(source, &destination).map(|_| ()))
+            })
+            .map_err(|error| format!("cannot stage {} for testing: {error}", source.display()))?;
+        Ok::<_, String>(destination)
+    };
+    for lib in libraries.filter(|path| path.is_file()) {
+        link(&lib, "lib")?;
+    }
+    for test in tests {
+        test.exe = link(&test.exe, "tests")?;
+    }
+    Ok(stage)
+}
+
 enum Outcome {
     Passed,
     Failed(ExitStatus),
