@@ -191,6 +191,7 @@ if [ -f edit-manifest ]; then
 fi
 mkdir -p "$output"
 printf 'Name: fixture\nDescription: test\nVersion: 1\n' >"$output/fixture.pc"
+cp "$output/fixture.pc" "$output/second.pc"
 printf 'install\n' >>conan-calls
 "#,
     );
@@ -249,6 +250,21 @@ printf 'install\n' >>conan-calls
     p.remove("conan.lock");
     build();
     assert_eq!(calls(), 5);
+    p.remove("build/conan/release/second.pc");
+    build();
+    assert_eq!(calls(), 6);
+    assert!(p.exists("build/conan/release/second.pc"));
+    if have("g++") {
+        let output = Command::new(easypp())
+            .args(["build", "--release"])
+            .current_dir(&p.dir)
+            .env("PATH", &path)
+            .env("CXX", "g++")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        assert_eq!(calls(), 7);
+    }
 
     p.write("edit-manifest", "");
     let add = Command::new(easypp())

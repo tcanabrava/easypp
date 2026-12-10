@@ -33,13 +33,17 @@ pub fn provides(name: &str) -> bool {
 }
 
 pub fn metadata_files() -> Vec<PathBuf> {
-    let mut files: Vec<_> = package_dir()
-        .and_then(|dir| fs::read_dir(dir).ok())
+    package_dir().map_or_else(Vec::new, package_metadata)
+}
+
+fn package_metadata(directory: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<_> = fs::read_dir(directory)
+        .ok()
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "pc"))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "pc") && path.is_file())
         .collect();
     files.sort();
     files
@@ -47,6 +51,33 @@ pub fn metadata_files() -> Vec<PathBuf> {
 
 const MANIFEST: &str = "conanfile.txt";
 const LOCKFILE: &str = "conan.lock";
+const INSTALL_CONTEXT: &str = ".easypp-install-context.json";
+
+fn install_context(directory: &Path) -> Vec<u8> {
+    let home = std::env::var_os("CONAN_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".conan2")));
+    let profile = |variable: &str| {
+        let name = std::env::var_os(variable).unwrap_or_else(|| "default".into());
+        let path = home.as_ref().map(|home| home.join("profiles").join(&name));
+        let bytes = path.and_then(|path| fs::read(path).ok());
+        serde_json::json!([name.as_bytes(), bytes])
+    };
+    let files: Vec<_> = package_metadata(directory)
+        .into_iter()
+        .map(|path| path.file_name().unwrap().as_bytes().to_vec())
+        .collect();
+    serde_json::json!({
+        "home": home.as_ref().map(|path| path.as_os_str().as_bytes().to_vec()),
+        "cc": process::program_identity(toolchain::host(Lang::C)),
+        "cxx": process::program_identity(toolchain::host(Lang::Cpp)),
+        "host_profile": profile("CONAN_DEFAULT_PROFILE"),
+        "build_profile": profile("CONAN_DEFAULT_BUILD_PROFILE"),
+        "metadata": files,
+    })
+    .to_string()
+    .into_bytes()
+}
 
 fn read_input(path: &Path) -> Result<Option<Vec<u8>>, String> {
     use rustix::fs::{Mode, OFlags, open};
@@ -77,7 +108,7 @@ fn needs_install(root: &Path) -> Result<bool, String> {
     let lockfile = read_input(&root.join(LOCKFILE))?;
     Ok(Some(manifest) != read_input(&installed.join(MANIFEST))?
         || lockfile != read_input(&installed.join(LOCKFILE))?
-        || metadata_files().is_empty())
+        || Some(install_context(installed)) != read_input(&installed.join(INSTALL_CONTEXT))?)
 }
 
 pub fn ensure_installed(root: &Path, opts: &Options) -> Result<(), String> {
@@ -399,6 +430,8 @@ fn install_into(
         fs::write(output.join(LOCKFILE), bytes)
             .map_err(|e| format!("cannot record installed Conan lockfile: {e}"))?;
     }
+    fs::write(output.join(INSTALL_CONTEXT), install_context(&output))
+        .map_err(|e| format!("cannot record Conan installation context: {e}"))?;
 
     let old = staging.join("previous");
     let replacing = dir.exists();
