@@ -82,25 +82,27 @@ pub fn clang_cpp() -> bool {
     *CLANG
 }
 
+pub const ENVIRONMENT_VARIABLES: &[&str] = &[
+    "LOADEDMODULES",
+    "MODULEPATH",
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "CPLUS_INCLUDE_PATH",
+    "LIBRARY_PATH",
+    "LD_LIBRARY_PATH",
+    "PKG_CONFIG_PATH",
+    "PKG_CONFIG_LIBDIR",
+    "PKG_CONFIG_SYSROOT_DIR",
+    "CPPFLAGS",
+    "CFLAGS",
+    "CXXFLAGS",
+    "LDFLAGS",
+];
+
 pub fn environment_identity() -> &'static str {
     static IDENTITY: LazyLock<String> = LazyLock::new(|| {
         let mut parts = Vec::new();
-        for variable in [
-            "LOADEDMODULES",
-            "MODULEPATH",
-            "CPATH",
-            "C_INCLUDE_PATH",
-            "CPLUS_INCLUDE_PATH",
-            "LIBRARY_PATH",
-            "LD_LIBRARY_PATH",
-            "PKG_CONFIG_PATH",
-            "PKG_CONFIG_LIBDIR",
-            "PKG_CONFIG_SYSROOT_DIR",
-            "CPPFLAGS",
-            "CFLAGS",
-            "CXXFLAGS",
-            "LDFLAGS",
-        ] {
+        for variable in ENVIRONMENT_VARIABLES {
             parts.push(format!("{variable}={:?}", std::env::var_os(variable)));
         }
         parts.join("\n")

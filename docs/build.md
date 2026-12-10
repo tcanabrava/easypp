@@ -150,8 +150,9 @@ diagnostics stay grouped with the command that produced them.
 Run `easypp build --report` to write `build/debug/build-report.json`.
 Use `easypp build --release --report` for the Release profile. The report
 records a successful user-space build, including the compiler versions,
-selected dependencies, library providers, build flags, and loaded Lmod
-modules. Package versions and metadata paths are included when pkg-config
+selected dependencies, library providers, build flags, compiler and linker
+search-path variables, and loaded Lmod modules. Regenerate reports made
+before search-path variables were recorded. Package versions and metadata paths are included when pkg-config
 provides them.
 
 To investigate a build that only works on one machine, generate a report on

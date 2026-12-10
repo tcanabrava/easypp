@@ -226,6 +226,12 @@ fn snapshot(
         .chain(targets.iter().flat_map(|target| &target.system))
         .collect();
     let modules = std::env::var("LOADEDMODULES").unwrap_or_default();
+    let environment: BTreeMap<_, _> = toolchain::ENVIRONMENT_VARIABLES
+        .iter()
+        .filter_map(|&name| {
+            std::env::var_os(name).map(|value| (name, value.to_string_lossy().into_owned()))
+        })
+        .collect();
     let mut report = json!({
         "schema_version": SCHEMA_VERSION,
         "project_root": project.root.to_string_lossy(),
@@ -246,6 +252,7 @@ fn snapshot(
             "cpp": toolchain::compile_flags(Lang::Cpp).collect::<Vec<_>>(),
             "link": toolchain::link_flags(),
         })),
+        "toolchain_environment": environment,
         "loaded_modules": modules.split(':').filter(|module| !module.is_empty()).collect::<Vec<_>>(),
         "dependencies": dependencies.into_iter().map(|dep| dependency(dep, opts)).collect::<Vec<_>>(),
         "libraries": libraries,

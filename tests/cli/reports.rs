@@ -1,6 +1,39 @@
 use super::support::*;
 
 #[test]
+fn frozen_tests_reject_a_changed_compiler_search_path() {
+    let p = Project::temporary("frozen-cpath");
+    p.write(
+        "src/tests/check.c",
+        "#include <frozen_search_fixture.h>\nint main(void) { return SETTINGS != 1; }\n",
+    );
+    p.write("first/frozen_search_fixture.h", "#define SETTINGS 1\n");
+    p.write("second/frozen_search_fixture.h", "#define SETTINGS 2\n");
+    let test = |args: &[&str], include: &str| {
+        Command::new(easypp())
+            .args(["test", "--release"])
+            .args(args)
+            .current_dir(&p.dir)
+            .env("CPATH", p.dir.join(include))
+            .output()
+            .unwrap()
+    };
+    let output = test(&["--report"], "first");
+    assert!(output.status.success(), "{}", text(&output));
+    let output = test(
+        &["--frozen", "build/release/test-build-report.json"],
+        "second",
+    );
+    assert!(!output.status.success());
+    assert!(
+        text(&output).contains("toolchain_environment.CPATH differs"),
+        "{}",
+        text(&output)
+    );
+    assert!(!text(&output).contains("running 1 test"));
+}
+
+#[test]
 fn build_report_records_the_selected_package_and_compiler() {
     if !have("pkg-config") {
         return;
