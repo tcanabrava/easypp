@@ -1737,6 +1737,7 @@ fn tests_run_in_parallel_with_a_timeout() {
     let written = fs::read(&path).unwrap();
     let results: serde_json::Value = serde_json::from_slice(&written).unwrap();
     assert_eq!(results["schema_version"], 1);
+    assert_eq!(results["status"], "completed");
     assert_eq!(results["passed"], false);
     assert_eq!(results["not_run"], 0);
     let tests = results["tests"].as_array().unwrap();
@@ -1755,6 +1756,69 @@ fn tests_run_in_parallel_with_a_timeout() {
     assert!(out.contains("test results file already exists"), "{out}");
     assert!(!out.contains("running 3 tests"), "{out}");
     assert_eq!(fs::read(path).unwrap(), written);
+
+    p.fails(&["test", "--timeout", "2", "--results", "feedback.md"]);
+    let feedback = fs::read_to_string(p.dir.join("feedback.md")).unwrap();
+    assert!(feedback.starts_with("# Test results\n\n**Failed**"));
+    assert!(feedback.contains("1 passed, 1 failed, 1 timed out"));
+    assert!(feedback.contains("### fails\\_test\n\nFailed (exit code 1)"));
+    assert!(feedback.contains("\n    boom\n"));
+    assert!(feedback.contains("### greeting\\_test\n\nPassed"));
+    assert!(feedback.contains("### hangs\\_test\n\nTimed out"));
+}
+
+#[test]
+fn test_results_record_setup_and_build_errors() {
+    let p = Project::temporary("test-results-errors");
+    p.write("src/tests/check.cpp", "int main() { # }\n");
+    for (args, path, phase, message) in [
+        (
+            &[
+                "test",
+                "--frozen",
+                "missing.json",
+                "--results",
+                "setup.json",
+            ][..],
+            "setup.json",
+            "setup",
+            "cannot read frozen build report",
+        ),
+        (
+            &["test", "--release", "--results", "build.json"][..],
+            "build.json",
+            "build",
+            "failed to compile",
+        ),
+    ] {
+        let output = p.fails(args);
+        assert!(output.contains(message), "{output}");
+        assert!(!output.contains("running 1 test"), "{output}");
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(p.dir.join(path)).unwrap()).unwrap();
+        assert_eq!(report["status"], "error");
+        assert_eq!(report["passed"], false);
+        assert_eq!(report["error"]["phase"], phase);
+        assert!(
+            report["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(message)
+        );
+        assert_eq!(report["tests"], serde_json::json!([]));
+
+        let markdown = format!("{phase}.md");
+        let mut args = args.to_vec();
+        *args.last_mut().unwrap() = &markdown;
+        p.fails(&args);
+        let feedback = fs::read_to_string(p.dir.join(markdown)).unwrap();
+        assert!(feedback.contains(&format!("**Error during {phase}**")));
+        assert!(
+            feedback
+                .lines()
+                .any(|line| line.starts_with("    ") && line.contains(message))
+        );
+    }
 }
 
 #[test]

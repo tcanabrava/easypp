@@ -9,7 +9,7 @@ mod tools;
 mod watch;
 
 use clap::{CommandFactory, Parser};
-use cli::{Actions, Cli, DependencyAction, ProgramArgs, TestArgs};
+use cli::{Actions, BuildArgs, Cli, DependencyAction, ProgramArgs, TestArgs};
 use easypp_build::{
     builder,
     project::{self, Project, Target},
@@ -64,6 +64,29 @@ fn run() -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
     };
+    let mut results = match &action {
+        Actions::Test(args) => args
+            .results
+            .as_deref()
+            .map(testrun::ResultFile::new)
+            .transpose()?,
+        _ => None,
+    };
+    let outcome = run_action(action, build, &mut results);
+    if let Err(error) = &outcome
+        && let Some(file) = results
+        && let Err(write_error) = file.write_error(error)
+    {
+        return Err(format!("{error}\n{write_error}"));
+    }
+    outcome
+}
+
+fn run_action(
+    action: Actions,
+    build: BuildArgs,
+    results: &mut Option<testrun::ResultFile>,
+) -> Result<ExitCode, String> {
     let mut opts = Options::try_from(build)?;
     if opts.cross.is_none() {
         toolchain::validate_flags()?;
@@ -301,7 +324,7 @@ fn run() -> Result<ExitCode, String> {
         } else {
             ExitCode::FAILURE
         }),
-        Actions::Test(args) => run_tests(&project, &mut opts, &args, expected, &invoked_from),
+        Actions::Test(args) => run_tests(&project, &mut opts, &args, expected, results),
         Actions::CudaArch { architecture } => {
             let cuda = project
                 .cuda
@@ -505,26 +528,8 @@ fn run_tests(
     opts: &mut Options,
     args: &TestArgs,
     expected: Option<serde_json::Value>,
-    invoked_from: &Path,
+    results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
-    let results_path = args.results.as_ref().map(|path| invoked_from.join(path));
-    if let Some(path) = &results_path {
-        match std::fs::symlink_metadata(path) {
-            Ok(_) => {
-                return Err(format!(
-                    "test results file already exists: {}",
-                    path.display()
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "cannot access test results file {}: {error}",
-                    path.display()
-                ));
-            }
-        };
-    }
     let filter = args.filter.as_deref();
     let tests: Vec<&Target> = project
         .tests
@@ -536,13 +541,16 @@ fn run_tests(
             "no tests found{}",
             filter.map_or(String::new(), |f| format!(" matching '{f}'"))
         );
-        if expected.is_some() || args.environment.report || results_path.is_some() {
+        if expected.is_some() || args.environment.report || results.is_some() {
             return Err(message);
         }
         eprintln!("{message}");
         return Ok(ExitCode::SUCCESS);
     }
 
+    if let Some(file) = results {
+        file.phase = testrun::Phase::Build;
+    }
     build_with_report(
         project,
         opts,
@@ -552,6 +560,9 @@ fn run_tests(
         expected,
     )?;
     opts.release_project();
+    if let Some(file) = results {
+        file.phase = testrun::Phase::Run;
+    }
     let tests: Vec<testrun::Test> = tests
         .iter()
         .map(|t| testrun::Test {
@@ -567,8 +578,8 @@ fn run_tests(
         Duration::from_secs(args.timeout),
         opts.cross.as_ref(),
     )?;
-    if let Some(path) = results_path {
-        suite.write(&path)?;
+    if let Some(file) = results.take() {
+        file.write_suite(&suite)?;
     }
     Ok(if suite.passed() {
         ExitCode::SUCCESS

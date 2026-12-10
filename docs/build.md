@@ -192,10 +192,17 @@ Use `--results` to save machine-readable outcomes for a grading script.
 easypp test --release --frozen expected-tests.json --results results.json
 ```
 
-Provide a fresh path for each run. Easypp writes the file after the tests
-finish, including when a test fails or times out. The JSON contains the suite
-status and per-test outcomes, durations, exit codes or signals, and bounded
-failure output. Build and setup failures appear in the terminal diagnostics.
+Provide a fresh path for each run. A report with `status: "completed"` contains
+the suite status and per-test outcomes, durations, exit codes or signals, and
+bounded failure output. Easypp writes it even when a test fails or times out.
+A report with `status: "error"` contains the failing phase (`setup`, `build`,
+or `run`) and its error message. Compiler diagnostics still appear in the
+terminal.
+
+Use `--results feedback.md` for a report students can read or instructors can
+attach to feedback. It includes a summary, each test's outcome and duration,
+and the captured output from failures. Setup and build errors appear with the
+phase and error message.
 
 ## Shared libraries
 

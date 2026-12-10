@@ -4,6 +4,7 @@
 use easypp_core::{cross, generated, parallel, ui};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use std::fmt::Write as _;
 use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -14,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const OUTPUT_LIMIT: usize = 256 * 1024;
+const RESULTS_SCHEMA_VERSION: u64 = 1;
 
 pub struct Test {
     pub name: String,
@@ -50,8 +52,132 @@ impl Suite {
                 .all(|result| matches!(result.outcome, Outcome::Passed))
     }
 
-    pub fn write(&self, path: &Path) -> std::result::Result<(), String> {
-        let tests: Vec<_> = self
+    fn markdown(&self) -> String {
+        let mut passed = 0;
+        let mut failed = 0;
+        let mut timed_out = 0;
+        let mut interrupted = 0;
+        let mut details = String::new();
+        for result in &self.results {
+            let outcome = match result.outcome {
+                Outcome::Passed => {
+                    passed += 1;
+                    "Passed".to_owned()
+                }
+                Outcome::Failed(status) => {
+                    failed += 1;
+                    format!("Failed ({})", describe(status))
+                }
+                Outcome::TimedOut => {
+                    timed_out += 1;
+                    "Timed out".to_owned()
+                }
+                Outcome::Interrupted => {
+                    interrupted += 1;
+                    "Interrupted".to_owned()
+                }
+            };
+            let name = markdown_text(&result.name);
+            writeln!(
+                details,
+                "### {name}\n\n{outcome} ({:.2} s)\n",
+                result.took.as_secs_f64()
+            )
+            .unwrap();
+            if !result.output.is_empty() {
+                write_code_block(&mut details, &String::from_utf8_lossy(&result.output));
+            }
+        }
+        let not_run = self.selected - self.results.len();
+        let status = if self.interrupted {
+            "Interrupted"
+        } else if self.passed() {
+            "Passed"
+        } else {
+            "Failed"
+        };
+        format!(
+            "# Test results\n\n**{status}** in {:.2} s\n\n{passed} passed, {failed} failed, {timed_out} timed out, {interrupted} interrupted, {not_run} not run.\n\n{details}",
+            self.took.as_secs_f64()
+        )
+    }
+}
+
+fn markdown_text(text: &str) -> String {
+    let mut escaped = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_punctuation() {
+            escaped.push('\\');
+        }
+        escaped.push(if ch.is_control() { ' ' } else { ch });
+    }
+    escaped
+}
+
+fn write_code_block(markdown: &mut String, text: &str) {
+    for line in text.lines() {
+        writeln!(markdown, "    {line}").unwrap();
+    }
+    markdown.push('\n');
+}
+
+pub enum Phase {
+    Setup,
+    Build,
+    Run,
+}
+
+pub struct ResultFile {
+    path: PathBuf,
+    pub phase: Phase,
+}
+
+impl ResultFile {
+    pub fn new(path: &Path) -> std::result::Result<Self, String> {
+        let path = std::env::current_dir()
+            .map_err(|error| error.to_string())?
+            .join(path);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => Err(format!(
+                "test results file already exists: {}",
+                path.display()
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self {
+                path,
+                phase: Phase::Setup,
+            }),
+            Err(error) => Err(format!(
+                "cannot access test results file {}: {error}",
+                path.display()
+            )),
+        }
+    }
+
+    pub fn write_error(self, message: &str) -> std::result::Result<(), String> {
+        let phase = match self.phase {
+            Phase::Setup => "setup",
+            Phase::Build => "build",
+            Phase::Run => "run",
+        };
+        if self.is_markdown() {
+            let mut content = format!("# Test results\n\n**Error during {phase}**\n\n");
+            write_code_block(&mut content, message);
+            return self.write(&content);
+        }
+        self.write_json(serde_json::json!({
+            "schema_version": RESULTS_SCHEMA_VERSION,
+            "status": "error",
+            "passed": false,
+            "error": { "phase": phase, "message": message },
+            "tests": [],
+        }))
+    }
+
+    pub fn write_suite(self, suite: &Suite) -> std::result::Result<(), String> {
+        if self.is_markdown() {
+            return self.write(&suite.markdown());
+        }
+        let tests: Vec<_> = suite
             .results
             .iter()
             .map(|result| {
@@ -71,19 +197,38 @@ impl Suite {
                 })
             })
             .collect();
-        let mut content = serde_json::to_string_pretty(&serde_json::json!({
-            "schema_version": 1,
-            "passed": self.passed(),
-            "interrupted": self.interrupted,
-            "not_run": self.selected - tests.len(),
-            "duration_ms": self.took.as_millis(),
+        self.write_json(serde_json::json!({
+            "schema_version": RESULTS_SCHEMA_VERSION,
+            "status": "completed",
+            "passed": suite.passed(),
+            "interrupted": suite.interrupted,
+            "not_run": suite.selected - tests.len(),
+            "duration_ms": suite.took.as_millis(),
             "tests": tests,
         }))
-        .map_err(|error| error.to_string())?;
+    }
+
+    fn is_markdown(&self) -> bool {
+        self.path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+    }
+
+    fn write_json(self, report: serde_json::Value) -> std::result::Result<(), String> {
+        let mut content =
+            serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
         content.push('\n');
-        generated::publish(path, &content, false)
-            .map_err(|error| format!("cannot write test results to {}: {error}", path.display()))?;
-        ui::status("Wrote", &path.display().to_string());
+        self.write(&content)
+    }
+
+    fn write(self, content: &str) -> std::result::Result<(), String> {
+        generated::publish(&self.path, content, false).map_err(|error| {
+            format!(
+                "cannot write test results to {}: {error}",
+                self.path.display()
+            )
+        })?;
+        ui::status("Wrote", &self.path.display().to_string());
         Ok(())
     }
 }

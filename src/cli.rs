@@ -197,7 +197,7 @@ pub struct TestArgs {
     /// Time limit per test, in seconds.
     #[arg(long, default_value_t = 60, value_name = "SECS", value_parser = value_parser!(u64).range(1..))]
     pub timeout: u64,
-    /// Write test outcomes as JSON to a new file.
+    /// Write test outcomes to a new file. Use .md for Markdown or .json for JSON.
     #[arg(long, value_name = "FILE")]
     pub results: Option<PathBuf>,
     /// Arguments passed to each test executable after --.
