@@ -172,11 +172,13 @@ Frozen mode supports user-space builds and compares recorded metadata. Some
 dependencies only report their provider and flags.
 
 For grading, record the environment used to build the tests separately. This
-captures test-only dependencies, the selected test executables, and SHA-256
-hashes of visible files throughout `src/tests`, including headers and fixtures.
-Use the same profile, test filter, and test files when recording and checking
-the report. Keep test helpers and fixtures under `src/tests` to include them
-in the check. Re-record older test reports that lack the `test_files` field.
+captures test-only dependencies, the selected test executables, the arguments
+passed after `--`, the timeout per test, and SHA-256 hashes of visible files
+throughout `src/tests`, including headers and fixtures. Use the same profile,
+test selection, arguments, timeout, and test files when checking the report.
+Keep test helpers and fixtures under `src/tests` to include them in the check.
+Re-record older test reports that lack the `test_files` or `test_invocation`
+field.
 
 ```sh
 easypp test --release --report

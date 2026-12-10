@@ -588,6 +588,57 @@ fn frozen_tests_check_the_test_build_before_execution() {
 }
 
 #[test]
+fn frozen_tests_require_the_recorded_arguments_and_timeout() {
+    let p = Project::temporary("frozen-test-invocation");
+    p.write(
+        "src/tests/check.cpp",
+        "#include <cstdio>\n#include <cstring>\nint main(int argc, char **argv) { if (argc != 2 || std::strcmp(argv[1], \"expected value\")) return 1; auto *file = std::fopen(\"test-ran\", \"w\"); return file ? std::fclose(file) : 1; }\n",
+    );
+    p.ok(&[
+        "test",
+        "--release",
+        "--report",
+        "--timeout",
+        "4",
+        "--",
+        "expected value",
+    ]);
+    assert!(p.exists("test-ran"));
+    p.remove("test-ran");
+    let reference = "build/release/test-build-report.json";
+    for (timeout, argument, field) in [
+        ("5", "expected value", "test_invocation.timeout_seconds"),
+        ("4", "different value", "test_invocation.arguments[0]"),
+    ] {
+        let output = p.fails(&[
+            "test",
+            "--release",
+            "--frozen",
+            reference,
+            "--timeout",
+            timeout,
+            "--",
+            argument,
+        ]);
+        assert!(output.contains(&format!("{field} differs")), "{output}");
+        assert!(!output.contains("Compiling"), "{output}");
+        assert!(!p.exists("test-ran"));
+    }
+
+    p.ok(&[
+        "test",
+        "--release",
+        "--frozen",
+        reference,
+        "--timeout",
+        "4",
+        "--",
+        "expected value",
+    ]);
+    assert!(p.exists("test-ran"));
+}
+
+#[test]
 fn compile_database_keeps_program_and_test_with_the_same_name() {
     let p = Project::new("shared-name");
     p.remove("src");

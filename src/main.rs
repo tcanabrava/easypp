@@ -357,7 +357,7 @@ fn build_with_report(
     project: &Project,
     opts: &Options,
     targets: &[&Target],
-    kind: TargetKind,
+    kind: TargetKind<'_>,
     write_report: bool,
     expected: Option<serde_json::Value>,
 ) -> Result<(), String> {
@@ -555,7 +555,10 @@ fn run_tests(
         project,
         opts,
         &tests,
-        TargetKind::Tests,
+        TargetKind::Tests {
+            args: &args.args,
+            timeout: args.timeout,
+        },
         args.environment.report,
         expected,
     )?;

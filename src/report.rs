@@ -22,23 +22,23 @@ use std::process::Command;
 const SCHEMA_VERSION: u64 = 1;
 
 #[derive(Clone, Copy)]
-pub enum TargetKind {
+pub enum TargetKind<'a> {
     Programs,
-    Tests,
+    Tests { args: &'a [String], timeout: u64 },
 }
 
-impl TargetKind {
+impl TargetKind<'_> {
     fn key(self) -> &'static str {
         match self {
             Self::Programs => "programs",
-            Self::Tests => "tests",
+            Self::Tests { .. } => "tests",
         }
     }
 
     fn filename(self) -> &'static str {
         match self {
             Self::Programs => "build-report.json",
-            Self::Tests => "test-build-report.json",
+            Self::Tests { .. } => "test-build-report.json",
         }
     }
 }
@@ -63,7 +63,7 @@ pub fn check(
     project: &Project,
     opts: &Options,
     targets: &[&Target],
-    kind: TargetKind,
+    kind: TargetKind<'_>,
 ) -> Result<(), String> {
     if let Some(cuda) = &project.cuda
         && cuda.architecture().is_none()
@@ -171,7 +171,7 @@ pub fn write(
     project: &Project,
     opts: &Options,
     targets: &[&Target],
-    kind: TargetKind,
+    kind: TargetKind<'_>,
 ) -> Result<(), String> {
     let report = snapshot(project, opts, targets, kind)?;
     let path = opts.dir().join(kind.filename());
@@ -188,7 +188,7 @@ fn snapshot(
     project: &Project,
     opts: &Options,
     targets: &[&Target],
-    kind: TargetKind,
+    kind: TargetKind<'_>,
 ) -> Result<Value, String> {
     let labels =
         |dependencies: &[SysDep]| dependencies.iter().map(SysDep::label).collect::<Vec<_>>();
@@ -249,8 +249,12 @@ fn snapshot(
         "libraries": libraries,
         (kind.key()): executables,
     });
-    if matches!(kind, TargetKind::Tests) {
+    if let TargetKind::Tests { args, timeout } = kind {
         report["test_files"] = json!(test_files(&project.root)?);
+        report["test_invocation"] = json!({
+            "arguments": args,
+            "timeout_seconds": timeout,
+        });
     }
     Ok(report)
 }
