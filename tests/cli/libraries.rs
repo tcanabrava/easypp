@@ -1,6 +1,37 @@
 use super::support::*;
 
 #[test]
+fn angled_includes_do_not_resolve_to_an_adjacent_header() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("angled-header");
+    p.write(
+        "src/bin/main.c",
+        "#include <easypp_angle_fixture.h>\nint main(void) { return VALUE != 42; }\n",
+    );
+    p.write("src/bin/easypp_angle_fixture.h", "#define VALUE 0\n");
+    p.write(
+        "fixture/include/easypp_angle_fixture.h",
+        "#define VALUE 42\n",
+    );
+    p.write(
+        "fixture/pc/angle.pc",
+        "Name: angle\nDescription: fixture\nVersion: 1\nCflags: -I${pcfiledir}/../include\n",
+    );
+    for _ in 0..2 {
+        let output = Command::new(easypp())
+            .args(["run", "--release"])
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_PATH", p.dir.join("fixture/pc"))
+            .env_remove("LMOD_CMD")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+    }
+}
+
+#[test]
 fn links_a_chain_of_libraries_in_order() {
     let p = Project::new("chain");
     p.write("src/libs/c/c.hpp", "#pragma once\nint c();\n")

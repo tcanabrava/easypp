@@ -66,6 +66,14 @@ fn after_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
 /// `#pragma omp` line as [`OPENMP_PRAGMA`], a Q_OBJECT-style line as
 /// [`MOC_MARKER`], and `#include MACRO` as [`MACRO_INCLUDE`].
 pub fn includes(text: &str) -> Vec<String> {
+    include_tokens(text)
+        .into_iter()
+        .map(|token| include_target(&token).0.to_owned())
+        .collect()
+}
+
+/// Keep the opening delimiter so cached scans retain the include search mode.
+pub fn include_tokens(text: &str) -> Vec<String> {
     let spliced;
     let text = if text.contains("\\\n") || text.contains("\\\r\n") {
         spliced = text.replace("\\\r\n", "").replace("\\\n", "");
@@ -117,9 +125,8 @@ pub fn includes(text: &str) -> Vec<String> {
             }
             _ => continue,
         };
-        let rest = &rest[1..];
-        if let Some(end) = rest.find(close) {
-            out.push(rest[..end].to_owned());
+        if let Some(end) = rest[1..].find(close) {
+            out.push(rest[..end + 1].to_owned());
         }
     }
     if openmp {
@@ -135,6 +142,14 @@ pub fn includes(text: &str) -> Vec<String> {
         out.push(DEFINES_MAIN.into());
     }
     out
+}
+
+pub fn include_target(token: &str) -> (&str, bool) {
+    if let Some(name) = token.strip_prefix('<') {
+        (name, false)
+    } else {
+        (token.strip_prefix('"').unwrap_or(token), true)
+    }
 }
 
 pub fn is_header(path: &Path) -> bool {
@@ -203,11 +218,15 @@ pub fn project_includes(root: &Path, executables: &ExecutableSelection) -> BTree
     let mut external = BTreeSet::new();
     for file in project_sources(root, executables) {
         if let (Ok(text), Some(parent)) = (fs::read_to_string(&file), file.parent()) {
-            external.extend(includes(&text).into_iter().filter(|name| {
-                !name.starts_with('#')
-                    && !parent.join(name).is_file()
+            for token in include_tokens(&text) {
+                let (name, quoted) = include_target(&token);
+                if !token.starts_with('#')
+                    && !(quoted && parent.join(name).is_file())
                     && !local.iter().any(|dir| dir.join(name).is_file())
-            }));
+                {
+                    external.insert(name.to_owned());
+                }
+            }
         }
     }
     external

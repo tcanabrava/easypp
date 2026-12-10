@@ -28,7 +28,7 @@ use std::time::UNIX_EPOCH;
 use turso::{Connection, Database, Value};
 
 /// Bump when the tables or the saved source-scan results change.
-const SCHEMA_VERSION: &str = "6"; // Skip comments and literals during include discovery.
+const SCHEMA_VERSION: &str = "7"; // Preserve quoted and angle include modes.
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

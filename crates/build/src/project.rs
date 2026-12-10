@@ -19,7 +19,10 @@ use easypp_core::{
     },
     options::Options,
     process,
-    source::{DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, executable_name, includes},
+    source::{
+        DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, executable_name, include_target,
+        include_tokens,
+    },
     ui,
 };
 use easypp_deps::{
@@ -837,7 +840,7 @@ impl Resolver {
     }
 
     fn file_includes(&self, canonical: &Path) -> Vec<String> {
-        self.index.borrow_mut().includes(canonical, includes)
+        self.index.borrow_mut().includes(canonical, include_tokens)
     }
 
     /// The library that has `include` as a file, when it was written without
@@ -896,9 +899,11 @@ impl Resolver {
                 .get(&file)
                 .into_iter()
                 .flat_map(|source| modules.headers(source))
-                .map(|header| (&header.name, header.quoted));
-            for (include, search_here) in
-                file_includes.iter().map(|name| (name, true)).chain(headers)
+                .map(|header| (header.name.as_str(), header.quoted));
+            for (include, search_here) in file_includes
+                .iter()
+                .map(|token| include_target(token))
+                .chain(headers)
             {
                 if include == MOC_MARKER {
                     if let Some(original) = own.get(&file) {
