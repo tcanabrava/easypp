@@ -23,8 +23,10 @@ use std::fs::{self, File};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
-use std::task::{Context, Poll, Waker};
-use std::time::UNIX_EPOCH;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread;
+use std::time::{Duration, UNIX_EPOCH};
 use turso::{Connection, Database, Value};
 
 /// Bump when the tables or the saved source-scan results change.
@@ -48,15 +50,28 @@ CREATE TABLE IF NOT EXISTS sources (
 
 const TABLES: &[&str] = &["toolchain", "packages", "headers", "pkg_flags", "sources"];
 
-/// Runs a future to completion on this thread. Turso's local I/O is
-/// synchronous: a pending poll has already done its I/O step, so polling
-/// again simply continues.
+struct WakeCacheThread(thread::Thread);
+
+impl Wake for WakeCacheThread {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Turso can return Pending after advancing local I/O without issuing a wake.
+/// Repoll after a short wait in that case, or immediately if the I/O wakes us.
 fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = pin!(future);
-    let mut cx = Context::from_waker(Waker::noop());
+    let waker = Waker::from(Arc::new(WakeCacheThread(thread::current())));
+    let mut cx = Context::from_waker(&waker);
     loop {
-        if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
-            return value;
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => thread::park_timeout(Duration::from_millis(1)),
         }
     }
 }
@@ -485,6 +500,21 @@ fn join_paths(paths: &[PathBuf]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cache_wait_repolls_local_io_that_does_not_wake() {
+        let mut polls = 0;
+        let result = block_on(std::future::poll_fn(|_| {
+            polls += 1;
+            if polls == 3 {
+                Poll::Ready("done")
+            } else {
+                Poll::Pending
+            }
+        }));
+        assert_eq!(result, "done");
+        assert_eq!(polls, 3);
+    }
+
     #[test]
     #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn refuses_linked_cache_paths_without_changing_their_targets() {
