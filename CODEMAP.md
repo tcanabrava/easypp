@@ -45,7 +45,7 @@ flowchart TD
    generators, writes `compile_commands.json`, compiles out-of-date inputs,
    and produces libraries and executables. `up_to_date` compares the command
    stamp and input timestamps. Compiler depfiles supply header inputs.
-   [Build engine](crates/build/src/builder.rs) · [Depfile parser](crates/core/src/depfile.rs)
+   [Build engine](crates/build/src/builder.rs) · [Build plan](crates/build/src/builder/plan.rs) · [Incremental compilation](crates/build/src/builder/compile.rs) · [Depfile parser](crates/core/src/depfile.rs)
 4. **Launch.** `run_bin` picks the executable and releases the build lock
    before launching it. `run_tests` builds the filtered tests, then hands them
    to the parallel test runner for timeouts, output capture, and exit status.
@@ -62,10 +62,10 @@ at the project root. [Cache](crates/build/src/cache.rs) · [Build directories](c
 | --- | --- |
 | CLI options, project creation, and diagnostics | [Clap arguments](src/cli.rs) · [Scaffolding](src/scaffold.rs) · [Doctor](src/doctor.rs) |
 | Folder conventions and source scanning | [Layout and locking](crates/core/src/layout.rs) · [Source classification and includes](crates/core/src/source.rs) · [Preprocessor conditions](crates/core/src/cond.rs) |
-| Header-to-library resolution and Conan | [`System::resolve` and compiler/linker flags](crates/deps/src/system.rs) · [Conan install and metadata](crates/deps/src/conan.rs) |
-| Qt UI, QML, KConfig, and GResource | [Framework dependencies during discovery](crates/build/src/project.rs) · [Qt and GResource generation plans](crates/deps/src/qt.rs) · [KDE discovery](crates/deps/src/kde.rs) |
-| Compiler flags, linkage, and compiler caches | [Toolchain selection](crates/core/src/toolchain.rs) · [Build commands](crates/build/src/builder.rs) · [ccache and sccache selection](crates/core/src/compiler_cache.rs) |
-| C++ modules, header units, and CUDA | [C++ module graph](crates/build/src/modules.rs) · [CUDA toolkit and architecture selection](crates/build/src/cuda.rs) · [Module compilation and CUDA linking](crates/build/src/builder.rs) |
+| Header-to-library resolution and Conan | [`System::resolve` and dependency flags](crates/deps/src/system.rs) · [Compiler and pkg-config discovery](crates/deps/src/system/discovery.rs) · [Conan install and metadata](crates/deps/src/conan.rs) |
+| Qt UI, QML, KConfig, and GResource | [Framework dependency discovery](crates/build/src/project.rs) · [Code generation phases](crates/build/src/builder/plan.rs) · [Qt discovery](crates/deps/src/qt.rs) · [KDE discovery](crates/deps/src/kde.rs) |
+| Compiler flags, linkage, and compiler caches | [Toolchain selection](crates/core/src/toolchain.rs) · [Compiler commands](crates/build/src/builder/compile.rs) · [Linking](crates/build/src/builder.rs) · [ccache and sccache selection](crates/core/src/compiler_cache.rs) |
+| C++ modules, header units, and CUDA | [C++ module graph](crates/build/src/modules.rs) · [Module and header-unit compilation](crates/build/src/builder/compile.rs) · [CUDA toolkit and architecture selection](crates/build/src/cuda.rs) |
 | ARM64 userspace, firmware, and Linux kernel modules | [ARM64 sysroot and QEMU user mode](crates/core/src/cross.rs) · [Firmware startup and linking](crates/platforms/src/firmware.rs) · [Kbuild and QEMU kernel tests](crates/platforms/src/kernel.rs) |
 | HPC modules and Slurm | [`hpc.conf` discovery and replay](crates/hpc/src/hpc.rs) · [Slurm invocation](crates/hpc/src/slurm.rs) · [Launcher template](crates/hpc/src/run.slurm) |
 | Installation and rollback | [Prefix and XDG layout](src/install.rs) · [Installation transaction](src/install/transaction.rs) |
