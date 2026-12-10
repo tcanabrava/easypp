@@ -1,6 +1,9 @@
 //! A record of a successful user-space build for comparing build environments.
 
-use easypp_build::project::{Project, Target};
+use easypp_build::{
+    cuda,
+    project::{Project, Target},
+};
 use easypp_core::{cross, generated, options::Options, process, source::Lang, toolchain, ui};
 use easypp_deps::{
     conan, kde,
@@ -12,7 +15,144 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+const SCHEMA_VERSION: u64 = 1;
+
+pub fn read(path: &Path) -> Result<Value, String> {
+    let error = |message| {
+        format!(
+            "cannot read frozen build report {}: {message}",
+            path.display()
+        )
+    };
+    let content = fs::read(path).map_err(|err| error(err.to_string()))?;
+    let report: Value = serde_json::from_slice(&content).map_err(|err| error(err.to_string()))?;
+    if report["schema_version"].as_u64() != Some(SCHEMA_VERSION) {
+        return Err(error(format!("expected schema version {SCHEMA_VERSION}")));
+    }
+    Ok(report)
+}
+
+pub fn check(
+    expected: Value,
+    project: &Project,
+    opts: &Options,
+    targets: &[&Target],
+) -> Result<(), String> {
+    if let Some(cuda) = &project.cuda
+        && cuda.architecture().is_none()
+        && cuda::contains_sources(
+            project
+                .libs
+                .values()
+                .flat_map(|lib| &lib.sources)
+                .chain(targets.iter().flat_map(|target| &target.sources)),
+        )
+    {
+        return Err("frozen build: select the recorded CUDA architecture with `easypp cuda-arch` before building".into());
+    }
+    let root = project.root.to_string_lossy();
+    let expected = comparable(expected, &root);
+    let actual = comparable(snapshot(project, opts, targets), &root);
+    if let Some(detail) = difference(&expected, &actual, "") {
+        return Err(format!("frozen build: {detail}"));
+    }
+    Ok(())
+}
+
+fn comparable(mut report: Value, fallback_root: &str) -> Value {
+    let root = report
+        .as_object_mut()
+        .and_then(|fields| fields.remove("project_root"));
+    let root = root
+        .as_ref()
+        .and_then(Value::as_str)
+        .unwrap_or(fallback_root);
+    if Path::new(root).is_absolute() && root != "/" {
+        normalize_checkout(&mut report, root, &format!("{root}/"));
+    }
+    report
+}
+
+fn normalize_checkout(value: &mut Value, root: &str, prefix: &str) {
+    match value {
+        Value::Array(values) => {
+            for value in values {
+                normalize_checkout(value, root, prefix);
+            }
+        }
+        Value::Object(fields) => {
+            for value in fields.values_mut() {
+                normalize_checkout(value, root, prefix);
+            }
+        }
+        Value::String(value) => {
+            *value = if value == root {
+                "<checkout>".to_owned()
+            } else {
+                value.replace(prefix, "<checkout>/")
+            };
+        }
+        _ => {}
+    }
+}
+
+fn difference(expected: &Value, actual: &Value, field: &str) -> Option<String> {
+    match (expected, actual) {
+        (Value::Object(expected), Value::Object(actual)) => {
+            for name in actual.keys() {
+                let path = if field.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{field}.{name}")
+                };
+                let Some(value) = expected.get(name) else {
+                    return Some(format!("report is missing {path}"));
+                };
+                if let Some(detail) = difference(value, &actual[name], &path) {
+                    return Some(detail);
+                }
+            }
+            expected
+                .keys()
+                .find(|name| !actual.contains_key(*name))
+                .map(|name| format!("unexpected report field {name}"))
+        }
+        (Value::Array(expected), Value::Array(actual)) => {
+            if expected.len() != actual.len() {
+                return Some(format!(
+                    "{field} has {} entries, expected {}",
+                    actual.len(),
+                    expected.len()
+                ));
+            }
+            expected
+                .iter()
+                .zip(actual)
+                .enumerate()
+                .find_map(|(i, (expected, actual))| {
+                    difference(expected, actual, &format!("{field}[{i}]"))
+                })
+        }
+        _ if expected != actual => Some(format!(
+            "{field} differs (expected {expected}, found {actual})"
+        )),
+        _ => None,
+    }
+}
+
 pub fn write(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(), String> {
+    let report = snapshot(project, opts, targets);
+    let path = opts.dir().join("build-report.json");
+    let error = |error| format!("cannot write {}: {error}", path.display());
+    let mut content = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
+    content.push('\n');
+    fs::create_dir_all(opts.dir()).map_err(error)?;
+    generated::publish(&path, &content, true).map_err(error)?;
+    ui::status("Wrote", &path.display().to_string());
+    Ok(())
+}
+
+fn snapshot(project: &Project, opts: &Options, targets: &[&Target]) -> Value {
     let labels =
         |dependencies: &[SysDep]| dependencies.iter().map(SysDep::label).collect::<Vec<_>>();
     let libraries: Vec<_> = project
@@ -47,8 +187,9 @@ pub fn write(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(
         .chain(targets.iter().flat_map(|target| &target.system))
         .collect();
     let modules = std::env::var("LOADEDMODULES").unwrap_or_default();
-    let report = json!({
-        "schema_version": 1,
+    json!({
+        "schema_version": SCHEMA_VERSION,
+        "project_root": project.root.to_string_lossy(),
         "easypp_version": env!("CARGO_PKG_VERSION"),
         "profile": opts.profile(),
         "linkage": if opts.shared { "shared" } else { "static" },
@@ -70,15 +211,7 @@ pub fn write(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(
         "dependencies": dependencies.into_iter().map(|dep| dependency(dep, opts)).collect::<Vec<_>>(),
         "libraries": libraries,
         "programs": programs,
-    });
-    let path = opts.dir().join("build-report.json");
-    let error = |error| format!("cannot write {}: {error}", path.display());
-    let mut content = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
-    content.push('\n');
-    fs::create_dir_all(opts.dir()).map_err(error)?;
-    generated::publish(&path, &content, true).map_err(error)?;
-    ui::status("Wrote", &path.display().to_string());
-    Ok(())
+    })
 }
 
 fn compiler(program: &Path) -> Value {

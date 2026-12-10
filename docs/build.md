@@ -154,6 +154,24 @@ To investigate a build that only works on one machine, generate a report on
 each machine with the same profile and compare them. The report describes the
 environment. It can contain machine-specific paths and compiler flags.
 
+To require the same recorded environment before building, save the report
+with the project and run with the original build options:
+
+```sh
+easypp build --release --frozen expected-build.json
+```
+
+Frozen builds compare the report before compiling project sources and stop at
+the first difference. The checkout can move, but system paths, compiler
+versions, flags, and loaded modules must match. Load the recorded HPC modules
+and install any Conan dependencies separately. For CUDA sources, select the
+recorded architecture with `easypp cuda-arch` first so the build can run
+without a prompt.
+
+Frozen mode supports user-space builds. It checks the metadata in the report.
+Source files and dependency contents are not hashed, and some dependencies
+only report their provider and flags.
+
 ## Shared libraries
 
 Use the same source layout and includes for static and shared builds. On Linux,

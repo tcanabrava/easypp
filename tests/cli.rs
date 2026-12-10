@@ -451,6 +451,86 @@ fn build_report_records_the_selected_package_and_compiler() {
 }
 
 #[test]
+fn frozen_build_checks_a_relocated_report_before_compiling() {
+    if !have("pkg-config") {
+        return;
+    }
+    let original = Project::temporary("frozen-original");
+    let moved = Project::temporary("frozen-moved");
+    let source = "src/bin/main.cpp";
+    let pc = "fixture/pkgconfig/frozenfixture.pc";
+    let package = |version| {
+        format!(
+            "Name: frozenfixture\nDescription: frozen fixture\nVersion: {version}\nCflags: -I${{pcfiledir}}/../include\n"
+        )
+    };
+    for project in [&original, &moved] {
+        project.write(
+            source,
+            "#include <frozenfixture.h>\nint main() { return VALUE != 42; }\n",
+        );
+        project.write("fixture/include/frozenfixture.h", "#define VALUE 42\n");
+        project.write(pc, &package("1.2.3"));
+    }
+    let command = |project: &Project| {
+        let mut command = Command::new(easypp());
+        command
+            .args(["build", "--release"])
+            .current_dir(&project.dir)
+            .env("PKG_CONFIG_PATH", project.dir.join("fixture/pkgconfig"))
+            .env_remove("LMOD_CMD")
+            .env_remove("LOADEDMODULES");
+        command
+    };
+    let output = command(&original).arg("--report").output().unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    fs::copy(
+        original.dir.join("build/release/build-report.json"),
+        moved.dir.join("expected.json"),
+    )
+    .unwrap();
+    moved.write("hpc.conf", "[lmod]\nmodules = [\"../invalid-module\"]\n");
+    let frozen = || {
+        command(&moved)
+            .current_dir(moved.dir.join("src/bin"))
+            .env("LMOD_CMD", "/missing-lmod")
+            .args(["--frozen", "../../expected.json"])
+            .output()
+            .unwrap()
+    };
+    let output = frozen();
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        fs::read_to_string(moved.dir.join("hpc.conf")).unwrap(),
+        "[lmod]\nmodules = [\"../invalid-module\"]\n"
+    );
+
+    moved.write(source, "#include <frozenfixture.h>\nint main() { # }\n");
+    moved.write(pc, &package("1.2.4"));
+    let output = frozen();
+    let diagnostics = text(&output);
+    assert!(!output.status.success(), "{diagnostics}");
+    assert!(
+        diagnostics.contains("dependencies[0].version differs"),
+        "{diagnostics}"
+    );
+    assert!(!diagnostics.contains("Compiling"), "{diagnostics}");
+
+    moved.write("conanfile.txt", "[requires]\nzlib/1.3.1\n");
+    let output = frozen();
+    let diagnostics = text(&output);
+    assert!(!output.status.success(), "{diagnostics}");
+    assert!(
+        diagnostics.contains("frozen build: Conan metadata is missing"),
+        "{diagnostics}"
+    );
+    assert!(
+        !diagnostics.contains("Installing Conan dependencies"),
+        "{diagnostics}"
+    );
+}
+
+#[test]
 fn compile_database_keeps_program_and_test_with_the_same_name() {
     let p = Project::new("shared-name");
     p.remove("src");

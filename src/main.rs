@@ -104,7 +104,7 @@ fn run() -> Result<ExitCode, String> {
         });
     }
     let root = layout::find_root(&invoked_from)?;
-    if matches!(action, Actions::Build { report: true })
+    if matches!(action, Actions::Build { report: true, .. })
         && (opts.board.is_some()
             || ![BIN_DIR, LIBS_DIR, TESTS_DIR]
                 .iter()
@@ -114,6 +114,20 @@ fn run() -> Result<ExitCode, String> {
             "--report requires a user-space project with src/bin, src/libs, or src/tests".into(),
         );
     }
+    let expected = if let Actions::Build {
+        frozen: Some(path), ..
+    } = &action
+    {
+        if opts.board.is_some()
+            || root.join(firmware::SOURCE_DIR).is_dir()
+            || root.join(kernel::SOURCE_DIR).is_dir()
+        {
+            return Err("--frozen currently supports user-space projects only".into());
+        }
+        Some(report::read(path)?)
+    } else {
+        None
+    };
     if opts.cross.is_none()
         && opts.board.is_none()
         && root.join(BIN_DIR).is_dir()
@@ -126,7 +140,8 @@ fn run() -> Result<ExitCode, String> {
             return Ok(exit_code(status));
         }
     }
-    if opts.cross.is_none()
+    if expected.is_none()
+        && opts.cross.is_none()
         && opts.board.is_none()
         && matches!(
             action,
@@ -187,7 +202,7 @@ fn run() -> Result<ExitCode, String> {
 
     if opts.cross.is_none() && (opts.board.is_some() || Path::new(firmware::SOURCE_DIR).is_dir()) {
         match &action {
-            Actions::Build { report } => {
+            Actions::Build { report, .. } => {
                 firmware::build(&opts)?;
                 if opts.board.is_some()
                     || (!report
@@ -228,7 +243,8 @@ fn run() -> Result<ExitCode, String> {
     if matches!(action, Actions::Install { .. }) {
         install::recover_pending()?;
     }
-    if opts.cross.is_none()
+    if expected.is_none()
+        && opts.cross.is_none()
         && matches!(
             action,
             Actions::Build { .. }
@@ -240,10 +256,21 @@ fn run() -> Result<ExitCode, String> {
     {
         conan::ensure_installed(&root, &opts)?;
     }
-    let project = project::load(&root, &opts)?;
+    let project = project::load(&root, &opts).map_err(|error| {
+        if expected.is_some() {
+            format!("frozen build: {error}")
+        } else {
+            error
+        }
+    })?;
     match action {
-        Actions::Build { report } => {
+        Actions::Build { report, .. } => {
             let targets: Vec<&Target> = project.bins.iter().collect();
+            if let Some(expected) = expected {
+                report::check(expected, &project, &opts, &targets)?;
+                builder::build(&project, &opts, &targets)?;
+                return Ok(ExitCode::SUCCESS);
+            }
             build_project(&project, &opts, &targets)?;
             if report {
                 report::write(&project, &opts, &targets)?;

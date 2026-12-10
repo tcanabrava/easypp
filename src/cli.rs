@@ -107,12 +107,15 @@ pub enum Actions {
     Init,
     /// Compile the project's libraries and executables.
     #[command(
-        after_help = "Example: easypp build --release -j4\n\nIf conanfile.txt exists, missing or stale Conan dependencies are installed first."
+        after_help = "Example: easypp build --release -j4\n\nMissing or stale Conan dependencies are installed automatically except with --frozen."
     )]
     Build {
         /// Write a JSON report of the build environment and selected dependencies.
         #[arg(long)]
         report: bool,
+        /// Check the build environment against a saved report before compiling.
+        #[arg(long, value_name = "REPORT", conflicts_with = "report")]
+        frozen: Option<PathBuf>,
     },
     /// Build and install programs, project libraries, and XDG data.
     #[command(
