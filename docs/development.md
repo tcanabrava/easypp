@@ -25,7 +25,7 @@ test matrix.
 ## Building easypp
 
 ```sh
-cargo install --path .
+cargo install --locked --path .
 ```
 
 The [code map](../CODEMAP.md) covers the Cargo workspace, how commands reach the

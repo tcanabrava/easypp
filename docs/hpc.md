@@ -137,19 +137,13 @@ If the module stack cannot be loaded, easypp runs an EasyBuild dry run and
 builds the recipes in `EASYBUILD_PREFIX` (default `~/.local/easybuild`).
 EasyBuild must be available in the invoking environment.
 
+## Installing easypp with EasyBuild
+
 For x86-64 Linux, the [EasyBuild recipe](../packaging/easybuild/easypp-0.1.0.eb)
 installs a prebuilt easypp and generates a module. This also works on clusters
-whose Rust modules are too old to build easypp. Prepare the archive on a Linux
-build machine with a recent Rust toolchain.
-
-```sh
-cargo rustc --release --locked --bin easypp -- -C target-feature=+crt-static
-stage=$(mktemp -d)
-install -Dm755 target/release/easypp "$stage/easypp-0.1.0/bin/easypp"
-install -Dm644 LICENSE "$stage/easypp-0.1.0/share/licenses/easypp/LICENSE"
-tar -czf easypp-0.1.0-linux-x86_64.tar.gz -C "$stage" easypp-0.1.0
-rm -rf -- "$stage"
-```
+whose Rust modules are too old to build easypp. Use the
+[release archive](releasing.md#installing-a-release) for the matching version,
+or [package a build locally](releasing.md#preparing-a-release).
 
 Copy the archive and the recipe to a shared cluster directory. In a compute
 allocation, use the site's EasyBuild module to install into a user-owned prefix.

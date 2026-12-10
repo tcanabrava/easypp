@@ -10,6 +10,7 @@ easypp run
 easypp test
 ```
 
+[Release downloads and support](docs/releasing.md) ·
 [Install easypp from source](docs/development.md#building-easypp) ·
 [Build your first project](docs/getting-started.md#your-first-assignment) ·
 [Browse the examples](examples/)

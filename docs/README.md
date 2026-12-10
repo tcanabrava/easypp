@@ -8,6 +8,7 @@
 - [Qt, KDE Frameworks, and GLib](desktop.md) covers code generation, QML, and runtime resources.
 - [CUDA and HPC](hpc.md) covers CUDA builds, Lmod, EasyBuild, MPI, and Slurm.
 - [Firmware, kernel modules, and QEMU](platforms.md) covers bare-metal and cross-target builds.
+- [Releasing easypp](releasing.md) covers the 0.1 support scope, binary installation, and release workflow.
 - [Building and contributing to easypp](development.md) covers installation from source and testing the workspace.
 
 See the [examples directory](../examples/) for runnable projects and the
