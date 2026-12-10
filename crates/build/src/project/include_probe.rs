@@ -1,11 +1,12 @@
 //! Compiler dependency probes for macro-expanded includes and their cached results.
 
+use super::includes::Scan;
 use crate::builder;
 use easypp_core::{depfile, generated, options::Options, parallel, process, source::Lang, ui};
 use easypp_deps::system::System;
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::BufReader;
@@ -37,56 +38,67 @@ impl<'a> IncludeProbe<'a> {
 
     pub(super) fn headers<'s>(
         &self,
-        sources: impl Iterator<Item = &'s Path>,
-        includes: &BTreeSet<String>,
-    ) -> HashSet<PathBuf> {
-        let sources: Vec<_> = sources
-            .filter(|src| matches!(Lang::of(src), Some(Lang::C | Lang::Cpp)))
-            .collect();
-        if sources.is_empty() {
-            return HashSet::new();
+        scans: impl Iterator<Item = &'s Scan>,
+    ) -> Vec<HashSet<PathBuf>> {
+        let scans: Vec<_> = scans.collect();
+        let mut headers = vec![HashSet::new(); scans.len()];
+        if scans.iter().all(|scan| scan.macro_sources.is_empty()) {
+            return headers;
         }
-        let dependencies = includes
-            .iter()
-            .filter_map(|header| self.system.resolve(header))
-            .collect();
-        let flags = self.system.compile_flags(&dependencies);
         let mut cache = self.cache.as_ref().map(|cache| {
             cache
                 .get_or_init(|| RefCell::new(ProbeCache::load(self.opts, self.system)))
                 .borrow_mut()
         });
         let mut inputs = HashMap::new();
-        let mut headers = HashSet::new();
         let mut jobs = Vec::new();
-        for src in sources {
-            let args = builder::source_flags(self.opts, src, self.system_includes, &flags);
-            let key = cache.as_mut().map(|cache| cache.key(&args));
-            if let Some(entry) = cache.as_ref().and_then(|cache| cache.entries.get(src))
-                && Some(entry.key) == key
-                && entry.inputs.iter().all(|input| {
-                    let actual = inputs
-                        .entry(input.path.clone())
-                        .or_insert_with(|| Input::read(&input.path));
-                    actual.as_ref() == Some(input)
-                })
+        for (index, scan) in scans.into_iter().enumerate() {
+            if scan.macro_sources.is_empty() {
+                continue;
+            }
+            let dependencies = scan
+                .external
+                .iter()
+                .filter_map(|header| self.system.resolve(header))
+                .collect();
+            let flags = self.system.compile_flags(&dependencies);
+            for src in scan
+                .macro_sources
+                .iter()
+                .map(PathBuf::as_path)
+                .filter(|src| matches!(Lang::of(src), Some(Lang::C | Lang::Cpp)))
             {
-                headers.extend(entry.inputs.iter().map(|input| input.resolved.clone()));
-            } else {
-                jobs.push((src, args, key));
+                let args = builder::source_flags(self.opts, src, self.system_includes, &flags);
+                let key = cache.as_mut().map(|cache| cache.key(&args));
+                if let Some(entry) = cache.as_ref().and_then(|cache| cache.entries.get(src))
+                    && Some(entry.key) == key
+                    && entry.inputs.iter().all(|input| {
+                        let actual = inputs
+                            .entry(input.path.clone())
+                            .or_insert_with(|| Input::read(&input.path));
+                        actual.as_ref() == Some(input)
+                    })
+                {
+                    headers[index].extend(entry.inputs.iter().map(|input| input.resolved.clone()));
+                } else {
+                    jobs.push((index, src, args, key));
+                }
             }
         }
 
         let opts = self.opts;
         let results = Mutex::new(Vec::new());
-        parallel::for_each(jobs.into_iter(), opts.jobs, |(src, args, key)| {
+        parallel::for_each(jobs.into_iter(), opts.jobs, |(index, src, args, key)| {
             let start = SystemTime::now();
             let paths = dependencies_for_source(opts, src, &args);
-            results.lock().unwrap().push((src, key, start, paths));
+            results
+                .lock()
+                .unwrap()
+                .push((index, src, key, start, paths));
         });
 
         inputs.clear();
-        for (src, key, start, paths) in results.into_inner().unwrap() {
+        for (index, src, key, start, paths) in results.into_inner().unwrap() {
             let mut observed = Vec::with_capacity(paths.len());
             let mut complete = paths.iter().any(|path| path == src);
             for path in paths {
@@ -96,7 +108,7 @@ impl<'a> IncludeProbe<'a> {
                     .entry(path)
                     .or_insert_with_key(|path| Input::read(path));
                 if let Some(input) = input {
-                    headers.insert(input.resolved.clone());
+                    headers[index].insert(input.resolved.clone());
                     complete &= input.modified <= start;
                     observed.push(input.clone());
                 } else {

@@ -201,33 +201,44 @@ fn expands_macro_includes_for_rebuilds_and_project_library_discovery() {
     assert!(unix.lines().any(|line| line == "17"), "{unix}");
 }
 
-#[test]
-fn caches_macro_probes_and_invalidates_changed_inputs() {
+fn probe_tracking_compiler(p: &Project) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
-    let p = Project::temporary("cached-macro-includes");
     p.write(
         "compiler",
         r#"#!/bin/sh
+for source do :; done
+case "$source" in
+    src/libs/*) stage=libs ;;
+    *) stage=targets ;;
+esac
 for arg in "$@"; do
     [ "$arg" = -M ] || continue
-    echo probe >> probes
-    if mkdir probe-active 2>/dev/null; then
+    echo "$source" >> probes
+    if mkdir "$stage-probe-active" 2>/dev/null; then
         tries=0
-        while [ ! -f probes-overlapped ] && [ "$tries" -lt 100 ]; do
+        while [ ! -f "$stage-probes-overlapped" ] && [ "$tries" -lt 100 ]; do
             sleep 0.02
             tries=$((tries + 1))
         done
-        rmdir probe-active
+        rmdir "$stage-probe-active"
     else
-        touch probes-overlapped
+        touch "$stage-probes-overlapped"
     fi
     break
 done
 exec clang "$@"
 "#,
     );
-    fs::set_permissions(p.dir.join("compiler"), fs::Permissions::from_mode(0o755)).unwrap();
+    let compiler = p.dir.join("compiler");
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
+    compiler
+}
+
+#[test]
+fn caches_macro_probes_and_invalidates_changed_inputs() {
+    let p = Project::temporary("cached-macro-includes");
+    let compiler = probe_tracking_compiler(&p);
     p.write(
         "src/bin/demo/main.c",
         "#include \"select.h\"\n#include <stdio.h>\n\
@@ -256,7 +267,7 @@ exec clang "$@"
             .args(["run", "demo", "--release", "-j4"])
             .args(extra)
             .current_dir(&p.dir)
-            .env("CC", p.dir.join("compiler"))
+            .env("CC", &compiler)
             .env("CFLAGS", flags)
             .output()
             .unwrap();
@@ -269,7 +280,7 @@ exec clang "$@"
     };
 
     assert_eq!(run("17", "-DOPTION=1", &[]), 2);
-    assert!(p.exists("probes-overlapped"));
+    assert!(p.exists("targets-probes-overlapped"));
     assert_eq!(run("17", "-DOPTION=1", &[]), 2);
     assert_eq!(run("17", "-DOPTION=1", &["--no-cache"]), 4);
     p.write("src/bin/demo/value.h", "#define VALUE 2\n");
@@ -352,4 +363,55 @@ exec "$ARCHIVER" "$@"
         !warm.contains("Archiving") && !warm.contains("Linking"),
         "{warm}"
     );
+}
+
+#[test]
+fn macro_probes_overlap_across_libraries_and_executables() {
+    let p = Project::temporary("batched-macro-includes");
+    let compiler = probe_tracking_compiler(&p);
+    for (name, value) in [("left", 41), ("right", 42)] {
+        p.write(
+            &format!("src/libs/{name}/driver.h"),
+            &format!("int {name}(void);\n"),
+        )
+        .write(
+            &format!("src/libs/{name}/config.h"),
+            &format!("#define VALUE {value}\n"),
+        )
+        .write(
+            &format!("src/libs/{name}/driver.c"),
+            &format!(
+                "#define CONFIG_HEADER \"config.h\"\n#include CONFIG_HEADER\n\
+                 int {name}(void) {{ return VALUE; }}\n"
+            ),
+        );
+    }
+    for (directory, name, value) in [("bin", "left", 41), ("tests", "right", 42)] {
+        p.write(
+            &format!("src/{directory}/{name}.c"),
+            &format!(
+                "#define DRIVER_HEADER \"{name}/driver.h\"\n#include DRIVER_HEADER\n\
+                 int main(void) {{ return {name}() != {value}; }}\n"
+            ),
+        );
+    }
+    let build = || {
+        let out = Command::new(easypp())
+            .args(["build", "--release", "--binaries", "--test", "-j2"])
+            .current_dir(&p.dir)
+            .env("CC", &compiler)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+
+    let first = build();
+    assert!(p.exists("libs-probes-overlapped"), "{first}");
+    assert!(p.exists("targets-probes-overlapped"), "{first}");
+    assert!(p.exists("build/release/bin/left"));
+    assert!(p.exists("build/release/tests/right"));
+    build();
+    let probes = fs::read_to_string(p.dir.join("probes")).unwrap();
+    assert_eq!(probes.lines().count(), 4, "{probes}");
 }

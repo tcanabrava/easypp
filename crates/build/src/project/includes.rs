@@ -136,7 +136,7 @@ impl Resolver {
         own_lib: Option<&str>,
         modules: &Modules,
         check_header: Option<(&System, HeaderCheck<'_>)>,
-        probe: Option<(&IncludeProbe<'_>, &[PathBuf])>,
+        probe_sources: Option<&[PathBuf]>,
     ) -> Scan {
         let mut found = BTreeSet::new();
         let mut external = BTreeSet::new();
@@ -198,7 +198,7 @@ impl Resolver {
                         if Some(lib) != own_lib {
                             found.insert(lib.to_string());
                         }
-                        if probe.is_some() && visited.insert(header.clone()) {
+                        if probe_sources.is_some() && visited.insert(header.clone()) {
                             library_headers.push(header);
                         }
                     }
@@ -210,27 +210,46 @@ impl Resolver {
                 }
             }
         }
-        if let Some((probe, sources)) = probe
+        let macro_sources = if let Some(sources) = probe_sources
             && (macro_include || self.has_macro_include(library_headers, &mut visited))
         {
-            let sources = sources.iter().map(PathBuf::as_path).filter(|src| {
-                let canonical = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
-                self.has_macro_include(vec![canonical.clone()], &mut HashSet::from([canonical]))
-            });
-            for header in probe.headers(sources, &external) {
-                if let Some(lib) = self.owner(&header)
-                    && Some(lib) != own_lib
-                {
-                    found.insert(lib.to_string());
-                }
-            }
-        }
+            sources
+                .iter()
+                .filter(|src| {
+                    let canonical = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+                    self.has_macro_include(vec![canonical.clone()], &mut HashSet::from([canonical]))
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         moc.sort();
         Scan {
             libs: found,
             external,
             moc,
             defines_main,
+            macro_sources,
+        }
+    }
+
+    /// Probe all components in this discovery phase with one worker queue.
+    pub(super) fn expand_macros<'a>(
+        &self,
+        probe: &IncludeProbe<'_>,
+        components: impl Iterator<Item = (Option<&'a str>, &'a mut Scan)>,
+    ) {
+        let components: Vec<_> = components.collect();
+        let headers = probe.headers(components.iter().map(|(_, scan)| &**scan));
+        for ((own_lib, scan), paths) in components.into_iter().zip(headers) {
+            for path in paths {
+                if let Some(lib) = self.owner(&path)
+                    && Some(lib) != own_lib
+                {
+                    scan.libs.insert(lib.to_owned());
+                }
+            }
         }
     }
 }
@@ -245,4 +264,5 @@ pub(super) struct Scan {
     pub(super) moc: Vec<PathBuf>,
     /// One of its own files defines main().
     pub(super) defines_main: bool,
+    pub(super) macro_sources: Vec<PathBuf>,
 }

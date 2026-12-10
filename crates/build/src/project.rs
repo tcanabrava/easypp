@@ -357,19 +357,32 @@ fn discover(
             crate::builder::source_flags(opts, src, &system_includes, flags)
         },
     )?;
-    for lib in libs.values_mut() {
-        let files = if lib.third_party {
-            thirdparty_files(&lib.dir)
-        } else {
-            walk(&lib.dir)
-        };
-        let scan = resolver.scan(
-            files.clone(),
-            Some(&lib.name),
-            &modules,
-            check_header.map(|check| (&system, check)),
-            Some((&includes, &lib.sources)),
-        );
+    let mut scans: Vec<_> = libs
+        .values()
+        .map(|lib| {
+            let files = if lib.third_party {
+                thirdparty_files(&lib.dir)
+            } else {
+                walk(&lib.dir)
+            };
+            let scan = resolver.scan(
+                files.clone(),
+                Some(&lib.name),
+                &modules,
+                check_header.map(|check| (&system, check)),
+                Some(&lib.sources),
+            );
+            (lib.name.clone(), files, scan)
+        })
+        .collect();
+    resolver.expand_macros(
+        &includes,
+        scans
+            .iter_mut()
+            .map(|(name, _, scan)| (Some(name.as_str()), scan)),
+    );
+    for (name, files, scan) in scans {
+        let lib = libs.get_mut(&name).unwrap();
         lib.deps = scan.libs;
         lib.deps
             .extend(modules.libraries(&lib.sources, Some(&lib.name))?);
@@ -429,26 +442,7 @@ fn discover(
         includes: &includes,
         check_header,
     };
-    let bins = if executables.binaries {
-        discover_targets(
-            Path::new(BIN_DIR),
-            Kind::Bin,
-            &ctx,
-            executables.name.as_deref(),
-        )?
-    } else {
-        Vec::new()
-    };
-    let tests = if executables.tests {
-        discover_targets(
-            Path::new(TESTS_DIR),
-            Kind::Test,
-            &ctx,
-            executables.name.as_deref(),
-        )?
-    } else {
-        Vec::new()
-    };
+    let (bins, tests) = discover_targets(&ctx, &executables)?;
 
     includes.save();
 
@@ -635,26 +629,45 @@ pub fn test_names(root: &Path) -> Result<Vec<String>, String> {
 }
 
 fn discover_targets(
-    dir: &Path,
-    kind: Kind,
     ctx: &Context,
-    selected: Option<&str>,
-) -> Result<Vec<Target>, String> {
-    let mut targets = Vec::new();
-    for TargetLayout {
-        name,
-        entry,
-        files,
-        sources,
-    } in target_layouts(dir, selected)?
+    executables: &ExecutableSelection,
+) -> Result<(Vec<Target>, Vec<Target>), String> {
+    let mut scans = Vec::new();
+    for (enabled, kind, directory) in [
+        (executables.binaries, Kind::Bin, BIN_DIR),
+        (executables.tests, Kind::Test, TESTS_DIR),
+    ] {
+        if enabled {
+            for layout in target_layouts(Path::new(directory), executables.name.as_deref())? {
+                let scan = ctx.resolver.scan(
+                    layout.files.clone(),
+                    None,
+                    ctx.modules,
+                    ctx.check_header.map(|check| (ctx.system, check)),
+                    Some(&layout.sources),
+                );
+                scans.push((kind, layout, scan));
+            }
+        }
+    }
+    ctx.resolver.expand_macros(
+        ctx.includes,
+        scans.iter_mut().map(|(_, _, scan)| (None, scan)),
+    );
+
+    let mut bins = Vec::new();
+    let mut tests = Vec::new();
+    for (
+        kind,
+        TargetLayout {
+            name,
+            entry,
+            files,
+            sources,
+        },
+        scan,
+    ) in scans
     {
-        let scan = ctx.resolver.scan(
-            files.clone(),
-            None,
-            ctx.modules,
-            ctx.check_header.map(|check| (ctx.system, check)),
-            Some((ctx.includes, &sources)),
-        );
         let mut dependencies = scan.libs;
         dependencies.extend(ctx.modules.libraries(&sources, None)?);
         let libs = link_order(&dependencies, ctx.libs, ctx.lib_order);
@@ -694,6 +707,10 @@ fn discover_targets(
         let cflags = ctx.system.compile_flags(&system.iter().cloned().collect());
         let link_flags = ctx.system.link_flags(&system);
 
+        let targets = match kind {
+            Kind::Bin => &mut bins,
+            Kind::Test => &mut tests,
+        };
         targets.push(Target {
             name,
             kind,
@@ -708,7 +725,7 @@ fn discover_targets(
             grammar,
         });
     }
-    Ok(targets)
+    Ok((bins, tests))
 }
 
 fn header_libraries(

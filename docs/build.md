@@ -16,8 +16,9 @@ diagnostics stay grouped with the command that produced them.
   `static_lib1` includes from other libraries, in the right static-link order.
   Circular dependencies between libraries are reported as errors.
   For macro-based includes, easypp asks the C or C++ compiler which project
-  headers the macro selects. The probes run in parallel up to the build's job
-  limit, and later builds reuse results while the inputs are current. Use
+  headers the macro selects. Probes across libraries share the build's job
+  limit, as do probes across executables and tests. Later builds reuse results
+  while the inputs are current. Use
   literal includes to discover external packages whose compiler flags are needed
   to find their headers.
 - **Include paths**: only `src/libs` is on the include path, so a library's
