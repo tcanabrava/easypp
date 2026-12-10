@@ -192,7 +192,10 @@ SLURM_JOB_ID=456 exec "$@"
         "{first}\n{second}"
     );
     assert_eq!(fs::read_to_string(p.dir.join("run.slurm")).unwrap(), edited);
-    assert_eq!(fs::read_to_string(p.dir.join("hpc.conf")).unwrap(), profile);
+    assert_eq!(
+        fs::read_to_string(p.dir.join("hpc.conf")).unwrap(),
+        format!("{profile}\n[lmod]\nmodules = [\"mpi/OpenMPI/1\"]\n")
+    );
     assert_eq!(
         fs::read_to_string(p.dir.join("salloc-options")).unwrap(),
         "--nodes=2\n--ntasks=4\n--ntasks-per-node=2\n--cpus-per-task=3\n--gres=gpu:1\n--partition=interactive\n--qos=debug\n--constraint=gpu\n--time=00:05:00\n"
