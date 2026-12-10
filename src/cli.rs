@@ -130,15 +130,22 @@ pub enum Actions {
     },
     /// Build and install programs, project libraries, and XDG data.
     #[command(
-        after_help = "Installs into /usr/local, or into ~/easypp with a launcher if permissions prevent a system installation."
+        after_help = "Defaults to /usr/local, with a ~/easypp fallback when permissions block it.\nExample staging install: DESTDIR=/tmp/package easypp install --prefix /usr --release"
     )]
     Install {
-        /// Replace existing files in directories you own and remove obsolete installed files.
+        /// Install under this absolute prefix. DESTDIR stages it for packaging.
+        #[arg(long, value_name = "DIR")]
+        prefix: Option<PathBuf>,
+        /// Replace existing files in directories you own. Also prune obsolete files in managed installations.
         #[arg(long = "override")]
         overwrite: bool,
     },
     /// Remove files installed from this checkout.
-    Uninstall,
+    Uninstall {
+        /// Use the same explicit installation prefix as easypp install.
+        #[arg(long, value_name = "DIR")]
+        prefix: Option<PathBuf>,
+    },
     /// Build and run an executable from src/bin.
     #[command(after_help = "Example: easypp run hello -- --greeting Alice")]
     Run(ProgramArgs),

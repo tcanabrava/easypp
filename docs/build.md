@@ -356,3 +356,24 @@ installation visible to your shell and desktop session. An existing
 easypp launcher with the same contents can be reused by other projects.
 Installation directories must be real directories so file copies stay within
 the selected prefix.
+
+### Package staging
+
+Set `DESTDIR` to an absolute staging directory and pass the package's final
+prefix with `--prefix`.
+
+```sh
+DESTDIR="$PWD/package-root" easypp install --prefix /usr --release
+```
+
+In this example, the packager collects `package-root/usr/bin/`,
+`package-root/usr/lib/`, and `package-root/usr/share/`. The staging tree
+contains the package files. Easypp's per-checkout installation manifest and
+home launcher are reserved for regular installations. Use a fresh staging
+directory for each package build so the package contains only current files.
+With `DESTDIR` alone, the final prefix defaults to `/usr/local`.
+
+For a regular installation into a specific directory, run
+`easypp install --prefix "$HOME/.local"` with `DESTDIR` unset. Pass the same
+prefix to `easypp uninstall`. An explicit prefix selects that directory
+even when the default installer would fall back to `~/easypp`.

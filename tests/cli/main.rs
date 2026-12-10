@@ -19,6 +19,7 @@ mod examples;
 mod grammar;
 mod hpc;
 mod incremental;
+mod install;
 mod libraries;
 mod modules;
 mod platforms;

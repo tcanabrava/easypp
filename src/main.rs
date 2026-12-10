@@ -89,17 +89,18 @@ fn run_action(
     build: BuildArgs,
     results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
-    if matches!(action, Actions::Uninstall) {
-        #[cfg(not(target_os = "linux"))]
+    #[cfg(not(target_os = "linux"))]
+    if matches!(action, Actions::Uninstall { .. }) {
         return Err("this command currently requires Linux".into());
-        #[cfg(target_os = "linux")]
-        {
-            let current = std::env::current_dir().map_err(|e| e.to_string())?;
-            let root = layout::find_root(&current).unwrap_or(current);
-            let _lock = layout::lock(&root)?;
-            install::uninstall(&root)?;
-            return Ok(ExitCode::SUCCESS);
-        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Actions::Uninstall { prefix } = &action {
+        let destination = install::Destination::resolve(prefix.as_deref())?;
+        let current = std::env::current_dir().map_err(|e| e.to_string())?;
+        let root = layout::find_root(&current).unwrap_or(current);
+        let _lock = layout::lock(&root)?;
+        install::uninstall(&root, &destination)?;
+        return Ok(ExitCode::SUCCESS);
     }
     if let Actions::Test(args) = &action
         && args.list
@@ -382,9 +383,13 @@ fn run_action(
     }
 
     #[cfg(target_os = "linux")]
-    if matches!(action, Actions::Install { .. }) {
-        install::recover_pending()?;
-    }
+    let destination = if let Actions::Install { prefix, .. } = &action {
+        let destination = install::Destination::resolve(prefix.as_deref())?;
+        destination.recover_pending()?;
+        Some(destination)
+    } else {
+        None
+    };
     if expected.is_none()
         && opts.cross.is_none()
         && matches!(
@@ -439,8 +444,8 @@ fn run_action(
         }
         Actions::Run(args) => run_bin(&project, &mut opts, &args, &invoked_from),
         #[cfg(target_os = "linux")]
-        Actions::Install { overwrite } => {
-            install::run(&project, &opts, overwrite)?;
+        Actions::Install { overwrite, .. } => {
+            install::run(&project, &opts, destination.as_ref().unwrap(), overwrite)?;
             Ok(ExitCode::SUCCESS)
         }
         Actions::Debug(args) => debug_bin(&project, &mut opts, &args, &invoked_from),

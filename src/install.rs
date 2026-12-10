@@ -3,7 +3,7 @@ use easypp_build::{builder, project::Project};
 use easypp_core::{options::Options, ui};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,6 +20,65 @@ fn home_prefix() -> Option<PathBuf> {
         .map(|path| path.join("easypp"))
 }
 
+pub(crate) enum Destination {
+    Default,
+    Explicit(PathBuf),
+    Staged { root: PathBuf, prefix: PathBuf },
+}
+
+impl Destination {
+    pub(crate) fn resolve(prefix: Option<&Path>) -> Result<Self, String> {
+        let prefix = prefix
+            .map(|path| absolute_path(path, "--prefix"))
+            .transpose()?;
+        let Some(root) = std::env::var_os("DESTDIR").filter(|value| !value.is_empty()) else {
+            return Ok(prefix.map_or(Self::Default, Self::Explicit));
+        };
+        let root = absolute_path(Path::new(&root), "DESTDIR")?;
+        if root == Path::new("/") {
+            return Err("DESTDIR must name a staging directory below /".into());
+        }
+        let prefix = prefix.as_deref().unwrap_or(Path::new(SYSTEM_PREFIX));
+        Ok(Self::Staged {
+            root,
+            prefix: prefix.strip_prefix("/").unwrap().to_path_buf(),
+        })
+    }
+
+    fn managed_prefixes(&self) -> impl Iterator<Item = PathBuf> {
+        match self {
+            Self::Default => [Some(PathBuf::from(SYSTEM_PREFIX)), home_prefix()],
+            Self::Explicit(prefix) => [Some(prefix.clone()), None],
+            Self::Staged { .. } => [None, None],
+        }
+        .into_iter()
+        .flatten()
+    }
+
+    pub(crate) fn recover_pending(&self) -> Result<(), String> {
+        if let Self::Staged { root, prefix } = self {
+            return transaction::recover_staged(root, prefix).map_err(|e| {
+                format!(
+                    "cannot recover installation in {}: {e}",
+                    root.join(prefix).display()
+                )
+            });
+        }
+        for prefix in self.managed_prefixes() {
+            transaction::recover_pending(&prefix)
+                .map_err(|e| format!("cannot recover installation in {}: {e}", prefix.display()))?;
+        }
+        Ok(())
+    }
+}
+
+fn absolute_path(path: &Path, name: &str) -> Result<PathBuf, String> {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err(format!("{name} must be an absolute path without '..'"));
+    }
+    Ok(path.components().collect())
+}
+
 fn interrupt_flag() -> Result<Arc<AtomicBool>, String> {
     let interrupted = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&interrupted);
@@ -28,18 +87,12 @@ fn interrupt_flag() -> Result<Arc<AtomicBool>, String> {
     Ok(interrupted)
 }
 
-pub(crate) fn recover_pending() -> Result<(), String> {
-    for prefix in [Some(PathBuf::from(SYSTEM_PREFIX)), home_prefix()]
-        .into_iter()
-        .flatten()
-    {
-        transaction::recover_pending(&prefix)
-            .map_err(|e| format!("cannot recover installation in {}: {e}", prefix.display()))?;
-    }
-    Ok(())
-}
-
-pub fn run(project: &Project, opts: &Options, overwrite: bool) -> Result<(), String> {
+pub fn run(
+    project: &Project,
+    opts: &Options,
+    destination: &Destination,
+    overwrite: bool,
+) -> Result<(), String> {
     let programs: Vec<_> = project.bins.iter().collect();
     crate::build_project(project, opts, &programs)?;
 
@@ -88,29 +141,43 @@ pub fn run(project: &Project, opts: &Options, overwrite: bool) -> Result<(), Str
             .iter()
             .map(|(dest, src)| (dest.as_path(), Payload::File(src)))
     };
-    let prefix = match install_into(system, &root, payloads(), owner, overwrite, &cancelled) {
-        Ok(()) => system.to_path_buf(),
-        Err(e) if permission_blocked(&e) => {
-            ui::warn(&format!("{e}; installing in ~/easypp"));
-            let prefix =
-                home_prefix().ok_or("set HOME to an absolute path to install in ~/easypp")?;
-            install_into(
-                &prefix,
-                &root,
-                payloads().chain([(Path::new("launch.sh"), Payload::Launcher)]),
-                owner,
-                overwrite,
-                &cancelled,
-            )
-            .map_err(|e| e.to_string())?;
-            if !project.bins.is_empty() {
-                ui::help(
-                    "run ~/easypp/launch.sh (pass a program name if you have installed several)",
-                );
+    let prefix = match destination {
+        Destination::Default => {
+            match install_into(system, &root, payloads(), owner, overwrite, &cancelled) {
+                Ok(()) => system.to_path_buf(),
+                Err(e) if permission_blocked(&e) => {
+                    ui::warn(&format!("{e}; installing in ~/easypp"));
+                    let prefix = home_prefix()
+                        .ok_or("set HOME to an absolute path to install in ~/easypp")?;
+                    install_into(
+                        &prefix,
+                        &root,
+                        payloads().chain([(Path::new("launch.sh"), Payload::Launcher)]),
+                        owner,
+                        overwrite,
+                        &cancelled,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    if !project.bins.is_empty() {
+                        ui::help(
+                            "run ~/easypp/launch.sh (pass a program name if you have installed several)",
+                        );
+                    }
+                    prefix
+                }
+                Err(e) => return Err(e.to_string()),
             }
-            prefix
         }
-        Err(e) => return Err(e.to_string()),
+        Destination::Explicit(prefix) => {
+            install_into(prefix, &root, payloads(), owner, overwrite, &cancelled)
+                .map_err(|e| e.to_string())?;
+            prefix.clone()
+        }
+        Destination::Staged { root, prefix } => {
+            transaction::stage_into(root, prefix, payloads(), owner, overwrite, &cancelled)
+                .map_err(|e| e.to_string())?;
+            root.join(prefix)
+        }
     };
     ui::status(
         "Installed",
@@ -119,16 +186,16 @@ pub fn run(project: &Project, opts: &Options, overwrite: bool) -> Result<(), Str
     Ok(())
 }
 
-pub fn uninstall(root: &Path) -> Result<(), String> {
+pub fn uninstall(root: &Path, destination: &Destination) -> Result<(), String> {
+    if matches!(destination, Destination::Staged { .. }) {
+        return Err("easypp uninstall requires an installed prefix. DESTDIR selects a packaging staging tree.".into());
+    }
     let root = canonical_project(root)?;
     let owner = rustix::process::getuid().as_raw();
     let interrupted = interrupt_flag()?;
     let cancelled = || interrupted.load(Ordering::Relaxed);
     let mut found = false;
-    for prefix in [Some(PathBuf::from(SYSTEM_PREFIX)), home_prefix()]
-        .into_iter()
-        .flatten()
-    {
+    for prefix in destination.managed_prefixes() {
         let removal = uninstall_from(&prefix, &root, owner, &cancelled)
             .map_err(|e| format!("cannot uninstall from {}: {e}", prefix.display()))?;
         if let Some(count) = removal {
