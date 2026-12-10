@@ -44,6 +44,46 @@ Run `easypp test`. A test passes when its program returns zero. If the
 toolchain itself fails, use `easypp doctor`. To inspect a failed build
 command, rerun it with `--verbose`.
 
+## Grading an assignment
+
+Use the score assignment above as a reference solution. Give students the
+library interface and a public test they can run with `easypp test`. For
+grading, use your own copy of `src/tests` in a separate checkout of each
+submission.
+
+On the grading machine, run the instructor's tests against the reference
+solution and save the report. Here the reference checkout is named
+`reference`.
+
+```sh
+cd reference
+easypp test --release --report
+cp build/release/test-build-report.json expected-tests.json
+```
+
+Once the reference tests pass, use the same test files and build options in
+the student's checkout. In this example, `submission` is next to
+`reference`. Use a fresh results filename for each attempt.
+
+```sh
+cd ../submission
+easypp test --release --frozen ../reference/expected-tests.json --results feedback.md
+```
+
+- A failed test in `feedback.md` means the executable ran and returned a
+  failure. A timeout is reported separately.
+- An error during setup or build means grading stopped before the tests ran.
+  Check the message in the report and the diagnostics in the terminal.
+- A frozen mismatch identifies which part of the recorded build changed, such
+  as the compiler, a library version, or a test file. Check that the
+  submission has the instructor's tests and that the grading machine has
+  the reference dependencies available.
+
+Use `--results results.json` in place of `--results feedback.md` for batch
+grading. See the [build environment guide](build.md#comparing-build-environments)
+for the fields in each report and how dependency provisioning works in frozen
+mode.
+
 ## Project layout and commands
 
 ```text

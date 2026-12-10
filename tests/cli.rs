@@ -539,6 +539,7 @@ fn frozen_tests_check_the_test_build_before_execution() {
         "#include <cstdio>\nint main() { auto *file = std::fopen(\"test-ran\", \"w\"); return file ? std::fclose(file) : 1; }\n",
     );
     p.write("src/tests/other.cpp", "int main() { return 0; }\n");
+    p.write("src/tests/fixture.txt", "expected input\n");
     let program_report = "build/release/build-report.json";
     let test_report = "build/release/test-build-report.json";
     p.ok(&["build", "--release", "--report"]);
@@ -548,11 +549,18 @@ fn frozen_tests_check_the_test_build_before_execution() {
         serde_json::from_slice(&fs::read(p.dir.join(test_report)).unwrap()).unwrap();
     assert_eq!(report["tests"].as_array().unwrap().len(), 1);
     assert_eq!(report["tests"][0]["name"], "check");
+    assert_eq!(
+        report["test_files"]["src/tests/fixture.txt"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
     assert!(p.exists("test-ran"));
     p.remove("test-ran");
 
     for (filter, reference, diagnostic) in [
-        ("check", program_report, "report is missing tests"),
+        ("check", program_report, "report is missing test_files"),
         ("other", test_report, "tests[0].name differs"),
         ("missing", test_report, "no tests found matching 'missing'"),
     ] {
@@ -563,6 +571,16 @@ fn frozen_tests_check_the_test_build_before_execution() {
         assert!(!diagnostics.contains("Compiling"), "{diagnostics}");
         assert!(!p.exists("test-ran"));
     }
+
+    p.write("src/tests/fixture.txt", "changed input\n");
+    let diagnostics = p.fails(&["test", "check", "--release", "--frozen", test_report]);
+    assert!(
+        diagnostics.contains("test_files.src/tests/fixture.txt differs"),
+        "{diagnostics}"
+    );
+    assert!(!diagnostics.contains("Compiling"), "{diagnostics}");
+    assert!(!p.exists("test-ran"));
+    p.write("src/tests/fixture.txt", "expected input\n");
 
     let output = p.ok(&["test", "check", "--release", "--frozen", test_report]);
     assert!(output.contains("1 passed; 0 failed"), "{output}");

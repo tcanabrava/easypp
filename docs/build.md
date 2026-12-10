@@ -168,13 +168,15 @@ and install any Conan dependencies separately. For CUDA sources, select the
 recorded architecture with `easypp cuda-arch` first so the build can run
 without a prompt.
 
-Frozen mode supports user-space builds. It checks the metadata in the report.
-Source files and dependency contents are not hashed, and some dependencies
-only report their provider and flags.
+Frozen mode supports user-space builds and compares recorded metadata. Some
+dependencies only report their provider and flags.
 
 For grading, record the environment used to build the tests separately. This
-captures test-only dependencies and the selected test executables. Use the same
-profile and test filter when recording and checking the report.
+captures test-only dependencies, the selected test executables, and SHA-256
+hashes of visible files throughout `src/tests`, including headers and fixtures.
+Use the same profile, test filter, and test files when recording and checking
+the report. Keep test helpers and fixtures under `src/tests` to include them
+in the check. Re-record older test reports that lack the `test_files` field.
 
 ```sh
 easypp test --release --report
@@ -202,7 +204,8 @@ terminal.
 Use `--results feedback.md` for a report students can read or instructors can
 attach to feedback. It includes a summary, each test's outcome and duration,
 and the captured output from failures. Setup and build errors appear with the
-phase and error message.
+phase and error message. The [grading walkthrough](getting-started.md#grading-an-assignment)
+uses these reports with a reference solution and a student checkout.
 
 ## Shared libraries
 

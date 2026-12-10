@@ -4,14 +4,18 @@ use easypp_build::{
     cuda,
     project::{Project, Target},
 };
-use easypp_core::{cross, generated, options::Options, process, source::Lang, toolchain, ui};
+use easypp_core::{
+    cross, generated, layout, options::Options, process, source::Lang, toolchain, ui,
+};
 use easypp_deps::{
     conan, kde,
     system::{self, SysDep},
 };
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::process::Command;
 
@@ -75,7 +79,7 @@ pub fn check(
     }
     let root = project.root.to_string_lossy();
     let expected = comparable(expected, &root);
-    let actual = comparable(snapshot(project, opts, targets, kind), &root);
+    let actual = comparable(snapshot(project, opts, targets, kind)?, &root);
     if let Some(detail) = difference(&expected, &actual, "") {
         return Err(format!("frozen build: {detail}"));
     }
@@ -169,7 +173,7 @@ pub fn write(
     targets: &[&Target],
     kind: TargetKind,
 ) -> Result<(), String> {
-    let report = snapshot(project, opts, targets, kind);
+    let report = snapshot(project, opts, targets, kind)?;
     let path = opts.dir().join(kind.filename());
     let error = |error| format!("cannot write {}: {error}", path.display());
     let mut content = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
@@ -180,7 +184,12 @@ pub fn write(
     Ok(())
 }
 
-fn snapshot(project: &Project, opts: &Options, targets: &[&Target], kind: TargetKind) -> Value {
+fn snapshot(
+    project: &Project,
+    opts: &Options,
+    targets: &[&Target],
+    kind: TargetKind,
+) -> Result<Value, String> {
     let labels =
         |dependencies: &[SysDep]| dependencies.iter().map(SysDep::label).collect::<Vec<_>>();
     let libraries: Vec<_> = project
@@ -215,7 +224,7 @@ fn snapshot(project: &Project, opts: &Options, targets: &[&Target], kind: Target
         .chain(targets.iter().flat_map(|target| &target.system))
         .collect();
     let modules = std::env::var("LOADEDMODULES").unwrap_or_default();
-    json!({
+    let mut report = json!({
         "schema_version": SCHEMA_VERSION,
         "project_root": project.root.to_string_lossy(),
         "easypp_version": env!("CARGO_PKG_VERSION"),
@@ -239,7 +248,44 @@ fn snapshot(project: &Project, opts: &Options, targets: &[&Target], kind: Target
         "dependencies": dependencies.into_iter().map(|dep| dependency(dep, opts)).collect::<Vec<_>>(),
         "libraries": libraries,
         (kind.key()): executables,
-    })
+    });
+    if matches!(kind, TargetKind::Tests) {
+        report["test_files"] = json!(test_files(&project.root)?);
+    }
+    Ok(report)
+}
+
+fn test_files(root: &Path) -> Result<BTreeMap<String, String>, String> {
+    let mut files = BTreeMap::new();
+    for path in layout::walk(&root.join(layout::TESTS_DIR)) {
+        let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;
+        let name = relative
+            .to_str()
+            .ok_or_else(|| format!("test file {} has a non-UTF-8 path", relative.display()))?;
+        let digest = hash_test_file(&path)
+            .map_err(|error| format!("cannot hash test file {}: {error}", relative.display()))?;
+        files.insert(name.to_owned(), digest);
+    }
+    Ok(files)
+}
+
+fn hash_test_file(path: &Path) -> io::Result<String> {
+    use rustix::fs::{Mode, OFlags, open};
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?;
+    let mut file = fs::File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular file",
+        ));
+    }
+    let mut hasher = Sha256::new();
+    io::copy(&mut file, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn compiler(program: &Path) -> Value {

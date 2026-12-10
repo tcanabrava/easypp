@@ -3,6 +3,7 @@
 [Repository home](../README.md)
 
 - [Getting started](getting-started.md) walks through a small assignment, the project layout, and everyday commands.
+- [Grading an assignment](getting-started.md#grading-an-assignment) shows how to verify the test environment and export feedback.
 - [Building C and C++ projects](build.md) covers dependency discovery, C++ modules, tests, sanitizers, Conan, and project installation.
 - [Qt, KDE Frameworks, and GLib](desktop.md) covers code generation, QML, and runtime resources.
 - [CUDA and HPC](hpc.md) covers CUDA builds, Lmod, EasyBuild, MPI, and Slurm.
