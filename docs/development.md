@@ -20,6 +20,16 @@ recorded in its manifest, so a fresh Conan cache may need network access.
 Use `cargo test -- --include-ignored` to also run the focused integration
 tests that require additional tools.
 
+The beginner CI job also installs easypp into a temporary prefix. It uses
+that executable to create, run, and test a new project, then runs the Conan
+example with a fresh package cache. To repeat the smoke tests with your own
+installed executable on PATH, run the commands below from the repository root.
+
+```sh
+bash .github/scripts/installed-smoke.sh student
+bash .github/scripts/installed-smoke.sh conan
+```
+
 Run `cargo +nightly miri test` to check the unit tests that work with
 Miri's default isolation. Keep using native `cargo test` for the
 filesystem and database tests and for the CLI suite, which starts external
