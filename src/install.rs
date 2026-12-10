@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod transaction;
-use transaction::{Payload, install_into, permission_blocked};
+use transaction::{Payload, install_into, permission_blocked, uninstall_from};
 
 const LAUNCHER: &str = include_str!("launch.sh");
 const SYSTEM_PREFIX: &str = "/usr/local";
@@ -18,6 +18,14 @@ fn home_prefix() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .map(|path| path.join("easypp"))
+}
+
+fn interrupt_flag() -> Result<Arc<AtomicBool>, String> {
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&interrupted);
+    ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
+        .map_err(|e| format!("cannot handle installation interruption: {e}"))?;
+    Ok(interrupted)
 }
 
 pub(crate) fn recover_pending() -> Result<(), String> {
@@ -69,11 +77,9 @@ pub fn run(project: &Project, opts: &Options, overwrite: bool) -> Result<(), Str
         return Err("there are no programs, libraries, or data files to install".into());
     }
 
+    let root = canonical_project(&project.root)?;
     let owner = rustix::process::getuid().as_raw();
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let signal = Arc::clone(&interrupted);
-    ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
-        .map_err(|e| format!("cannot handle installation interruption: {e}"))?;
+    let interrupted = interrupt_flag()?;
     let cancelled = || interrupted.load(Ordering::Relaxed);
 
     let system = Path::new(SYSTEM_PREFIX);
@@ -82,7 +88,7 @@ pub fn run(project: &Project, opts: &Options, overwrite: bool) -> Result<(), Str
             .iter()
             .map(|(dest, src)| (dest.as_path(), Payload::File(src)))
     };
-    let prefix = match install_into(system, payloads(), owner, overwrite, &cancelled) {
+    let prefix = match install_into(system, &root, payloads(), owner, overwrite, &cancelled) {
         Ok(()) => system.to_path_buf(),
         Err(e) if permission_blocked(&e) => {
             ui::warn(&format!("{e}; installing in ~/easypp"));
@@ -90,6 +96,7 @@ pub fn run(project: &Project, opts: &Options, overwrite: bool) -> Result<(), Str
                 home_prefix().ok_or("set HOME to an absolute path to install in ~/easypp")?;
             install_into(
                 &prefix,
+                &root,
                 payloads().chain([(Path::new("launch.sh"), Payload::Launcher)]),
                 owner,
                 overwrite,
@@ -110,6 +117,44 @@ pub fn run(project: &Project, opts: &Options, overwrite: bool) -> Result<(), Str
         &format!("{} file(s) to {}", files.len(), prefix.display()),
     );
     Ok(())
+}
+
+pub fn uninstall(root: &Path) -> Result<(), String> {
+    let root = canonical_project(root)?;
+    let owner = rustix::process::getuid().as_raw();
+    let interrupted = interrupt_flag()?;
+    let cancelled = || interrupted.load(Ordering::Relaxed);
+    let mut found = false;
+    for prefix in [Some(PathBuf::from(SYSTEM_PREFIX)), home_prefix()]
+        .into_iter()
+        .flatten()
+    {
+        let removal = uninstall_from(&prefix, &root, owner, &cancelled)
+            .map_err(|e| format!("cannot uninstall from {}: {e}", prefix.display()))?;
+        if let Some(count) = removal {
+            found = true;
+            ui::status(
+                "Uninstalled",
+                &format!("{} file(s) from {}", count.removed, prefix.display()),
+            );
+            if count.preserved > 0 {
+                ui::warn(&format!(
+                    "kept {} changed or protected file(s) in {}",
+                    count.preserved,
+                    prefix.display(),
+                ));
+            }
+        }
+    }
+    if !found {
+        ui::status("Uninstall", "no installation recorded for this project");
+    }
+    Ok(())
+}
+
+fn canonical_project(root: &Path) -> Result<PathBuf, String> {
+    root.canonicalize()
+        .map_err(|e| format!("cannot resolve project directory {}: {e}", root.display()))
 }
 
 /// A data/ directory mirrors share/. Recognize conventional top-level desktop
@@ -191,6 +236,7 @@ mod tests {
         ];
         install_into(
             &prefix,
+            &dir,
             files.into_iter(),
             rustix::process::getuid().as_raw(),
             false,
@@ -228,6 +274,7 @@ mod tests {
         assert!(
             install_into(
                 &prefix,
+                &dir,
                 files.into_iter(),
                 rustix::process::getuid().as_raw(),
                 true,

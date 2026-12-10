@@ -330,8 +330,17 @@ easypp backs up existing files before publishing an override. An install
 interrupted by Ctrl+C, SIGTERM, or SIGHUP rolls back new files and restores
 the backups. If an existing file is a symbolic link, only the link is
 replaced. A successful install removes its backups. If the installer is
-forcibly killed, the next install into that prefix recovers the interrupted
-transaction before proceeding.
+forcibly killed, the next install or uninstall in that prefix recovers the
+interrupted transaction before proceeding.
+
+Run `easypp uninstall` from the original checkout to remove its installed
+files without rebuilding. Each prefix records which checkout installed each
+file. Uninstall preserves files that have changed since installation and
+leaves the shared `launch.sh` in place. On upgrade, `easypp install --override`
+also removes unchanged files from that checkout that are absent from the
+new install. This includes libraries omitted by a change in `--linkage`.
+Files from installations that predate this tracking can be removed manually
+or registered by reinstalling with `--override`.
 
 Lay out `data/` the same way as `share/`. For example, put desktop files
 in `data/applications/`, AppStream metadata in `data/metainfo/`, icons

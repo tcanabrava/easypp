@@ -89,6 +89,18 @@ fn run_action(
     build: BuildArgs,
     results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
+    if matches!(action, Actions::Uninstall) {
+        #[cfg(not(target_os = "linux"))]
+        return Err("this command currently requires Linux".into());
+        #[cfg(target_os = "linux")]
+        {
+            let current = std::env::current_dir().map_err(|e| e.to_string())?;
+            let root = layout::find_root(&current).unwrap_or(current);
+            let _lock = layout::lock(&root)?;
+            install::uninstall(&root)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
     if let Actions::Test(args) = &action
         && args.list
     {

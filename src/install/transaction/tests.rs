@@ -1,0 +1,313 @@
+use super::*;
+use rustix::process::getuid;
+
+fn fixture() -> (tempfile::TempDir, u32) {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir(temp.path().join("bin")).unwrap();
+    fs::create_dir(temp.path().join("lib")).unwrap();
+    fs::write(temp.path().join("old"), "previous build").unwrap();
+    fs::write(temp.path().join("new"), "updated build").unwrap();
+    (temp, getuid().as_raw())
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn collisions_require_ownership_and_override_for_every_artifact() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    for installed in ["bin/app", "lib/libapp.so", "lib/libapp.a"] {
+        let path = prefix.join(installed);
+        fs::copy(prefix.join("old"), &path).unwrap();
+        let source = prefix.join("new");
+        let files = [
+            (Path::new("bin/another"), Payload::File(&source)),
+            (Path::new(installed), Payload::File(&source)),
+        ];
+
+        let protected = install_into(prefix, prefix, files.into_iter(), owner ^ 1, true, &|| {
+            false
+        })
+        .unwrap_err();
+        assert_eq!(protected.kind(), io::ErrorKind::AlreadyExists);
+        assert!(
+            protected
+                .to_string()
+                .contains("not owned by the invoking user")
+        );
+        assert!(!prefix.join("bin/another").exists());
+
+        let existing =
+            install_into(prefix, prefix, files.into_iter(), owner, false, &|| false).unwrap_err();
+        assert_eq!(existing.kind(), io::ErrorKind::AlreadyExists);
+        assert!(existing.to_string().contains("pass --override"));
+        assert!(!prefix.join("bin/another").exists());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "previous build");
+
+        install_into(prefix, prefix, files.into_iter(), owner, true, &|| false).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "updated build");
+        assert_eq!(
+            fs::read_to_string(prefix.join("bin/another")).unwrap(),
+            "updated build"
+        );
+        assert!(!prefix.join(JOURNAL).exists());
+        assert_eq!(
+            fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            if installed.starts_with("bin/") { 2 } else { 1 }
+        );
+        fs::remove_file(path).unwrap();
+        fs::remove_file(prefix.join("bin/another")).unwrap();
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn interruption_removes_new_files_and_restores_replaced_files() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    let original = prefix.join("lib/libapp.so");
+    fs::copy(prefix.join("old"), &original).unwrap();
+    fs::set_permissions(&original, fs::Permissions::from_mode(0o640)).unwrap();
+    let source = prefix.join("new");
+    let files = [
+        (Path::new("lib/libapp.so"), Payload::File(&source)),
+        (Path::new("bin/added"), Payload::File(&source)),
+    ];
+    let interrupted = || prefix.join("bin/added").is_file();
+    let error =
+        install_into(prefix, prefix, files.into_iter(), owner, true, &interrupted).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(fs::read_to_string(&original).unwrap(), "previous build");
+    assert_eq!(
+        fs::metadata(&original).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert!(!prefix.join("bin/added").exists());
+    assert!(!prefix.join(JOURNAL).exists());
+    assert_eq!(fs::read_dir(prefix.join("lib")).unwrap().count(), 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn next_install_recovers_a_partially_published_transaction() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    let original = prefix.join("lib/libapp.so");
+    fs::copy(prefix.join("old"), &original).unwrap();
+    let source = prefix.join("new");
+    let files = [
+        (Path::new("lib/libapp.so"), Payload::File(&source)),
+        (Path::new("bin/added"), Payload::File(&source)),
+    ];
+    // Abruptly leave the operation without invoking its normal rollback.
+    let result = std::panic::catch_unwind(|| {
+        let interrupted = || {
+            assert!(
+                !prefix.join("bin/added").is_file(),
+                "simulated process loss"
+            );
+            false
+        };
+        install_into(prefix, prefix, files.into_iter(), owner, true, &interrupted).unwrap();
+    });
+    assert!(result.is_err());
+    assert!(prefix.join(JOURNAL).is_dir());
+    assert_eq!(fs::read_to_string(&original).unwrap(), "updated build");
+    assert!(prefix.join("bin/added").is_file());
+
+    recover_pending(prefix).unwrap();
+    assert_eq!(fs::read_to_string(&original).unwrap(), "previous build");
+    assert!(!prefix.join("bin/added").exists());
+    assert!(!prefix.join(JOURNAL).exists());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn overriding_a_library_symlink_keeps_its_target_intact() {
+    use std::os::unix::fs::symlink;
+
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    let path = Path::new("lib/libapp.so");
+    symlink("../old", prefix.join(path)).unwrap();
+    let source = prefix.join("new");
+    let files = [(path, Payload::File(&source))];
+    let interrupted = || fs::symlink_metadata(prefix.join(path)).unwrap().is_file();
+    let error =
+        install_into(prefix, prefix, files.into_iter(), owner, true, &interrupted).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(
+        fs::read_link(prefix.join(path)).unwrap(),
+        Path::new("../old")
+    );
+
+    install_into(prefix, prefix, files.into_iter(), owner, true, &|| false).unwrap();
+    assert_eq!(
+        fs::read_to_string(prefix.join(path)).unwrap(),
+        "updated build"
+    );
+    assert_eq!(
+        fs::read_to_string(prefix.join("old")).unwrap(),
+        "previous build"
+    );
+    assert!(!prefix.join(JOURNAL).exists());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn upgrade_removes_only_obsolete_unmodified_files_from_the_same_checkout() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    let project = prefix.join("checkout");
+    let other = prefix.join("other");
+    let source = prefix.join("new");
+    let files = |paths: &[&'static str]| {
+        paths
+            .iter()
+            .copied()
+            .map(|path| (Path::new(path), Payload::File(&source)))
+            .collect::<Vec<_>>()
+    };
+    for (checkout, paths) in [
+        (&project, &["bin/old-name", "share/edited"][..]),
+        (&project, &["lib/libadded.a"][..]),
+        (&other, &["bin/other"][..]),
+    ] {
+        install_into(
+            prefix,
+            checkout,
+            files(paths).into_iter(),
+            owner,
+            false,
+            &|| false,
+        )
+        .unwrap();
+    }
+    assert!(prefix.join("bin/old-name").exists());
+    fs::write(prefix.join("share/edited"), "local changes").unwrap();
+
+    install_into(
+        prefix,
+        &project,
+        files(&["bin/new-name"]).into_iter(),
+        owner,
+        true,
+        &|| false,
+    )
+    .unwrap();
+    assert!(!prefix.join("bin/old-name").exists());
+    assert!(!prefix.join("lib/libadded.a").exists());
+    assert!(prefix.join("bin/new-name").exists());
+    assert!(prefix.join("bin/other").exists());
+    assert_eq!(
+        fs::read_to_string(prefix.join("share/edited")).unwrap(),
+        "local changes"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn uninstall_keeps_modified_transferred_and_untracked_files() {
+    use std::os::unix::fs::symlink;
+
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    let checkout = prefix.join("checkout");
+    let other = prefix.join("other");
+    let source = prefix.join("new");
+    let transfer = (Path::new("bin/transfer"), Payload::File(&source));
+    let files = [
+        transfer,
+        (Path::new("bin/remove"), Payload::File(&source)),
+        (Path::new("lib/libmodified.a"), Payload::File(&source)),
+        (Path::new("share/sub/data"), Payload::File(&source)),
+        (Path::new("launch.sh"), Payload::Launcher),
+    ];
+    install_into(prefix, &checkout, files.into_iter(), owner, false, &|| {
+        false
+    })
+    .unwrap();
+    install_into(prefix, &other, [transfer].into_iter(), owner, true, &|| {
+        false
+    })
+    .unwrap();
+    fs::write(prefix.join("bin/manual"), "manual install").unwrap();
+    fs::set_permissions(
+        prefix.join("lib/libmodified.a"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    fs::rename(prefix.join("share/sub"), prefix.join("moved")).unwrap();
+    symlink(prefix.join("moved"), prefix.join("share/sub")).unwrap();
+
+    let result = uninstall_from(prefix, &checkout, owner, &|| false)
+        .unwrap()
+        .unwrap();
+    assert_eq!((result.removed, result.preserved), (1, 2));
+    assert!(!prefix.join("bin/remove").exists());
+    for path in [
+        "bin/transfer",
+        "bin/manual",
+        "lib/libmodified.a",
+        "moved/data",
+        "launch.sh",
+    ] {
+        assert!(prefix.join(path).exists(), "{path}");
+    }
+    assert!(
+        uninstall_from(prefix, &checkout, owner, &|| false)
+            .unwrap()
+            .is_none()
+    );
+    let result = uninstall_from(prefix, &other, owner, &|| false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.removed, 1);
+    assert!(!prefix.join("bin/transfer").exists());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn crash_before_uninstall_commit_restores_files_and_the_manifest() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    let source = prefix.join("new");
+    let path = Path::new("bin/app");
+    install_into(
+        prefix,
+        prefix,
+        [(path, Payload::File(&source))].into_iter(),
+        owner,
+        false,
+        &|| false,
+    )
+    .unwrap();
+    let manifest = prefix.join(manifest::NAME);
+    let original = fs::read(&manifest).unwrap();
+    let crashed = std::panic::catch_unwind(|| {
+        uninstall_from(prefix, prefix, owner, &|| {
+            assert_eq!(
+                fs::read(&manifest).unwrap(),
+                original,
+                "simulated process loss"
+            );
+            false
+        })
+        .unwrap();
+    });
+    assert!(crashed.is_err());
+    assert!(!prefix.join(path).exists());
+    assert_ne!(fs::read(&manifest).unwrap(), original);
+
+    recover_pending(prefix).unwrap();
+    assert_eq!(fs::read(&manifest).unwrap(), original);
+    assert_eq!(
+        fs::read(prefix.join(path)).unwrap(),
+        fs::read(source).unwrap()
+    );
+    assert!(!prefix.join(JOURNAL).exists());
+    let result = uninstall_from(prefix, prefix, owner, &|| false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.removed, 1);
+    assert!(!prefix.join(path).exists());
+}
