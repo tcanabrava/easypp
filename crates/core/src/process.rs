@@ -67,15 +67,28 @@ pub fn find_in_path(program: &str) -> Option<PathBuf> {
 pub fn executable_in_path(program: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
-        .map(|dir| dir.join(program))
-        .find(|path| {
-            path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
-        })
+        .find_map(|dir| executable_file(&dir.join(program)))
         .and_then(|path| std::path::absolute(path).ok())
 }
 
+#[cfg(unix)]
+fn executable_file(path: &Path) -> Option<PathBuf> {
+    (path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok())
+        .then(|| path.to_path_buf())
+}
+
+#[cfg(windows)]
+fn executable_file(path: &Path) -> Option<PathBuf> {
+    if path.extension().is_none() {
+        let path = path.with_extension("exe");
+        path.is_file().then_some(path)
+    } else {
+        path.is_file().then(|| path.to_path_buf())
+    }
+}
+
 pub fn program_identity(program: &str) -> String {
-    let path = if program.contains('/') {
+    let path = if Path::new(program).components().count() > 1 {
         fs::canonicalize(program).ok()
     } else {
         find_in_path(program)

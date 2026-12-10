@@ -1,6 +1,7 @@
 mod cli;
 mod doctor;
 mod export;
+#[cfg(target_os = "linux")]
 mod install;
 mod report;
 mod scaffold;
@@ -21,6 +22,7 @@ use easypp_core::{
     process, source, toolchain, ui,
 };
 use easypp_deps::{conan, qt, system::SysDep};
+#[cfg(target_os = "linux")]
 use easypp_hpc::{self as hpc, slurm};
 use easypp_platforms::{firmware, kernel};
 use report::TargetKind;
@@ -106,6 +108,24 @@ fn run_action(
     if opts.cross.is_none() {
         toolchain::validate_flags()?;
     }
+    #[cfg(not(target_os = "linux"))]
+    if opts.cross.is_some()
+        || opts.board.is_some()
+        || matches!(
+            action,
+            Actions::HpcProbe { .. }
+                | Actions::KernelTest { .. }
+                | Actions::Install { .. }
+                | Actions::CudaArch { .. }
+        )
+    {
+        return Err("this command or target currently requires Linux".into());
+    }
+    #[cfg(not(target_os = "linux"))]
+    if opts.shared {
+        return Err("--linkage shared currently requires Linux".into());
+    }
+    #[cfg(target_os = "linux")]
     if let Actions::HpcProbe {
         link,
         headers,
@@ -220,6 +240,7 @@ fn run_action(
     } else {
         None
     };
+    #[cfg(target_os = "linux")]
     if opts.cross.is_none()
         && opts.board.is_none()
         && root.join(BIN_DIR).is_dir()
@@ -232,6 +253,7 @@ fn run_action(
             return Ok(exit_code(status));
         }
     }
+    #[cfg(target_os = "linux")]
     if expected.is_none()
         && opts.cross.is_none()
         && opts.board.is_none()
@@ -292,6 +314,16 @@ fn run_action(
         _ => {}
     }
 
+    #[cfg(not(target_os = "linux"))]
+    if matches!(action, Actions::Build { .. })
+        && !selected_build
+        && [firmware::SOURCE_DIR, kernel::SOURCE_DIR]
+            .iter()
+            .any(|dir| Path::new(dir).is_dir())
+    {
+        return Err("kernel modules and firmware currently require Linux".into());
+    }
+    #[cfg(target_os = "linux")]
     if opts.cross.is_none() && (opts.board.is_some() || Path::new(firmware::SOURCE_DIR).is_dir()) {
         match &action {
             Actions::Build { .. } if !selected_build => {
@@ -316,6 +348,7 @@ fn run_action(
             _ => {}
         }
     }
+    #[cfg(target_os = "linux")]
     if let Actions::KernelTest { timeout, program } = action {
         kernel::test(
             &root,
@@ -325,6 +358,7 @@ fn run_action(
         )?;
         return Ok(ExitCode::SUCCESS);
     }
+    #[cfg(target_os = "linux")]
     if matches!(action, Actions::Build { .. })
         && !selected_build
         && Path::new(kernel::SOURCE_DIR).is_dir()
@@ -335,6 +369,7 @@ fn run_action(
         }
     }
 
+    #[cfg(target_os = "linux")]
     if matches!(action, Actions::Install { .. }) {
         install::recover_pending()?;
     }
@@ -391,6 +426,7 @@ fn run_action(
             Ok(ExitCode::SUCCESS)
         }
         Actions::Run(args) => run_bin(&project, &mut opts, &args, &invoked_from),
+        #[cfg(target_os = "linux")]
         Actions::Install { overwrite } => {
             install::run(&project, &opts, overwrite)?;
             Ok(ExitCode::SUCCESS)
@@ -427,6 +463,7 @@ fn run_action(
     }
 }
 
+#[cfg(target_os = "linux")]
 fn has_userspace() -> bool {
     [BIN_DIR, LIBS_DIR, TESTS_DIR]
         .iter()
@@ -435,7 +472,9 @@ fn has_userspace() -> bool {
 
 fn build_project(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(), String> {
     builder::build(project, opts, targets)?;
-    hpc::record(&project.root)
+    #[cfg(target_os = "linux")]
+    hpc::record(&project.root)?;
+    Ok(())
 }
 
 fn build_with_report(
@@ -575,6 +614,7 @@ fn run_bin(
         matches!(dep, SysDep::Pkg(name)
             if name.starts_with("Qt6Qml") || name.starts_with("Qt6Quick"))
     });
+    #[cfg(target_os = "linux")]
     if opts.cross.is_none()
         && slurm::save(
             &project.root,
@@ -606,6 +646,7 @@ fn launch_program(
     ui::status("Running", &exe.display().to_string());
     let exe = root.join(exe);
     let mut command = cross::command(target, &exe)?;
+    #[cfg(target_os = "linux")]
     slurm::clear_launch_environment(&mut command);
     runtime_data(&mut command, root);
     command.args(&args.args).current_dir(invoked_from);

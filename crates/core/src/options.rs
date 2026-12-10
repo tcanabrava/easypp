@@ -5,6 +5,7 @@ use crate::cross;
 use crate::layout::{self, BUILD_DIR};
 use std::ffi::OsStr;
 use std::fs::File;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -32,8 +33,8 @@ impl Default for Options {
             release: false,
             jobs: std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
             verbose: false,
-            cache: true,
-            sanitize: true,
+            cache: cfg!(unix),
+            sanitize: cfg!(target_os = "linux"),
             shared: false,
             cross: None,
             kernel_build: None,
@@ -62,7 +63,9 @@ impl Options {
 
     /// A writer must hold the project lock until it exits, even if easypp dies.
     pub fn build_command(&self, program: impl AsRef<OsStr>) -> Command {
+        #[allow(unused_mut)]
         let mut command = Command::new(program);
+        #[cfg(unix)]
         if let Some(lock) = &self.project_lock {
             let lock = Arc::clone(lock);
             // SAFETY: The child only calls fcntl on the live lock descriptor.

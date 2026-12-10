@@ -1,8 +1,9 @@
 //! Conan installs dependencies explicitly. Discovery reads the generated .pc files.
 use easypp_core::{layout::BUILD_DIR, options::Options, process, source::Lang, toolchain, ui};
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
@@ -61,14 +62,14 @@ fn install_context(directory: &Path) -> Vec<u8> {
         let name = std::env::var_os(variable).unwrap_or_else(|| "default".into());
         let path = home.as_ref().map(|home| home.join("profiles").join(&name));
         let bytes = path.and_then(|path| fs::read(path).ok());
-        serde_json::json!([name.as_bytes(), bytes])
+        serde_json::json!([name.as_encoded_bytes(), bytes])
     };
     let files: Vec<_> = package_metadata(directory)
         .into_iter()
-        .map(|path| path.file_name().unwrap().as_bytes().to_vec())
+        .map(|path| path.file_name().unwrap().as_encoded_bytes().to_vec())
         .collect();
     serde_json::json!({
-        "home": home.as_ref().map(|path| path.as_os_str().as_bytes().to_vec()),
+        "home": home.as_ref().map(|path| path.as_os_str().as_encoded_bytes().to_vec()),
         "cc": process::program_identity(toolchain::host(Lang::C)),
         "cxx": process::program_identity(toolchain::host(Lang::Cpp)),
         "host_profile": profile("CONAN_DEFAULT_PROFILE"),
@@ -80,21 +81,12 @@ fn install_context(directory: &Path) -> Vec<u8> {
 }
 
 fn read_input(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    use rustix::fs::{Mode, OFlags, open};
-
     let error = |e| format!("cannot read {}: {e}", path.display());
-    let mut file = match open(
-        path,
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
-        Err(e) => return Err(error(e.into())),
+    let mut file = match easypp_core::generated::open_regular(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(error(e)),
     };
-    if !file.metadata().map_err(error)?.is_file() {
-        return Err(format!("{} must be a regular file", path.display()));
-    }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(error)?;
     Ok(Some(bytes))
@@ -259,7 +251,10 @@ fn conan_program() -> Result<PathBuf, String> {
     let bootstrap = || {
         let mut command = Command::new(&installer);
         // Provision the tool independently of the project's Python configuration.
+        #[cfg(unix)]
         command.current_dir("/");
+        #[cfg(windows)]
+        command.current_dir(std::env::temp_dir());
         command
     };
 
@@ -273,14 +268,19 @@ fn conan_program() -> Result<PathBuf, String> {
             String::from_utf8_lossy(&bin.stderr).trim()
         ));
     }
+    #[cfg(unix)]
     let bin_path = OsStr::from_bytes(bin.stdout.strip_suffix(b"\n").unwrap_or(&bin.stdout));
+    #[cfg(windows)]
+    let bin_path = std::str::from_utf8(&bin.stdout)
+        .map_err(|error| format!("{tool} executable directory is not UTF-8: {error}"))?
+        .trim_end_matches(['\r', '\n']);
     let directory = Path::new(bin_path);
     if !directory.is_absolute() {
         return Err(format!(
             "{tool} did not report an absolute executable directory: {directory:?}"
         ));
     }
-    let path = directory.join("conan");
+    let path = directory.join(if cfg!(windows) { "conan.exe" } else { "conan" });
     if !path.is_file() {
         ui::status("Installing", &format!("Conan 2 with {tool}"));
         let status = wait_for_conan(

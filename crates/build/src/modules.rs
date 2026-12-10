@@ -427,7 +427,8 @@ fn standard_manifest() -> Result<PathBuf, String> {
     // Older drivers can locate the manifest as a library file but do not
     // expose it through the dedicated driver query.
     let macros = Command::new(toolchain::host(Lang::Cpp))
-        .args(["-dM", "-E", "-x", "c++", "-include", "version", "/dev/null"])
+        .args(["-dM", "-E", "-x", "c++", "-include", "version", "-"])
+        .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("cannot query Clang's C++ standard library: {e}"))?;
     let macros = String::from_utf8_lossy(&macros.stdout);

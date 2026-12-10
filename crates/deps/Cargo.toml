@@ -8,5 +8,4 @@ description = "Dependency discovery and framework support for easypp"
 [dependencies]
 easypp-core.workspace = true
 quick-xml = "0.42"
-rustix.workspace = true
 serde_json.workspace = true

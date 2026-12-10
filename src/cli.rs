@@ -74,8 +74,8 @@ impl TryFrom<BuildArgs> for Options {
             options.jobs = jobs.get();
         }
         options.verbose = args.verbose;
-        options.cache = !args.no_cache;
-        options.sanitize = !args.no_sanitize;
+        options.cache &= !args.no_cache;
+        options.sanitize &= !args.no_sanitize;
         options.shared = matches!(args.linkage, Linkage::Shared);
         options.board = args.board;
         options.kernel_build = args

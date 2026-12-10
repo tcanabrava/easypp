@@ -139,6 +139,12 @@ pub struct Cache {
 
 impl Cache {
     /// Opens (or creates) `build_dir/easypp.db`.
+    #[cfg(windows)]
+    pub fn open(_: &Path) -> Result<Cache, String> {
+        Err("the persistent discovery cache is unavailable on Windows".into())
+    }
+
+    #[cfg(unix)]
     pub fn open(build_dir: &Path) -> Result<Cache, String> {
         use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
         use rustix::io::Errno;
@@ -190,6 +196,7 @@ impl Cache {
         }
     }
 
+    #[cfg(unix)]
     fn open_db(path: &Path, lock: File) -> Result<Cache, (String, File)> {
         let fail = |e: String, lock: File| Err((e, lock));
         let db = match block_on(turso::Builder::new_local(&path.to_string_lossy()).build()) {
@@ -450,6 +457,7 @@ impl Cache {
     }
 }
 
+#[cfg(unix)]
 fn remove_db_files(path: &Path) {
     for suffix in ["", "-wal", "-shm"] {
         let mut p = path.as_os_str().to_owned();
@@ -516,6 +524,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn refuses_linked_cache_paths_without_changing_their_targets() {
         use std::os::unix::fs::symlink;

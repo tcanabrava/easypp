@@ -109,7 +109,13 @@ pub const CPP_STD: &str = "-std=c++23";
 
 /// Where a target's executable ends up, relative to the project root.
 pub fn exe_path(opts: &Options, target: &Target) -> PathBuf {
-    opts.dir().join(target_key(target))
+    let mut path = opts.dir().join(target_key(target));
+    if cfg!(windows) {
+        let mut name = path.into_os_string();
+        name.push(".exe");
+        path = name.into();
+    }
+    path
 }
 
 /// A library or program with everything needed to build it, including the
@@ -391,9 +397,7 @@ impl<'a> BuildPlan<'a> {
         content.push('\n');
 
         // Older versions wrote it under build/, where a stale copy can confuse editors.
-        if let Ok(dir) = open_prune_root(Path::new(BUILD_DIR)) {
-            let _ = rustix::fs::unlinkat(&dir, COMPILE_DB, rustix::fs::AtFlags::empty());
-        }
+        let _ = generated::remove_file(&Path::new(BUILD_DIR).join(COMPILE_DB));
         if previous.as_deref() == Some(content.as_str()) {
             return Ok(None);
         }
@@ -841,11 +845,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
     };
     directories
         .into_iter()
-        .filter_map(|sub| {
-            let dir = opts.dir().join(sub);
-            let fd = open_prune_root(&dir).ok()?;
-            Some(prune_dir(&fd, &dir, &expected))
-        })
+        .map(|sub| prune_outputs(&opts.dir().join(sub), &expected))
         .sum()
 }
 
@@ -854,24 +854,52 @@ fn expect_compiled(expected: &mut HashSet<PathBuf>, output: PathBuf) {
     expected.insert(output);
 }
 
+#[cfg(unix)]
 const PRUNE_DIR_FLAGS: rustix::fs::OFlags = rustix::fs::OFlags::RDONLY
     .union(rustix::fs::OFlags::DIRECTORY)
     .union(rustix::fs::OFlags::NOFOLLOW)
     .union(rustix::fs::OFlags::CLOEXEC);
 
-/// Open every component separately so a redirected build directory is skipped.
-fn open_prune_root(path: &Path) -> rustix::io::Result<std::os::fd::OwnedFd> {
-    use rustix::fs::{Mode, open, openat};
-    let mut fd = open(".", PRUNE_DIR_FLAGS, Mode::empty())?;
-    for part in path.components() {
-        let std::path::Component::Normal(name) = part else {
-            return Err(rustix::io::Errno::INVAL);
-        };
-        fd = openat(&fd, name, PRUNE_DIR_FLAGS, Mode::empty())?;
-    }
-    Ok(fd)
+#[cfg(unix)]
+fn prune_outputs(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
+    generated::open_directory(dir, false).map_or(0, |fd| prune_dir(&fd, dir, expected))
 }
 
+#[cfg(windows)]
+fn prune_outputs(dir: &Path, expected: &HashSet<PathBuf>) -> usize {
+    if generated::check_directory(dir, false).is_err() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if generated::is_reparse_point(&metadata) {
+            continue;
+        }
+        if metadata.is_dir() {
+            removed += prune_outputs(&path, expected);
+            let _ = fs::remove_dir(&path);
+        } else {
+            let owner = if dir.ends_with(STAMPS_DIR) {
+                dir.parent().unwrap().join(entry.file_name())
+            } else {
+                path.clone()
+            };
+            if !expected.contains(&owner) && generated::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+#[cfg(unix)]
 /// Removes unexpected files under `dir` (recursively) and empty folders.
 fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, expected: &HashSet<PathBuf>) -> usize {
     use rustix::fs::{AtFlags, Dir, FileType, Mode, openat, statat, unlinkat};
@@ -1510,7 +1538,7 @@ fn prepare_outputs(output: &Path, additional_outputs: &[PathBuf]) -> Result<(), 
         .map(|path| path.parent().unwrap())
         .collect::<BTreeSet<_>>();
     for parent in parents {
-        generated::open_directory(parent, true)
+        generated::ensure_directory(parent)
             .map_err(|e| format!("cannot prepare output directory {}: {e}", parent.display()))?;
     }
     // Invalidate the stamp first. Remove old outputs so they cannot mask a missing
@@ -1519,14 +1547,9 @@ fn prepare_outputs(output: &Path, additional_outputs: &[PathBuf]) -> Result<(), 
         .chain(std::iter::once(output))
         .chain(additional_outputs.iter().map(PathBuf::as_path))
     {
-        let parent = generated::open_directory(path.parent().unwrap(), false)
-            .map_err(|e| format!("cannot open output directory for {}: {e}", path.display()))?;
-        match rustix::fs::unlinkat(
-            &parent,
-            path.file_name().unwrap(),
-            rustix::fs::AtFlags::empty(),
-        ) {
-            Ok(()) | Err(rustix::io::Errno::NOENT) => (),
+        match generated::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("cannot remove {}: {e}", path.display())),
         }
     }

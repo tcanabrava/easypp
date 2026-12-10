@@ -14,6 +14,10 @@ easypp test
 [Build your first project](docs/getting-started.md#your-first-assignment) ·
 [Browse the examples](examples/)
 
+macOS with Apple Clang and Windows with MSYS2 UCRT64 GCC have experimental
+support for the basic C and C++ workflow. See the
+[toolchain setup](docs/development.md#experimental-macos-and-windows-support).
+
 ## External libraries
 
 Include a library's header and easypp looks up the compiler and linker flags

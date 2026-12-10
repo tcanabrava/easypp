@@ -750,7 +750,10 @@ impl System {
         if deps.is_empty() {
             return Vec::new();
         }
-        let mut all = vec!["-Wl,--as-needed".to_string()];
+        let mut all = Vec::new();
+        if cfg!(target_os = "linux") {
+            all.push("-Wl,--as-needed".into());
+        }
         for dep in deps {
             match dep {
                 SysDep::Pkg(name) => {
@@ -1024,7 +1027,7 @@ fn compiler_lib_dirs(driver: &str, flags: &[String]) -> Vec<PathBuf> {
     output
         .lines()
         .find_map(|line| line.strip_prefix("libraries: ="))
-        .map(|dirs| existing(dirs.split(':').map(PathBuf::from)))
+        .map(|dirs| existing(std::env::split_paths(dirs)))
         .unwrap_or_default()
 }
 

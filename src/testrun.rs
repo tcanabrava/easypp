@@ -2,12 +2,17 @@
 //! for the ones that fail.
 
 use easypp_core::{cross, parallel, ui};
+#[cfg(unix)]
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+#[cfg(unix)]
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsFd;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -185,15 +190,17 @@ impl ResultFile {
             )),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let directory = path.parent().ok_or("test results need a file path")?;
-                let staged = tempfile::Builder::new()
-                    .permissions(std::fs::Permissions::from_mode(0o666))
-                    .tempfile_in(directory)
-                    .map_err(|error| {
-                        format!(
-                            "cannot prepare test results file {}: {error}",
-                            path.display()
-                        )
-                    })?;
+                let mut builder = tempfile::Builder::new();
+                #[cfg(unix)]
+                builder.permissions(std::fs::Permissions::from_mode(0o666));
+                #[cfg(windows)]
+                builder.prefix(".easypp-test-results-");
+                let staged = builder.tempfile_in(directory).map_err(|error| {
+                    format!(
+                        "cannot prepare test results file {}: {error}",
+                        path.display()
+                    )
+                })?;
                 Ok(Self {
                     path,
                     staged,
@@ -238,7 +245,7 @@ impl ResultFile {
             .map(|result| {
                 let (outcome, exit_code, signal) = match &result.outcome {
                     Outcome::Passed => ("passed", Some(0), None),
-                    Outcome::Failed(status) => ("failed", status.code(), status.signal()),
+                    Outcome::Failed(status) => ("failed", status.code(), exit_signal(*status)),
                     Outcome::TimedOut => ("timed_out", None, None),
                     Outcome::Interrupted => ("interrupted", None, None),
                     Outcome::Error(_) => ("error", None, None),
@@ -383,6 +390,7 @@ pub fn run(
     Ok(suite)
 }
 
+#[cfg(unix)]
 fn run_one(
     test: &Test,
     args: &[String],
@@ -493,6 +501,117 @@ fn run_one(
     }
 }
 
+#[cfg(windows)]
+fn run_one(
+    test: &Test,
+    args: &[String],
+    root: &Path,
+    timeout: Duration,
+    cross: Option<&cross::Target>,
+    interrupted: &AtomicBool,
+) -> Result {
+    let start = Instant::now();
+    let (mut out, mut err) = (Capture::default(), Capture::default());
+    let outcome = cross::command(cross, &test.exe)
+        .and_then(|mut command| {
+            let mut child = command
+                .args(args)
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|error| format!("cannot run {}: {error}", test.exe.display()))?;
+            let mut stdout = child.stdout.take().expect("piped stdout");
+            let mut stderr = child.stderr.take().expect("piped stderr");
+            let mut drain = || {
+                out.drain_with(|buffer| read_pipe(&mut stdout, buffer))?;
+                err.drain_with(|buffer| read_pipe(&mut stderr, buffer))
+            };
+            let outcome = (|| {
+                loop {
+                    drain()?;
+                    if let Some(status) = child.try_wait()? {
+                        return Ok(if status.success() {
+                            Outcome::Passed
+                        } else {
+                            Outcome::Failed(status)
+                        });
+                    }
+                    let stopped = if interrupted.load(Ordering::Relaxed) {
+                        Some(Outcome::Interrupted)
+                    } else if start.elapsed() >= timeout {
+                        Some(Outcome::TimedOut)
+                    } else {
+                        None
+                    };
+                    if let Some(stopped) = stopped {
+                        child
+                            .kill()
+                            .or_else(|error| child.try_wait()?.map(|_| ()).ok_or(error))?;
+                        child.wait()?;
+                        return Ok(stopped);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            })();
+            if outcome.is_err() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            let outcome = outcome.and_then(|outcome| {
+                drain()?;
+                Ok(outcome)
+            });
+            outcome.map_err(|error: io::Error| format!("cannot supervise {}: {error}", test.name))
+        })
+        .unwrap_or_else(Outcome::Error);
+    let mut output = Vec::new();
+    if !matches!(outcome, Outcome::Passed) {
+        out.append_to(&mut output, "stdout");
+        err.append_to(&mut output, "stderr");
+    }
+    Result {
+        name: test.name.clone(),
+        outcome,
+        output,
+        took: start.elapsed(),
+    }
+}
+
+#[cfg(windows)]
+fn read_pipe(
+    pipe: &mut (impl Read + std::os::windows::io::AsRawHandle),
+    buffer: &mut [u8],
+) -> io::Result<usize> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::ERROR_BROKEN_PIPE;
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+    let mut available = 0;
+    // SAFETY: The handle belongs to the live pipe. Only the available byte count is requested.
+    let ok = unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut available,
+            null_mut(),
+        )
+    };
+    if ok == 0 {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) {
+            Ok(0)
+        } else {
+            Err(error)
+        };
+    }
+    let count = buffer.len().min(available as usize);
+    pipe.read(&mut buffer[..count])
+}
+
+#[cfg(unix)]
 fn nonblocking(pipe: &impl AsFd) -> io::Result<()> {
     fcntl_setfl(pipe, fcntl_getfl(pipe)? | OFlags::NONBLOCK)?;
     Ok(())
@@ -505,11 +624,19 @@ struct Capture {
 }
 
 impl Capture {
+    #[cfg(unix)]
     fn drain(&mut self, pipe: &mut impl Read) -> io::Result<()> {
+        self.drain_with(|buffer| pipe.read(buffer))
+    }
+
+    fn drain_with(
+        &mut self,
+        mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    ) -> io::Result<()> {
         let mut buffer = [0; 8192];
         // A continuously writing child must leave time for the deadline check.
         for _ in 0..16 {
-            match pipe.read(&mut buffer) {
+            match read(&mut buffer) {
                 Ok(0) => break,
                 Ok(n) => {
                     let keep = n.min(OUTPUT_LIMIT - self.bytes.len());
@@ -534,12 +661,19 @@ impl Capture {
     }
 }
 
+#[cfg(unix)]
+fn exit_signal(status: ExitStatus) -> Option<i32> {
+    status.signal()
+}
+
+#[cfg(windows)]
+fn exit_signal(_: ExitStatus) -> Option<i32> {
+    None
+}
+
 pub fn describe(status: ExitStatus) -> String {
-    #[cfg(unix)]
-    {
-        if let Some(signal) = status.signal() {
-            return format!("killed by signal {signal}");
-        }
+    if let Some(signal) = exit_signal(status) {
+        return format!("killed by signal {signal}");
     }
     match status.code() {
         Some(code) => format!("exit code {code}"),
@@ -547,7 +681,7 @@ pub fn describe(status: ExitStatus) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
