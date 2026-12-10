@@ -6,6 +6,7 @@
 //! the inputs come from the depfile clang writes (`-MD`), so editing a
 //! header rebuilds everything that includes it.
 
+mod archive;
 mod compile;
 mod plan;
 
@@ -189,29 +190,15 @@ fn build_targets(
             ),
     )?;
 
-    // 3. Build libraries with dependencies before dependents.
-    let ar = if process::in_path("llvm-ar") {
-        "llvm-ar"
+    // 3. Produce the project libraries.
+    if opts.shared {
+        for name in &project.lib_order {
+            if libs[name.as_str()].produces_library(opts) {
+                link_shared_library(project, opts, &plan, name)?;
+            }
+        }
     } else {
-        "ar"
-    };
-    for name in &project.lib_order {
-        let lib = &libs[name.as_str()];
-        if !lib.produces_library(opts) {
-            continue;
-        }
-        if opts.shared {
-            link_shared_library(project, opts, &plan, name)?;
-            continue;
-        }
-        let archive = archive_path(opts, name);
-        let objects: Vec<PathBuf> = lib.sources.iter().map(|s| object_path(opts, s)).collect();
-        let mut cmd = vec![ar.to_string(), "rcs".into(), path_str(&archive)];
-        cmd.extend(objects.iter().map(|o| path_str(o)));
-        if !up_to_date(&archive, &cmd, &objects) {
-            ui::status("Archiving", &format!("lib{name}.a"));
-            run_step(&archive, &[], &cmd, opts, Step::Archive)?;
-        }
+        archive::build(&plan)?;
     }
 
     // 4. Link executables against the libraries they (transitively) include,

@@ -282,3 +282,74 @@ exec clang "$@"
     assert_eq!(run("42", "-DOPTION=2", &[]), 9);
     assert_eq!(run("42", "-DOPTION=2", &[]), 9);
 }
+
+#[test]
+fn static_archives_can_run_concurrently_before_linking() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("parallel-archives");
+    p.write("src/libs/base/base.h", "int base(void);\n")
+        .write(
+            "src/libs/base/base.c",
+            "#include \"base.h\"\nint base(void) { return 41; }\n",
+        )
+        .write("src/libs/derived/derived.h", "int derived(void);\n")
+        .write(
+            "src/libs/derived/derived.c",
+            "#include \"derived.h\"\n#include \"base/base.h\"\nint derived(void) { return base() + 1; }\n",
+        )
+        .write(
+            "src/bin/main.c",
+            "#include \"derived/derived.h\"\nint main(void) { return derived() != 42; }\n",
+        );
+
+    let archiver = easypp_core::process::executable_in_path("llvm-ar")
+        .or_else(|| easypp_core::process::executable_in_path("ar"))
+        .unwrap();
+    p.write(
+        "tools/llvm-ar",
+        r#"#!/bin/sh
+if mkdir archive-active 2>/dev/null; then
+    tries=0
+    while [ ! -f archives-overlapped ] && [ "$tries" -lt 100 ]; do
+        sleep 0.02
+        tries=$((tries + 1))
+    done
+    rmdir archive-active
+else
+    touch archives-overlapped
+fi
+exec "$ARCHIVER" "$@"
+"#,
+    );
+    fs::set_permissions(
+        p.dir.join("tools/llvm-ar"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = || {
+        let out = Command::new(easypp())
+            .args(["run", "--release", "-j2"])
+            .current_dir(&p.dir)
+            .env("ARCHIVER", &archiver)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+
+    let first = run();
+    assert!(p.exists("archives-overlapped"), "{first}");
+    assert!(first.contains("Linking build/release/bin/main"), "{first}");
+    let warm = run();
+    assert!(
+        !warm.contains("Archiving") && !warm.contains("Linking"),
+        "{warm}"
+    );
+}
