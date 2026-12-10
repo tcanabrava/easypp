@@ -1218,7 +1218,17 @@ fn run_command(
                 .collect::<Vec<_>>();
             eprintln!("{program} {}", args.join(" "));
         }
-        command.output()
+        let program = command.get_program().to_string_lossy().into_owned();
+        process::output_with_progress(&mut command, |elapsed| {
+            ui::status(
+                "Waiting",
+                &format!(
+                    "{program} is still producing {} ({} s elapsed)",
+                    output.display(),
+                    elapsed.as_secs()
+                ),
+            );
+        })
     };
 
     prepare_outputs(output, additional_outputs)?;

@@ -1997,7 +1997,7 @@ for arg do
     if [ "$arg" = -c ]; then
         : >compiler-started
         tries=0
-        while [ ! -e compiler-release ] && [ "$tries" -lt 500 ]; do
+        while [ ! -e compiler-release ] && [ "$tries" -lt 1500 ]; do
             sleep .02
             tries=$((tries + 1))
         done
@@ -2023,7 +2023,12 @@ exec "$REAL_CLANG" "$@"
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !p.exists("compiler-started")
+    let compiler_reported_progress = || {
+        fs::read_to_string(p.dir.join("interrupted.log"))
+            .unwrap_or_default()
+            .contains("still producing build/release/obj/bin/hello.c.o")
+    };
+    while !compiler_reported_progress()
         && build.try_wait().unwrap().is_none()
         && Instant::now() < deadline
     {
@@ -2035,7 +2040,7 @@ exec "$REAL_CLANG" "$@"
     let acquired = competing_writer.try_lock();
     p.write("compiler-release", "");
     assert!(
-        p.exists("compiler-started"),
+        p.exists("compiler-started") && compiler_reported_progress(),
         "{}",
         fs::read_to_string(p.dir.join("interrupted.log")).unwrap()
     );

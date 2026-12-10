@@ -1,7 +1,7 @@
 //! Report slow cluster commands without putting a deadline on them.
 
-use std::io::{self, Read, Seek};
-use std::process::{Command, Output, Stdio};
+use std::io;
+use std::process::{Command, Output};
 use std::time::Duration;
 
 pub(super) use easypp_core::process::{PROGRESS_INTERVAL as INTERVAL, wait_with_progress as wait};
@@ -14,27 +14,7 @@ pub(super) fn report(context: &str, elapsed: Duration) {
 }
 
 pub(super) fn output(command: &mut Command, context: &str) -> io::Result<Output> {
-    // Files keep both output streams separate and avoid filling a pipe while
-    // the parent waits. The default capture still works if no temp file is available.
-    let (Ok(mut stdout), Ok(mut stderr)) = (tempfile::tempfile(), tempfile::tempfile()) else {
-        return command.output();
-    };
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(stdout.try_clone()?)
-        .stderr(stderr.try_clone()?)
-        .spawn()?;
-    let status = wait(&mut child, INTERVAL, |elapsed| report(context, elapsed))?;
-    let mut output = Output {
-        status,
-        stdout: Vec::new(),
-        stderr: Vec::new(),
-    };
-    stdout.rewind()?;
-    stderr.rewind()?;
-    stdout.read_to_end(&mut output.stdout)?;
-    stderr.read_to_end(&mut output.stderr)?;
-    Ok(output)
+    easypp_core::process::output_with_progress(command, |elapsed| report(context, elapsed))
 }
 
 #[cfg(test)]

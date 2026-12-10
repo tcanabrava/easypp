@@ -2,6 +2,10 @@
 
 [Documentation index](README.md)
 
+When a build command takes more than 10 seconds, easypp reports the tool,
+the file it is producing, and the elapsed time. Compiler and linker
+diagnostics stay grouped with the command that produced them.
+
 ## How it works
 
 - **Libraries**: every folder in `src/libs/` is a library made of its source

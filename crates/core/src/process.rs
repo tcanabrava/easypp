@@ -1,9 +1,9 @@
 //! Executable lookup and metadata used to invalidate cached build state.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
@@ -27,6 +27,33 @@ pub fn wait_with_progress(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Capture output while reporting progress. Files keep both output streams
+/// separate without filling a pipe while the parent waits.
+pub fn output_with_progress(
+    command: &mut Command,
+    progress: impl FnMut(Duration),
+) -> io::Result<Output> {
+    let (Ok(mut stdout), Ok(mut stderr)) = (tempfile::tempfile(), tempfile::tempfile()) else {
+        return command.output();
+    };
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?)
+        .spawn()?;
+    let status = wait_with_progress(&mut child, PROGRESS_INTERVAL, progress)?;
+    let mut output = Output {
+        status,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    };
+    stdout.rewind()?;
+    stderr.rewind()?;
+    stdout.read_to_end(&mut output.stdout)?;
+    stderr.read_to_end(&mut output.stderr)?;
+    Ok(output)
 }
 
 pub fn in_path(program: &str) -> bool {
