@@ -8,6 +8,13 @@ fn doctor_checks_the_toolchain_inside_and_outside_projects() {
     assert!(!standalone.exists("build"));
 
     let project = Project::new("doctor");
+    project
+        .write("src/bin/config.h", "#define VALUE 42\n")
+        .write(
+            "src/bin/hello.cpp",
+            "#define CONFIG_HEADER \"config.h\"\n#include CONFIG_HEADER\n\
+             int main() { return VALUE != 42; }\n",
+        );
     let report = project.ok(&["doctor"]);
     assert!(
         report.contains("C++23 standard library and linker"),

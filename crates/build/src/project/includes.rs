@@ -1,12 +1,10 @@
 //! Lightweight include discovery with compiler expansion for macro includes.
 
-use super::{HeaderCheck, Library};
-use crate::{builder, cache::IncludeIndex, modules::Modules};
+use super::{HeaderCheck, Library, include_probe::IncludeProbe};
+use crate::{cache::IncludeIndex, modules::Modules};
 use easypp_core::{
-    depfile,
     layout::LIBS_DIR,
-    options::Options,
-    source::{DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, include_target, include_tokens},
+    source::{DEFINES_MAIN, MACRO_INCLUDE, MOC_MARKER, include_target, include_tokens},
     ui,
 };
 use easypp_deps::system::System;
@@ -247,62 +245,4 @@ pub(super) struct Scan {
     pub(super) moc: Vec<PathBuf>,
     /// One of its own files defines main().
     pub(super) defines_main: bool,
-}
-
-pub(super) struct IncludeProbe<'a> {
-    opts: &'a Options,
-    system: &'a System,
-    system_includes: &'a [PathBuf],
-}
-
-impl<'a> IncludeProbe<'a> {
-    pub(super) fn new(
-        opts: &'a Options,
-        system: &'a System,
-        system_includes: &'a [PathBuf],
-    ) -> Self {
-        Self {
-            opts,
-            system,
-            system_includes,
-        }
-    }
-
-    fn headers<'s>(
-        &self,
-        sources: impl Iterator<Item = &'s Path>,
-        includes: &BTreeSet<String>,
-    ) -> HashSet<PathBuf> {
-        let dependencies = includes
-            .iter()
-            .filter_map(|header| self.system.resolve(header))
-            .collect();
-        let flags = self.system.compile_flags(&dependencies);
-        sources
-            .filter(|src| matches!(Lang::of(src), Some(Lang::C | Lang::Cpp)))
-            .flat_map(|src| self.dependencies(src, &flags))
-            .collect()
-    }
-
-    fn dependencies(&self, src: &Path, flags: &[String]) -> Vec<PathBuf> {
-        let args = builder::source_flags(self.opts, src, self.system_includes, flags);
-        let mut command = self.opts.build_command(&args[0]);
-        // Keep probing when an include is missing, for example before a UI
-        // header has been generated. Missing paths cannot name a project owner.
-        let output = command
-            .args(&args[1..])
-            .args(["-M", "-MG", "-MT", "easypp", "-MF", "-"])
-            .arg(src)
-            .output();
-        let Ok(output) = output else {
-            return Vec::new();
-        };
-        if !output.status.success() {
-            return Vec::new();
-        }
-        depfile::paths(&String::from_utf8_lossy(&output.stdout))
-            .into_iter()
-            .filter_map(|path| fs::canonicalize(path).ok())
-            .collect()
-    }
 }

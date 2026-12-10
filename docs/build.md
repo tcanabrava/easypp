@@ -16,8 +16,10 @@ diagnostics stay grouped with the command that produced them.
   `static_lib1` includes from other libraries, in the right static-link order.
   Circular dependencies between libraries are reported as errors.
   For macro-based includes, easypp asks the C or C++ compiler which project
-  headers the macro selects. Use literal includes to discover external
-  packages whose compiler flags are needed to find their headers.
+  headers the macro selects. The probes run in parallel up to the build's job
+  limit, and later builds reuse results while the inputs are current. Use
+  literal includes to discover external packages whose compiler flags are needed
+  to find their headers.
 - **Include paths**: only `src/libs` is on the include path, so a library's
   header is always written with its folder: `#include "static_lib1/lib1_header.hpp"`.
   Inside a library, its own headers can be included as `"lib1_header.hpp"`

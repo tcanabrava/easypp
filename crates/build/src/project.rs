@@ -11,9 +11,10 @@
 //!         tests/          one test executable per file (or per sub-folder)
 //! ```
 
+mod include_probe;
 mod includes;
 
-use self::includes::{IncludeProbe, Resolver};
+use self::{include_probe::IncludeProbe, includes::Resolver};
 use crate::cache::Cache;
 use easypp_core::{
     layout::{
@@ -290,7 +291,7 @@ fn discover(
         // Vendored example programs are not part of the library.
         lib.sources.retain(|s| !resolver.defines_main(s));
     }
-    let includes = IncludeProbe::new(opts, &system, &system_includes);
+    let includes = IncludeProbe::new(opts, &system, &system_includes, cache.is_some());
     let mut scan_flags = HashMap::new();
     let modules = crate::modules::Modules::discover(
         libs.values()
@@ -448,6 +449,8 @@ fn discover(
     } else {
         Vec::new()
     };
+
+    includes.save();
 
     if let Some(c) = cache
         && let Err(e) = c.save(&system, resolver.into_index())

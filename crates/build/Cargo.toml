@@ -8,6 +8,7 @@ description = "Project discovery and incremental native builds for easypp"
 [dependencies]
 easypp-core.workspace = true
 easypp-deps.workspace = true
+serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 turso = { version = "0.8.3", default-features = false }
 

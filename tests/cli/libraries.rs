@@ -200,3 +200,85 @@ fn expands_macro_includes_for_rebuilds_and_project_library_discovery() {
     let unix = p.ok(&["run", "chooser", "--release"]);
     assert!(unix.lines().any(|line| line == "17"), "{unix}");
 }
+
+#[test]
+fn caches_macro_probes_and_invalidates_changed_inputs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("cached-macro-includes");
+    p.write(
+        "compiler",
+        r#"#!/bin/sh
+for arg in "$@"; do
+    [ "$arg" = -M ] || continue
+    echo probe >> probes
+    if mkdir probe-active 2>/dev/null; then
+        tries=0
+        while [ ! -f probes-overlapped ] && [ "$tries" -lt 100 ]; do
+            sleep 0.02
+            tries=$((tries + 1))
+        done
+        rmdir probe-active
+    else
+        touch probes-overlapped
+    fi
+    break
+done
+exec clang "$@"
+"#,
+    );
+    fs::set_permissions(p.dir.join("compiler"), fs::Permissions::from_mode(0o755)).unwrap();
+    p.write(
+        "src/bin/demo/main.c",
+        "#include \"select.h\"\n#include <stdio.h>\n\
+         int main(void) { printf(\"%d\\n\", driver()); }\n",
+    );
+    p.write(
+        "src/bin/demo/select.h",
+        "#if __has_include(\"optional.h\")\n#define DRIVER \"new/driver.h\"\n\
+         #else\n#define DRIVER \"old/driver.h\"\n#endif\n#include DRIVER\n",
+    );
+    p.write(
+        "src/bin/demo/other.c",
+        "#define VALUE_HEADER \"value.h\"\n#include VALUE_HEADER\nint value(void) { return VALUE; }\n",
+    )
+    .write("src/bin/demo/value.h", "#define VALUE 1\n");
+    for (name, value) in [("old", 17), ("new", 42)] {
+        p.write(&format!("src/libs/{name}/driver.h"), "int driver(void);\n");
+        p.write(
+            &format!("src/libs/{name}/driver.c"),
+            &format!("int driver(void) {{ return {value}; }}\n"),
+        );
+    }
+
+    let run = |expected: &str, flags, extra: &[&str]| {
+        let out = Command::new(easypp())
+            .args(["run", "demo", "--release", "-j4"])
+            .args(extra)
+            .current_dir(&p.dir)
+            .env("CC", p.dir.join("compiler"))
+            .env("CFLAGS", flags)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+        fs::read_to_string(p.dir.join("probes"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+
+    assert_eq!(run("17", "-DOPTION=1", &[]), 2);
+    assert!(p.exists("probes-overlapped"));
+    assert_eq!(run("17", "-DOPTION=1", &[]), 2);
+    assert_eq!(run("17", "-DOPTION=1", &["--no-cache"]), 4);
+    p.write("src/bin/demo/value.h", "#define VALUE 2\n");
+    assert_eq!(run("17", "-DOPTION=1", &[]), 5);
+    assert_eq!(run("17", "-DOPTION=1", &[]), 5);
+
+    p.write("src/bin/demo/optional.h", "");
+    assert_eq!(run("42", "-DOPTION=1", &[]), 7);
+    assert_eq!(run("42", "-DOPTION=1", &[]), 7);
+    assert_eq!(run("42", "-DOPTION=2", &[]), 9);
+    assert_eq!(run("42", "-DOPTION=2", &[]), 9);
+}
