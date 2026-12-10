@@ -247,6 +247,9 @@ CUDA projects currently use static linkage.
 With pkg-config and Clang installed, add a dependency from the project directory.
 Easypp uses Conan 2 on PATH or installs it for your user with pipx or uv.
 If no default Conan profile exists, easypp detects a local Clang profile.
+If setup or dependency installation takes more than 10 seconds, easypp
+prints the current operation and elapsed time. Conan's output continues to
+stream while easypp waits.
 
 ```sh
 easypp deps add zlib/1.3.1 --release

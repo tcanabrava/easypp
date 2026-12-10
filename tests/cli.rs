@@ -3239,6 +3239,10 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 [ "$lock_seen" = 1 ]
+if [ -f slow-install ]; then
+    printf 'Conan fixture is building\n'
+    sleep 11
+fi
 if [ -f edit-manifest ]; then
     printf '[requires]\nfixture/4\n' >conanfile.txt
     [ "$(cat "$recipe")" = "$(printf '[requires]\nfixture/3')" ]
@@ -3263,6 +3267,7 @@ printf 'install\n' >>conan-calls
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", text(&out));
+        out
     };
     let calls = || {
         fs::read_to_string(p.dir.join("conan-calls"))
@@ -3270,9 +3275,18 @@ printf 'install\n' >>conan-calls
             .lines()
             .count()
     };
-    build();
+    p.write("slow-install", "");
+    let first = build();
+    assert!(String::from_utf8_lossy(&first.stdout).contains("Conan fixture is building"));
+    let diagnostics = text(&first);
+    assert!(
+        diagnostics.contains("Conan: still waiting for dependency installation for release"),
+        "{diagnostics}"
+    );
+    p.remove("slow-install");
     assert_eq!(calls(), 1);
-    build();
+    let cached = build();
+    assert!(!text(&cached).contains("Conan: still waiting"));
     assert_eq!(calls(), 1);
     p.write("conanfile.txt", "[requires]\nfixture/2\n");
     build();

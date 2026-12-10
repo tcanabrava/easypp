@@ -1,36 +1,16 @@
 //! Report slow cluster commands without putting a deadline on them.
 
 use std::io::{self, Read, Seek};
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
-pub(super) const INTERVAL: Duration = Duration::from_secs(10);
+pub(super) use easypp_core::process::{PROGRESS_INTERVAL as INTERVAL, wait_with_progress as wait};
 
 pub(super) fn report(context: &str, elapsed: Duration) {
     eprintln!(
         "HPC: still waiting for {context} ({} s elapsed). Shared storage can slow cluster commands.",
         elapsed.as_secs()
     );
-}
-
-pub(super) fn wait(
-    child: &mut Child,
-    interval: Duration,
-    mut progress: impl FnMut(Duration),
-) -> io::Result<ExitStatus> {
-    let start = Instant::now();
-    let mut next = interval;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
-        let elapsed = start.elapsed();
-        if elapsed >= next {
-            progress(elapsed);
-            next = elapsed + interval;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 pub(super) fn output(command: &mut Command, context: &str) -> io::Result<Output> {

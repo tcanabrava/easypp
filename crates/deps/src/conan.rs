@@ -2,13 +2,23 @@
 use easypp_core::{layout::BUILD_DIR, options::Options, process, source::Lang, toolchain, ui};
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::sync::OnceLock;
 
 static PACKAGE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+fn wait_for_conan(command: &mut Command, operation: &str) -> io::Result<ExitStatus> {
+    let mut child = command.spawn()?;
+    process::wait_with_progress(&mut child, process::PROGRESS_INTERVAL, |elapsed| {
+        eprintln!(
+            "Conan: still waiting for {operation} ({} s elapsed).",
+            elapsed.as_secs()
+        );
+    })
+}
 
 pub fn configure(root: &Path, opts: &Options) {
     let _ = PACKAGE_DIR.set(root.join(BUILD_DIR).join("conan").join(opts.profile()));
@@ -242,11 +252,11 @@ fn conan_program() -> Result<PathBuf, String> {
     let path = directory.join("conan");
     if !path.is_file() {
         ui::status("Installing", &format!("Conan 2 with {tool}"));
-        let status = bootstrap()
-            .args(install_args)
-            .arg("conan>=2,<3")
-            .status()
-            .map_err(|e| format!("cannot run {tool}: {e}"))?;
+        let status = wait_for_conan(
+            bootstrap().args(install_args).arg("conan>=2,<3"),
+            &format!("{tool} to install Conan 2"),
+        )
+        .map_err(|e| format!("cannot run {tool}: {e}"))?;
         if !status.success() || !path.is_file() {
             return Err(format!(
                 "{tool} could not install Conan 2 at {} ({status})",
@@ -275,14 +285,15 @@ fn fallback_profile(
 
     let profile = staging.join("easypp.profile");
     ui::status("Detecting", "a Conan profile for the selected compilers");
-    let status = opts
-        .build_command(conan)
-        .args(["profile", "detect", "--name"])
-        .arg(&profile)
-        .env("CC", toolchain::host(Lang::C))
-        .env("CXX", toolchain::host(Lang::Cpp))
-        .status()
-        .map_err(|e| format!("cannot detect the Conan profile: {e}"))?;
+    let status = wait_for_conan(
+        opts.build_command(conan)
+            .args(["profile", "detect", "--name"])
+            .arg(&profile)
+            .env("CC", toolchain::host(Lang::C))
+            .env("CXX", toolchain::host(Lang::Cpp)),
+        "profile detection for the selected compilers",
+    )
+    .map_err(|e| format!("cannot detect the Conan profile: {e}"))?;
     if !status.success() {
         return Err(format!("cannot detect the Conan profile ({status})"));
     }
@@ -362,16 +373,18 @@ fn install_into(
     if !section_lines(&recipe, "generators").any(|line| line.trim() == "PkgConfigDeps") {
         command.args(["-g", "PkgConfigDeps"]);
     }
-    let status = command
-        .args([
-            "-s:h",
-            &format!("build_type={build_type}"),
-            "--output-folder",
-        ])
-        .arg(&output)
-        .args(flags)
-        .status()
-        .map_err(|e| format!("cannot run Conan 2: {e}"))?;
+    let status = wait_for_conan(
+        command
+            .args([
+                "-s:h",
+                &format!("build_type={build_type}"),
+                "--output-folder",
+            ])
+            .arg(&output)
+            .args(flags),
+        &format!("dependency installation for {}", opts.profile()),
+    )
+    .map_err(|e| format!("cannot run Conan 2: {e}"))?;
     if !status.success() {
         return Err(format!("conan install failed ({status})"));
     }

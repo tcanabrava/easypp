@@ -1,7 +1,33 @@
 //! Executable lookup and metadata used to invalidate cached build state.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Child, ExitStatus};
+use std::time::{Duration, Instant};
+
+pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Wait for a child to exit and report elapsed time at regular intervals.
+pub fn wait_with_progress(
+    child: &mut Child,
+    interval: Duration,
+    mut progress: impl FnMut(Duration),
+) -> io::Result<ExitStatus> {
+    let start = Instant::now();
+    let mut next = interval;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= next {
+            progress(elapsed);
+            next = elapsed + interval;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 
 pub fn in_path(program: &str) -> bool {
     find_in_path(program).is_some()
