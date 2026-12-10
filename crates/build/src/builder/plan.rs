@@ -1,7 +1,8 @@
 //! Build inputs, code generation, and the editor compilation database.
 
 use super::compile::{base_includes, compile_command, compile_header_units, compile_units};
-use super::{Job, object_path, path_str, run_jobs, up_to_date};
+use super::jobs::{Job, run_jobs};
+use super::{object_path, path_str, up_to_date};
 use crate::project::{Kind, Project, Target};
 use easypp_core::{
     generated,

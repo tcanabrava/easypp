@@ -8,6 +8,7 @@
 
 mod archive;
 mod compile;
+mod jobs;
 mod plan;
 
 pub(crate) use self::compile::source_flags;
@@ -19,8 +20,7 @@ use self::plan::{Component, run_codegen, target_key};
 use crate::hints;
 use crate::project::{Project, Target};
 use easypp_core::{
-    generated, layout::ExecutableSelection, options::Options, parallel, process, source::Lang,
-    toolchain, ui,
+    generated, layout::ExecutableSelection, options::Options, process, source::Lang, toolchain, ui,
 };
 use easypp_deps::{qt, system::SysDep};
 use std::collections::{BTreeSet, HashSet};
@@ -30,8 +30,6 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime};
 
 const STAMPS_DIR: &str = ".easypp-stamps";
@@ -633,85 +631,6 @@ fn prune_dir(fd: &std::os::fd::OwnedFd, dir: &Path, expected: &HashSet<PathBuf>)
         }
     }
     removed
-}
-
-/// Waits for a phase to finish before checking the next phase's inputs.
-/// A compilation or code generator with one primary output.
-struct Job {
-    verb: &'static str,
-    label: String,
-    output: PathBuf,
-    additional_outputs: Vec<PathBuf>,
-    cmd: Vec<String>,
-    /// Compiler jobs get colour diagnostics.
-    compiler: bool,
-}
-
-/// Runs jobs in parallel; stops handing out work after the first failure.
-fn run_jobs(jobs: Vec<Job>, opts: &Options, project: &Project) -> Result<(), String> {
-    if jobs.is_empty() {
-        return Ok(());
-    }
-    let compiling = jobs[0].compiler;
-    let failures = AtomicUsize::new(0);
-    let job_error: Mutex<Option<String>> = Mutex::new(None);
-    let failed_output: Mutex<String> = Mutex::new(String::new());
-
-    parallel::for_each_while(
-        jobs.into_iter(),
-        opts.jobs,
-        || failures.load(Ordering::Relaxed) == 0,
-        |job| {
-            ui::status(job.verb, &job.label);
-            let execute = || {
-                let out = run_command(
-                    &job.output,
-                    &job.additional_outputs,
-                    &job.cmd,
-                    opts,
-                    job.compiler,
-                )?;
-                let mut err = std::io::stderr().lock();
-                let _ = err.write_all(&out.stdout);
-                let _ = err.write_all(&out.stderr);
-                drop(err);
-                if !out.status.success() {
-                    failures.fetch_add(1, Ordering::Relaxed);
-                    failed_output
-                        .lock()
-                        .unwrap()
-                        .push_str(&String::from_utf8_lossy(&out.stderr));
-                    return Ok(());
-                }
-                record_outputs(&job.output, &job.additional_outputs, &job.cmd)
-            };
-            if let Err(e) = execute() {
-                failures.fetch_add(1, Ordering::Relaxed);
-                job_error.lock().unwrap().get_or_insert(e);
-            }
-        },
-    );
-
-    if let Some(e) = job_error.into_inner().unwrap() {
-        return Err(e);
-    }
-    if compiling {
-        let diagnostics = failed_output.into_inner().unwrap();
-        if project.cuda.is_some()
-            && let Some(hint) = crate::cuda::host_compiler_hint(&diagnostics)
-        {
-            ui::help(hint);
-        }
-        for hint in hints::compile(project, &diagnostics) {
-            ui::help(&hint);
-        }
-    }
-    let what = if compiling { "compile" } else { "be generated" };
-    match failures.into_inner() {
-        0 => Ok(()),
-        1 => Err(format!("a file failed to {what}; fix the errors above")),
-        n => Err(format!("{n} files failed to {what}; fix the errors above")),
-    }
 }
 
 pub enum Step<'a> {

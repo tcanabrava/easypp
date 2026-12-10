@@ -39,7 +39,6 @@ pub struct Modules {
 
 #[derive(Default, Debug)]
 pub struct Plan {
-    pub depth: usize,
     pub imports: BTreeSet<String>,
 }
 
@@ -465,7 +464,6 @@ fn visit(
         })?;
         visit(provider, units, providers, plans, active)?;
         let dependency = &plans[provider];
-        plan.depth = plan.depth.max(dependency.depth + 1);
         plan.imports.extend(dependency.imports.iter().cloned());
         plan.imports.insert(name.clone());
     }

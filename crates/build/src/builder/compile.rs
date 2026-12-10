@@ -1,12 +1,14 @@
 //! Compiler commands and incremental compilation of sources, modules, and header units.
 
-use super::{Job, SANITIZE, bmi_path, depfile_path, object_path, path_str, run_jobs, up_to_date};
+use super::jobs::{Job, JobRunner, run_jobs};
+use super::{SANITIZE, bmi_path, depfile_path, object_path, path_str, up_to_date};
 use crate::project::Project;
 use easypp_core::{
-    depfile, generated, layout::LIBS_DIR, options::Options, process, source::Lang, toolchain,
+    depfile, generated, layout::LIBS_DIR, options::Options, parallel, process, source::Lang,
+    toolchain,
 };
 use easypp_deps::grammar;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -78,6 +80,29 @@ fn module_compiler_stamp(opts: &Options) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn header_job(
+    header: &crate::modules::HeaderUnit,
+    src: &Path,
+    output: PathBuf,
+    cmd: Vec<String>,
+    compiler: &Path,
+) -> Option<Job> {
+    let depfile = depfile_path(&output);
+    let fresh = fs::read_to_string(&depfile).ok().is_some_and(|text| {
+        let mut inputs = depfile::paths(&text);
+        inputs.push(compiler.to_path_buf());
+        up_to_date(&output, &cmd, &inputs)
+    });
+    (!fresh).then(|| Job {
+        verb: "Precompiling",
+        label: format!("header unit {} for {}", header.name, src.display()),
+        output,
+        additional_outputs: vec![depfile],
+        cmd,
+        compiler: true,
+    })
+}
+
 pub(super) fn compile_header_units<'a>(
     project: &Project,
     opts: &Options,
@@ -92,26 +117,53 @@ pub(super) fn compile_header_units<'a>(
                 compiler = Some(module_compiler_stamp(opts)?);
             }
             let (output, cmd) = header_unit(project, opts, src, flags, header);
-            let depfile = depfile_path(&output);
             if seen.insert(output.clone())
-                && !fs::read_to_string(&depfile).ok().is_some_and(|text| {
-                    let mut inputs = depfile::paths(&text);
-                    inputs.extend(compiler.iter().cloned());
-                    up_to_date(&output, &cmd, &inputs)
-                })
+                && let Some(job) = header_job(header, src, output, cmd, compiler.as_ref().unwrap())
             {
-                jobs.push(Job {
-                    verb: "Precompiling",
-                    label: format!("header unit {} for {}", header.name, src.display()),
-                    output,
-                    additional_outputs: vec![depfile],
-                    cmd,
-                    compiler: true,
-                });
+                jobs.push(job);
             }
         }
     }
     run_jobs(jobs, opts, project)
+}
+
+fn source_job(
+    project: &Project,
+    opts: &Options,
+    src: &Path,
+    cflags: &[String],
+    compiler: Option<&Path>,
+) -> Option<Job> {
+    let obj = object_path(opts, src);
+    let cmd = compile_command(project, opts, src, &obj, cflags);
+    let depfile = depfile_path(&obj);
+    let bmi = project.modules.provides(src).then(|| bmi_path(opts, src));
+    let fresh = bmi.as_ref().is_none_or(|path| path.is_file())
+        && depfile_inputs(&depfile, &project.root).is_some_and(|mut inputs| {
+            if let Some(plan) = project.modules.plan(src) {
+                inputs.extend(compiler.map(Path::to_path_buf));
+                inputs.extend(
+                    plan.imports
+                        .iter()
+                        .map(|name| bmi_path(opts, project.modules.provider(name))),
+                );
+            }
+            inputs.extend(
+                project
+                    .modules
+                    .headers(src)
+                    .map(|header| header_unit(project, opts, src, cflags, header).0),
+            );
+            up_to_date(&obj, &cmd, &inputs)
+        });
+    (!fresh).then(|| Job {
+        verb: "Compiling",
+        label: src.display().to_string(),
+        output: obj,
+        additional_outputs: std::iter::once(depfile).chain(bmi).collect(),
+        cmd,
+        compiler: true,
+    })
 }
 
 pub(super) fn compile_units<'a>(
@@ -119,53 +171,71 @@ pub(super) fn compile_units<'a>(
     opts: &Options,
     units: impl Iterator<Item = (&'a Path, &'a [String])>,
 ) -> Result<(), String> {
-    // A provider emits its object and BMI together. Each wave waits for the
-    // previous one before checking timestamps, so rebuilt BMIs invalidate users.
-    let mut waves = BTreeMap::<usize, Vec<(&Path, &[String])>>::new();
-    for (src, cflags) in units {
-        let depth = project.modules.plan(src).map_or(0, |plan| plan.depth);
-        waves.entry(depth).or_default().push((src, cflags));
+    if project.modules.is_empty() {
+        let jobs = units
+            .filter_map(|(src, flags)| source_job(project, opts, src, flags, None))
+            .collect();
+        return run_jobs(jobs, opts, project);
     }
-    let compiler = (!project.modules.is_empty())
-        .then(|| module_compiler_stamp(opts))
-        .transpose()?;
-    for units in waves.into_values() {
-        compile_header_units(project, opts, units.iter().copied())?;
-        let jobs =
-            units
-                .into_iter()
-                .filter_map(|(src, cflags)| {
-                    let obj = object_path(opts, src);
-                    let cmd = compile_command(project, opts, src, &obj, cflags);
-                    let depfile = depfile_path(&obj);
-                    let bmi = project.modules.provides(src).then(|| bmi_path(opts, src));
-                    let fresh =
-                        bmi.as_ref().is_none_or(|path| path.is_file())
-                            && depfile_inputs(&depfile, &project.root).is_some_and(|mut inputs| {
-                                if let Some(plan) = project.modules.plan(src) {
-                                    inputs.extend(compiler.iter().cloned());
-                                    inputs.extend(plan.imports.iter().map(|name| {
-                                        bmi_path(opts, project.modules.provider(name))
-                                    }));
-                                }
-                                inputs.extend(project.modules.headers(src).map(|header| {
-                                    header_unit(project, opts, src, cflags, header).0
-                                }));
-                                up_to_date(&obj, &cmd, &inputs)
-                            });
-                    (!fresh).then(|| Job {
-                        verb: "Compiling",
-                        label: src.display().to_string(),
-                        output: obj,
-                        additional_outputs: std::iter::once(depfile).chain(bmi).collect(),
-                        cmd,
-                        compiler: true,
-                    })
-                })
-                .collect();
-        run_jobs(jobs, opts, project)?;
+    let compiler = module_compiler_stamp(opts)?;
+    let units: Vec<_> = units.collect();
+    let unit_ids: HashMap<_, _> = units
+        .iter()
+        .enumerate()
+        .map(|(i, &(src, _))| (src, i))
+        .collect();
+
+    enum Task<'a> {
+        Compile(&'a Path, &'a [String]),
+        Precompile(Job),
     }
 
+    let mut tasks: Vec<_> = units
+        .iter()
+        .map(|&(src, flags)| {
+            let prerequisites = project
+                .modules
+                .plan(src)
+                .into_iter()
+                .flat_map(|plan| &plan.imports)
+                .filter_map(|name| unit_ids.get(project.modules.provider(name)).copied())
+                .collect();
+            (Task::Compile(src, flags), prerequisites)
+        })
+        .collect();
+    let mut header_ids = HashMap::new();
+    for (index, &(src, flags)) in units.iter().enumerate() {
+        for header in project.modules.headers(src) {
+            let (output, cmd) = header_unit(project, opts, src, flags, header);
+            let id = header_ids.entry(output.clone()).or_insert_with(|| {
+                header_job(header, src, output, cmd, &compiler).map(|job| {
+                    let id = tasks.len();
+                    tasks.push((Task::Precompile(job), Vec::new()));
+                    id
+                })
+            });
+            if let Some(id) = *id
+                && !tasks[index].1.contains(&id)
+            {
+                tasks[index].1.push(id);
+            }
+        }
+    }
+
+    let runner = JobRunner::new(opts);
+    let complete = parallel::for_each_ready(tasks, opts.jobs, |task| {
+        // Check timestamps after the producers have finished. Any BMI they
+        // rebuilt is now visible to the importer's freshness check.
+        let job = match task {
+            Task::Compile(src, flags) => source_job(project, opts, src, flags, Some(&compiler)),
+            Task::Precompile(job) => Some(job),
+        };
+        job.is_none_or(|job| runner.run(job))
+    });
+    runner.finish(project, true)?;
+    if !complete {
+        return Err("could not schedule all compilation dependencies".into());
+    }
     Ok(())
 }
 

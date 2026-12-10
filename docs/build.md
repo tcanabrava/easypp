@@ -52,7 +52,8 @@ with `easypp export-cmake`.
 - **C++ named modules**: put interfaces and partitions (for example, `.cppm`
   files) next to the other sources in a library or multi-file executable.
   `import name;` discovers the provider and links its library. Clang builds
-  compiled module interfaces before their importers, and interface changes
+  compiled module interfaces before their importers. Each importer can start
+  once its own interfaces and header units are ready. Interface changes
   invalidate dependent objects. See the [modules example](../examples/modules/README.md).
   When source declarations identify a named-module project, easypp also uses
   `clang-scan-deps` if installed to discover imports in included headers and
