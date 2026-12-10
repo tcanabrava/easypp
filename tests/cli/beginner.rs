@@ -93,3 +93,28 @@ fn beginner_assignment_walkthrough() {
     assert!(p.ok(&["run"]).contains("42"));
     assert!(p.ok(&["test"]).contains("1 passed; 0 failed"));
 }
+
+#[test]
+fn scaffold_preserves_existing_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::temporary("scaffold-links");
+    fs::create_dir(&p.dir).unwrap();
+    let missing = p.dir.join("missing");
+    symlink(&missing, p.dir.join("linked-project")).unwrap();
+    assert!(
+        p.fails(&["new", "linked-project"])
+            .contains("already exists")
+    );
+    assert!(!missing.exists());
+
+    symlink(&missing, p.dir.join("src")).unwrap();
+    assert!(p.fails(&["init"]).contains("src/ already exists"));
+    p.remove("src");
+
+    symlink(&missing, p.dir.join(".clang-format")).unwrap();
+    p.ok(&["init"]);
+    assert_eq!(fs::read_link(p.dir.join(".clang-format")).unwrap(), missing);
+    assert!(!missing.exists());
+    assert!(p.exists("src/bin/hello.cpp"));
+}

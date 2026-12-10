@@ -1,6 +1,9 @@
 //! `easypp new` / `easypp init`: writes the standard layout with a tiny example.
 
-use std::fs;
+use easypp_core::generated;
+use rustix::fs::{Mode, mkdirat};
+use rustix::io::Errno;
+use std::io::ErrorKind;
 use std::path::Path;
 
 const DIRS: &[&str] = &[
@@ -86,16 +89,30 @@ int main()
 
 /// Creates `dir` with the standard layout. Fails if `dir` already exists.
 pub fn new_project(dir: &Path) -> Result<(), String> {
-    if dir.exists() {
-        return Err(format!("'{}' already exists", dir.display()));
+    let name = dir
+        .file_name()
+        .ok_or_else(|| format!("invalid project path '{}'", dir.display()))?;
+    let parent = dir.parent().unwrap_or(Path::new("."));
+    let create_error = |e: std::io::Error| format!("cannot create {}: {e}", dir.display());
+    let parent = generated::open_directory(parent, true).map_err(create_error)?;
+    match mkdirat(&parent, name, Mode::from_raw_mode(0o777)) {
+        Ok(()) => {}
+        Err(Errno::EXIST) => return Err(format!("'{}' already exists", dir.display())),
+        Err(error) => return Err(create_error(error.into())),
     }
     write_layout(dir)
 }
 
 /// Adds the standard layout to an existing folder that has no `src/` yet.
 pub fn init(dir: &Path) -> Result<(), String> {
-    if dir.join("src").exists() {
-        return Err("src/ already exists here; `init` only sets up folders without one".into());
+    let directory = generated::open_directory(dir, false)
+        .map_err(|e| format!("cannot open {}: {e}", dir.display()))?;
+    match mkdirat(&directory, "src", Mode::from_raw_mode(0o777)) {
+        Ok(()) => {}
+        Err(Errno::EXIST) => {
+            return Err("src/ already exists here; `init` only sets up folders without one".into());
+        }
+        Err(error) => return Err(format!("cannot create src/: {error}")),
     }
     write_layout(dir)
 }
@@ -103,7 +120,8 @@ pub fn init(dir: &Path) -> Result<(), String> {
 fn write_layout(dir: &Path) -> Result<(), String> {
     for d in DIRS {
         let path = dir.join(d);
-        fs::create_dir_all(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        generated::open_directory(&path, true)
+            .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
     }
     // Editor settings: clangd then formats and lints like `easypp fmt`/`lint`.
     let tidy = crate::tools::tidy_file();
@@ -113,9 +131,10 @@ fn write_layout(dir: &Path) -> Result<(), String> {
     ];
     for (name, content) in FILES.iter().copied().chain(config) {
         let path = dir.join(name);
-        if !path.exists() {
-            fs::write(&path, content)
-                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        match generated::publish(&path, content, false) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("cannot write {}: {error}", path.display())),
         }
     }
     Ok(())
