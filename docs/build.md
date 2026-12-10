@@ -194,9 +194,10 @@ Use `easypp build --libs`, `easypp build --binaries`, or `easypp build --test`
 to select user-space targets. You can combine the flags. Binaries and tests
 also build project libraries. Selective builds remove stale outputs from
 the selected categories and preserve outputs from unselected executables.
-Shared module caches are cleaned on a full build. Automatic Lmod and
-EasyBuild discovery follows that selection. The Conan recipe and any recorded
-`hpc.conf` still apply to the whole project.
+Existing sources in unselected categories keep their last compile commands
+in `compile_commands.json`. Shared module caches are cleaned on a full build.
+Automatic Lmod and EasyBuild discovery follows the build selection. The
+Conan recipe and any recorded `hpc.conf` still apply to the whole project.
 `--test` compiles test executables without starting them, so cross-target
 tests can be built before an emulator is available. Use `easypp test --report`
 to record a test run's arguments and timeout for frozen grading.

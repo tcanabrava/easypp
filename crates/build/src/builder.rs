@@ -10,7 +10,7 @@ use crate::hints;
 use crate::project::{Kind, Project, Target};
 use easypp_core::{
     depfile, generated,
-    layout::{BUILD_DIR, ExecutableSelection, LIBS_DIR},
+    layout::{BIN_DIR, BUILD_DIR, ExecutableSelection, LIBS_DIR, TESTS_DIR},
     options::Options,
     parallel, process,
     source::Lang,
@@ -295,20 +295,42 @@ impl<'a> BuildPlan<'a> {
     pub fn write_compile_commands(&self) -> Result<Option<usize>, String> {
         let (project, opts) = (self.project, self.opts);
         let directory = path_str(&project.root);
-        let entries: Vec<_> = self
+        let path = Path::new(COMPILE_DB);
+        let previous = fs::read_to_string(path).ok();
+        let mut entries: Vec<_> = self
             .components()
             .flat_map(|component| {
-                component.sources.iter().filter(|src| src.starts_with("src")).map(|src| {
-                let obj = object_path(opts, src);
-                serde_json::json!({
-                    "directory": directory,
-                    "file": path_str(src),
-                    "output": path_str(&obj),
-                    "arguments": compile_command(project, opts, src, &obj, &component.cflags),
-                })
-            })
+                component
+                    .sources
+                    .iter()
+                    .filter(|src| src.starts_with("src"))
+                    .map(|src| {
+                        let obj = object_path(opts, src);
+                        serde_json::json!({
+                            "directory": directory,
+                            "file": path_str(src),
+                            "output": path_str(&obj),
+                            "arguments": compile_command(project, opts, src, &obj, &component.cflags),
+                        })
+                    })
             })
             .collect();
+        if project.executables != ExecutableSelection::ALL
+            && let Some(previous) = &previous
+            && let Ok(previous) = serde_json::from_str::<Vec<serde_json::Value>>(previous)
+        {
+            entries.extend(previous.into_iter().filter(|entry| {
+                if entry["directory"].as_str() != Some(&directory) {
+                    return false;
+                }
+                let Some(file) = entry["file"].as_str().map(Path::new) else {
+                    return false;
+                };
+                let unselected = (!project.executables.binaries && file.starts_with(BIN_DIR))
+                    || (!project.executables.tests && file.starts_with(TESTS_DIR));
+                unselected && project.root.join(file).is_file()
+            }));
+        }
         let mut content = serde_json::to_string_pretty(&entries)
             .map_err(|e| format!("cannot serialize {COMPILE_DB}: {e}"))?;
         content.push('\n');
@@ -317,8 +339,7 @@ impl<'a> BuildPlan<'a> {
         if let Ok(dir) = open_prune_root(Path::new(BUILD_DIR)) {
             let _ = rustix::fs::unlinkat(&dir, COMPILE_DB, rustix::fs::AtFlags::empty());
         }
-        let path = Path::new(COMPILE_DB);
-        if fs::read_to_string(path).ok().as_deref() == Some(content.as_str()) {
+        if previous.as_deref() == Some(content.as_str()) {
             return Ok(None);
         }
         generated::publish(path, &content, true)

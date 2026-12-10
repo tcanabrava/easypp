@@ -462,6 +462,45 @@ fn selective_cleanup_preserves_outputs_from_unselected_targets() {
 }
 
 #[test]
+fn selective_build_keeps_compile_commands_for_unselected_sources() {
+    let p = Project::temporary("selective-compile-commands");
+    let library = "src/libs/helper/helper.c";
+    let deleted = "src/libs/helper/extra.c";
+    let program = "src/bin/check.c";
+    let test = "src/tests/check.c";
+    p.write(library, "int helper(void) { return 0; }\n");
+    p.write(deleted, "int extra(void) { return 0; }\n");
+    p.write(program, "int main(void) { return 0; }\n");
+    p.write(test, "int main(void) { return 0; }\n");
+    let entries = || {
+        let contents = fs::read(p.dir.join("compile_commands.json")).unwrap();
+        serde_json::from_slice::<Vec<serde_json::Value>>(&contents)
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry["file"].as_str().unwrap().to_owned(), entry))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    p.ok(&["build", "--release", "--binaries", "--test"]);
+    let before = entries();
+    assert_eq!(before.len(), 4);
+
+    p.remove(deleted);
+    p.ok(&["build", "--libs"]);
+    let after = entries();
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[program], before[program]);
+    assert_eq!(after[test], before[test]);
+    assert_ne!(after[library], before[library]);
+    assert!(
+        after[library]["output"]
+            .as_str()
+            .unwrap()
+            .starts_with("build/debug/")
+    );
+    assert!(!after.contains_key(deleted));
+}
+
+#[test]
 fn new_project_builds_runs_and_tests() {
     let p = Project::new("new");
     assert!(p.ok(&["run"]).contains("Hello, world!"));
