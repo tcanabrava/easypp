@@ -17,6 +17,28 @@ use std::process::Command;
 
 const SCHEMA_VERSION: u64 = 1;
 
+#[derive(Clone, Copy)]
+pub enum TargetKind {
+    Programs,
+    Tests,
+}
+
+impl TargetKind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Programs => "programs",
+            Self::Tests => "tests",
+        }
+    }
+
+    fn filename(self) -> &'static str {
+        match self {
+            Self::Programs => "build-report.json",
+            Self::Tests => "test-build-report.json",
+        }
+    }
+}
+
 pub fn read(path: &Path) -> Result<Value, String> {
     let error = |message| {
         format!(
@@ -37,6 +59,7 @@ pub fn check(
     project: &Project,
     opts: &Options,
     targets: &[&Target],
+    kind: TargetKind,
 ) -> Result<(), String> {
     if let Some(cuda) = &project.cuda
         && cuda.architecture().is_none()
@@ -52,7 +75,7 @@ pub fn check(
     }
     let root = project.root.to_string_lossy();
     let expected = comparable(expected, &root);
-    let actual = comparable(snapshot(project, opts, targets), &root);
+    let actual = comparable(snapshot(project, opts, targets, kind), &root);
     if let Some(detail) = difference(&expected, &actual, "") {
         return Err(format!("frozen build: {detail}"));
     }
@@ -140,9 +163,14 @@ fn difference(expected: &Value, actual: &Value, field: &str) -> Option<String> {
     }
 }
 
-pub fn write(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(), String> {
-    let report = snapshot(project, opts, targets);
-    let path = opts.dir().join("build-report.json");
+pub fn write(
+    project: &Project,
+    opts: &Options,
+    targets: &[&Target],
+    kind: TargetKind,
+) -> Result<(), String> {
+    let report = snapshot(project, opts, targets, kind);
+    let path = opts.dir().join(kind.filename());
     let error = |error| format!("cannot write {}: {error}", path.display());
     let mut content = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
     content.push('\n');
@@ -152,7 +180,7 @@ pub fn write(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(
     Ok(())
 }
 
-fn snapshot(project: &Project, opts: &Options, targets: &[&Target]) -> Value {
+fn snapshot(project: &Project, opts: &Options, targets: &[&Target], kind: TargetKind) -> Value {
     let labels =
         |dependencies: &[SysDep]| dependencies.iter().map(SysDep::label).collect::<Vec<_>>();
     let libraries: Vec<_> = project
@@ -168,7 +196,7 @@ fn snapshot(project: &Project, opts: &Options, targets: &[&Target]) -> Value {
             })
         })
         .collect();
-    let programs: Vec<_> = targets
+    let executables: Vec<_> = targets
         .iter()
         .map(|target| {
             json!({
@@ -210,7 +238,7 @@ fn snapshot(project: &Project, opts: &Options, targets: &[&Target]) -> Value {
         "loaded_modules": modules.split(':').filter(|module| !module.is_empty()).collect::<Vec<_>>(),
         "dependencies": dependencies.into_iter().map(|dep| dependency(dep, opts)).collect::<Vec<_>>(),
         "libraries": libraries,
-        "programs": programs,
+        (kind.key()): executables,
     })
 }
 

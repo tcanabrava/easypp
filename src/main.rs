@@ -23,6 +23,7 @@ use easypp_core::{
 use easypp_deps::{conan, qt, system::SysDep};
 use easypp_hpc::{self as hpc, slurm};
 use easypp_platforms::{firmware, kernel};
+use report::TargetKind;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Duration;
@@ -104,7 +105,14 @@ fn run() -> Result<ExitCode, String> {
         });
     }
     let root = layout::find_root(&invoked_from)?;
-    if matches!(action, Actions::Build { report: true, .. })
+    let environment = match &action {
+        Actions::Build { environment } => Some(environment),
+        Actions::Test(args) => Some(&args.environment),
+        _ => None,
+    };
+    let write_report = environment.is_some_and(|args| args.report);
+    if matches!(action, Actions::Build { .. })
+        && write_report
         && (opts.board.is_some()
             || ![BIN_DIR, LIBS_DIR, TESTS_DIR]
                 .iter()
@@ -114,13 +122,11 @@ fn run() -> Result<ExitCode, String> {
             "--report requires a user-space project with src/bin, src/libs, or src/tests".into(),
         );
     }
-    let expected = if let Actions::Build {
-        frozen: Some(path), ..
-    } = &action
-    {
-        if opts.board.is_some()
-            || root.join(firmware::SOURCE_DIR).is_dir()
-            || root.join(kernel::SOURCE_DIR).is_dir()
+    let expected = if let Some(path) = environment.and_then(|args| args.frozen.as_deref()) {
+        if matches!(action, Actions::Build { .. })
+            && (opts.board.is_some()
+                || root.join(firmware::SOURCE_DIR).is_dir()
+                || root.join(kernel::SOURCE_DIR).is_dir())
         {
             return Err("--frozen currently supports user-space projects only".into());
         }
@@ -202,10 +208,10 @@ fn run() -> Result<ExitCode, String> {
 
     if opts.cross.is_none() && (opts.board.is_some() || Path::new(firmware::SOURCE_DIR).is_dir()) {
         match &action {
-            Actions::Build { report, .. } => {
+            Actions::Build { .. } => {
                 firmware::build(&opts)?;
                 if opts.board.is_some()
-                    || (!report
+                    || (!write_report
                         && !Path::new(BIN_DIR).is_dir()
                         && !Path::new(TESTS_DIR).is_dir()
                         && !Path::new(kernel::SOURCE_DIR).is_dir())
@@ -264,17 +270,16 @@ fn run() -> Result<ExitCode, String> {
         }
     })?;
     match action {
-        Actions::Build { report, .. } => {
+        Actions::Build { .. } => {
             let targets: Vec<&Target> = project.bins.iter().collect();
-            if let Some(expected) = expected {
-                report::check(expected, &project, &opts, &targets)?;
-                builder::build(&project, &opts, &targets)?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            build_project(&project, &opts, &targets)?;
-            if report {
-                report::write(&project, &opts, &targets)?;
-            }
+            build_with_report(
+                &project,
+                &opts,
+                &targets,
+                TargetKind::Programs,
+                write_report,
+                expected,
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         Actions::Run(args) => run_bin(&project, &mut opts, &args, &invoked_from),
@@ -296,7 +301,7 @@ fn run() -> Result<ExitCode, String> {
         } else {
             ExitCode::FAILURE
         }),
-        Actions::Test(args) => run_tests(&project, &mut opts, &args),
+        Actions::Test(args) => run_tests(&project, &mut opts, &args, expected, &invoked_from),
         Actions::CudaArch { architecture } => {
             let cuda = project
                 .cuda
@@ -323,6 +328,25 @@ fn has_userspace() -> bool {
 fn build_project(project: &Project, opts: &Options, targets: &[&Target]) -> Result<(), String> {
     builder::build(project, opts, targets)?;
     hpc::record(&project.root)
+}
+
+fn build_with_report(
+    project: &Project,
+    opts: &Options,
+    targets: &[&Target],
+    kind: TargetKind,
+    write_report: bool,
+    expected: Option<serde_json::Value>,
+) -> Result<(), String> {
+    if let Some(expected) = expected {
+        report::check(expected, project, opts, targets, kind)?;
+        return builder::build(project, opts, targets);
+    }
+    build_project(project, opts, targets)?;
+    if write_report {
+        report::write(project, opts, targets, kind)?;
+    }
+    Ok(())
 }
 
 /// The program named on the command line (`debug` also accepts tests), or
@@ -476,7 +500,31 @@ fn launch_program(
     Ok(exit_code(status))
 }
 
-fn run_tests(project: &Project, opts: &mut Options, args: &TestArgs) -> Result<ExitCode, String> {
+fn run_tests(
+    project: &Project,
+    opts: &mut Options,
+    args: &TestArgs,
+    expected: Option<serde_json::Value>,
+    invoked_from: &Path,
+) -> Result<ExitCode, String> {
+    let results_path = args.results.as_ref().map(|path| invoked_from.join(path));
+    if let Some(path) = &results_path {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => {
+                return Err(format!(
+                    "test results file already exists: {}",
+                    path.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "cannot access test results file {}: {error}",
+                    path.display()
+                ));
+            }
+        };
+    }
     let filter = args.filter.as_deref();
     let tests: Vec<&Target> = project
         .tests
@@ -484,14 +532,25 @@ fn run_tests(project: &Project, opts: &mut Options, args: &TestArgs) -> Result<E
         .filter(|t| filter.is_none_or(|f| t.name.contains(f)))
         .collect();
     if tests.is_empty() {
-        eprintln!(
+        let message = format!(
             "no tests found{}",
             filter.map_or(String::new(), |f| format!(" matching '{f}'"))
         );
+        if expected.is_some() || args.environment.report || results_path.is_some() {
+            return Err(message);
+        }
+        eprintln!("{message}");
         return Ok(ExitCode::SUCCESS);
     }
 
-    build_project(project, opts, &tests)?;
+    build_with_report(
+        project,
+        opts,
+        &tests,
+        TargetKind::Tests,
+        args.environment.report,
+        expected,
+    )?;
     opts.release_project();
     let tests: Vec<testrun::Test> = tests
         .iter()
@@ -500,7 +559,7 @@ fn run_tests(project: &Project, opts: &mut Options, args: &TestArgs) -> Result<E
             exe: project.root.join(builder::exe_path(opts, t)),
         })
         .collect();
-    let passed = testrun::run(
+    let suite = testrun::run(
         &tests,
         &args.args,
         &project.root,
@@ -508,7 +567,10 @@ fn run_tests(project: &Project, opts: &mut Options, args: &TestArgs) -> Result<E
         Duration::from_secs(args.timeout),
         opts.cross.as_ref(),
     )?;
-    Ok(if passed {
+    if let Some(path) = results_path {
+        suite.write(&path)?;
+    }
+    Ok(if suite.passed() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

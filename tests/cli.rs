@@ -531,6 +531,45 @@ fn frozen_build_checks_a_relocated_report_before_compiling() {
 }
 
 #[test]
+fn frozen_tests_check_the_test_build_before_execution() {
+    let p = Project::temporary("frozen-tests");
+    p.write("src/bin/check.cpp", "int main() { return 0; }\n");
+    p.write(
+        "src/tests/check.cpp",
+        "#include <cstdio>\nint main() { auto *file = std::fopen(\"test-ran\", \"w\"); return file ? std::fclose(file) : 1; }\n",
+    );
+    p.write("src/tests/other.cpp", "int main() { return 0; }\n");
+    let program_report = "build/release/build-report.json";
+    let test_report = "build/release/test-build-report.json";
+    p.ok(&["build", "--release", "--report"]);
+    assert!(!p.exists(test_report));
+    p.ok(&["test", "check", "--release", "--report"]);
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.dir.join(test_report)).unwrap()).unwrap();
+    assert_eq!(report["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(report["tests"][0]["name"], "check");
+    assert!(p.exists("test-ran"));
+    p.remove("test-ran");
+
+    for (filter, reference, diagnostic) in [
+        ("check", program_report, "report is missing tests"),
+        ("other", test_report, "tests[0].name differs"),
+        ("missing", test_report, "no tests found matching 'missing'"),
+    ] {
+        let output = p.run(&["test", filter, "--release", "--frozen", reference]);
+        let diagnostics = text(&output);
+        assert!(!output.status.success(), "{diagnostics}");
+        assert!(diagnostics.contains(diagnostic), "{diagnostics}");
+        assert!(!diagnostics.contains("Compiling"), "{diagnostics}");
+        assert!(!p.exists("test-ran"));
+    }
+
+    let output = p.ok(&["test", "check", "--release", "--frozen", test_report]);
+    assert!(output.contains("1 passed; 0 failed"), "{output}");
+    assert!(p.exists("test-ran"));
+}
+
+#[test]
 fn compile_database_keeps_program_and_test_with_the_same_name() {
     let p = Project::new("shared-name");
     p.remove("src");
@@ -1686,13 +1725,36 @@ fn tests_run_in_parallel_with_a_timeout() {
             "src/tests/hangs_test.cpp",
             "#include <thread>\nint main() { for (;;) std::this_thread::sleep_for(std::chrono::seconds(1)); }\n",
         );
-    let out = p.fails(&["test", "--timeout", "2"]);
+    let args = ["test", "--timeout", "2", "--results", "results.json"];
+    let out = p.fails(&args);
     assert!(out.contains("hangs_test ... TIMEOUT"), "{out}");
     assert!(
         out.contains("---- fails_test (exit code 1) ----\nboom"),
         "{out}"
     );
     assert!(out.contains("1 passed; 2 failed"), "{out}");
+    let path = p.dir.join("results.json");
+    let written = fs::read(&path).unwrap();
+    let results: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(results["schema_version"], 1);
+    assert_eq!(results["passed"], false);
+    assert_eq!(results["not_run"], 0);
+    let tests = results["tests"].as_array().unwrap();
+    assert_eq!(tests.len(), 3);
+    assert_eq!(tests[0]["name"], "fails_test");
+    assert_eq!(tests[0]["outcome"], "failed");
+    assert_eq!(tests[0]["exit_code"], 1);
+    assert_eq!(tests[0]["output"], "boom\n");
+    assert_eq!(tests[1]["name"], "greeting_test");
+    assert_eq!(tests[1]["outcome"], "passed");
+    assert_eq!(tests[2]["name"], "hangs_test");
+    assert_eq!(tests[2]["outcome"], "timed_out");
+    assert!(tests[2]["exit_code"].is_null());
+
+    let out = p.fails(&args);
+    assert!(out.contains("test results file already exists"), "{out}");
+    assert!(!out.contains("running 3 tests"), "{out}");
+    assert_eq!(fs::read(path).unwrap(), written);
 }
 
 #[test]

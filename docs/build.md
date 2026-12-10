@@ -172,6 +172,31 @@ Frozen mode supports user-space builds. It checks the metadata in the report.
 Source files and dependency contents are not hashed, and some dependencies
 only report their provider and flags.
 
+For grading, record the environment used to build the tests separately. This
+captures test-only dependencies and the selected test executables. Use the same
+profile and test filter when recording and checking the report.
+
+```sh
+easypp test --release --report
+cp build/release/test-build-report.json expected-tests.json
+easypp test --release --frozen expected-tests.json
+```
+
+The test report is written after compilation. The test command returns the test
+suite's exit status. With `--frozen`, a mismatch stops the command before
+compilation or test execution.
+
+Use `--results` to save machine-readable outcomes for a grading script.
+
+```sh
+easypp test --release --frozen expected-tests.json --results results.json
+```
+
+Provide a fresh path for each run. Easypp writes the file after the tests
+finish, including when a test fails or times out. The JSON contains the suite
+status and per-test outcomes, durations, exit codes or signals, and bounded
+failure output. Build and setup failures appear in the terminal diagnostics.
+
 ## Shared libraries
 
 Use the same source layout and includes for static and shared builds. On Linux,

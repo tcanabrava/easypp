@@ -110,12 +110,8 @@ pub enum Actions {
         after_help = "Example: easypp build --release -j4\n\nMissing or stale Conan dependencies are installed automatically except with --frozen."
     )]
     Build {
-        /// Write a JSON report of the build environment and selected dependencies.
-        #[arg(long)]
-        report: bool,
-        /// Check the build environment against a saved report before compiling.
-        #[arg(long, value_name = "REPORT", conflicts_with = "report")]
-        frozen: Option<PathBuf>,
+        #[command(flatten)]
+        environment: ReportArgs,
     },
     /// Build and install programs, project libraries, and XDG data.
     #[command(
@@ -194,14 +190,29 @@ pub struct ProgramArgs {
 
 #[derive(Args)]
 pub struct TestArgs {
+    #[command(flatten)]
+    pub environment: ReportArgs,
     /// Run only test executables whose names contain this text.
     pub filter: Option<String>,
     /// Time limit per test, in seconds.
     #[arg(long, default_value_t = 60, value_name = "SECS", value_parser = value_parser!(u64).range(1..))]
     pub timeout: u64,
+    /// Write test outcomes as JSON to a new file.
+    #[arg(long, value_name = "FILE")]
+    pub results: Option<PathBuf>,
     /// Arguments passed to each test executable after --.
     #[arg(last = true, value_name = "ARGS")]
     pub args: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct ReportArgs {
+    /// Write a JSON report of the build environment and selected dependencies.
+    #[arg(long)]
+    pub report: bool,
+    /// Check the build environment against a saved report before compiling.
+    #[arg(long, value_name = "REPORT", conflicts_with = "report")]
+    pub frozen: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]

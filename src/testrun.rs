@@ -1,12 +1,12 @@
 //! Runs test programs: in parallel, with a time limit each, output shown only
 //! for the ones that fail.
 
-use easypp_core::{cross, parallel, ui};
+use easypp_core::{cross, generated, parallel, ui};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::io::{self, Read};
 use std::os::fd::AsFd;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,7 +34,61 @@ struct Result {
     took: Duration,
 }
 
-/// Runs every test from `root`, `jobs` at a time. Returns true if all passed.
+pub struct Suite {
+    results: Vec<Result>,
+    selected: usize,
+    interrupted: bool,
+    took: Duration,
+}
+
+impl Suite {
+    pub fn passed(&self) -> bool {
+        !self.interrupted
+            && self
+                .results
+                .iter()
+                .all(|result| matches!(result.outcome, Outcome::Passed))
+    }
+
+    pub fn write(&self, path: &Path) -> std::result::Result<(), String> {
+        let tests: Vec<_> = self
+            .results
+            .iter()
+            .map(|result| {
+                let (outcome, exit_code, signal) = match result.outcome {
+                    Outcome::Passed => ("passed", Some(0), None),
+                    Outcome::Failed(status) => ("failed", status.code(), status.signal()),
+                    Outcome::TimedOut => ("timed_out", None, None),
+                    Outcome::Interrupted => ("interrupted", None, None),
+                };
+                serde_json::json!({
+                    "name": result.name,
+                    "outcome": outcome,
+                    "exit_code": exit_code,
+                    "signal": signal,
+                    "duration_ms": result.took.as_millis(),
+                    "output": String::from_utf8_lossy(&result.output),
+                })
+            })
+            .collect();
+        let mut content = serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "passed": self.passed(),
+            "interrupted": self.interrupted,
+            "not_run": self.selected - tests.len(),
+            "duration_ms": self.took.as_millis(),
+            "tests": tests,
+        }))
+        .map_err(|error| error.to_string())?;
+        content.push('\n');
+        generated::publish(path, &content, false)
+            .map_err(|error| format!("cannot write test results to {}: {error}", path.display()))?;
+        ui::status("Wrote", &path.display().to_string());
+        Ok(())
+    }
+}
+
+/// Runs every test from `root`, `jobs` at a time.
 pub fn run(
     tests: &[Test],
     args: &[String],
@@ -42,7 +96,7 @@ pub fn run(
     jobs: usize,
     timeout: Duration,
     cross: Option<&cross::Target>,
-) -> std::result::Result<bool, String> {
+) -> std::result::Result<Suite, String> {
     let s = if tests.len() == 1 { "" } else { "s" };
     eprintln!("\nrunning {} test{s}", tests.len());
 
@@ -97,19 +151,25 @@ pub fn run(
         eprint!("{}", String::from_utf8_lossy(&r.output));
     }
 
-    let passed = failed.is_empty() && !interrupted.load(Ordering::Relaxed);
-    let result = if passed {
+    let failed_count = failed.len();
+    let suite = Suite {
+        selected: tests.len(),
+        interrupted: interrupted.load(Ordering::Relaxed),
+        took: start.elapsed(),
+        results,
+    };
+    let result = if suite.passed() {
         ui::green("ok")
     } else {
         ui::red("FAILED")
     };
     eprintln!(
         "\ntest result: {result}. {} passed; {} failed; finished in {:.2}s",
-        results.len() - failed.len(),
-        failed.len(),
-        start.elapsed().as_secs_f64()
+        suite.results.len() - failed_count,
+        failed_count,
+        suite.took.as_secs_f64()
     );
-    Ok(passed)
+    Ok(suite)
 }
 
 fn run_one(
@@ -247,7 +307,6 @@ impl Capture {
 pub fn describe(status: ExitStatus) -> String {
     #[cfg(unix)]
     {
-        use std::os::unix::process::ExitStatusExt;
         if let Some(signal) = status.signal() {
             return format!("killed by signal {signal}");
         }
