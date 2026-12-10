@@ -95,6 +95,9 @@ fn run_action(
     }
     #[cfg(target_os = "linux")]
     if let Actions::Uninstall { prefix } = &action {
+        if build.target.is_some() {
+            return Err("use your packaging tool to remove staged ARM64 files".into());
+        }
         let destination = install::Destination::resolve(prefix.as_deref())?;
         let current = std::env::current_dir().map_err(|e| e.to_string())?;
         let root = layout::find_root(&current).unwrap_or(current);
@@ -155,6 +158,16 @@ fn run_action(
     if opts.board.is_some() && !matches!(action, Actions::Build { .. } | Actions::Run(_)) {
         return Err("--board selects firmware for easypp build or easypp run".into());
     }
+    #[cfg(target_os = "linux")]
+    let destination = if let Actions::Install { prefix, .. } = &action {
+        let destination = install::Destination::resolve(prefix.as_deref())?;
+        if opts.cross.is_some() && !matches!(destination, install::Destination::Staged { .. }) {
+            return Err("set DESTDIR to an absolute staging directory to install ARM64 programs and libraries".into());
+        }
+        Some(destination)
+    } else {
+        None
+    };
     match &action {
         Actions::New { name } => {
             scaffold::new_project(Path::new(name))?;
@@ -283,7 +296,6 @@ fn run_action(
         match action {
             Actions::Debug(_) => return Err("Cross-target debugging needs QEMU's remote debugger. Use easypp run or test with this target.".into()),
             Actions::ExportCmake { .. } => return Err("CMake export for cross targets requires a target toolchain file. Build this target with easypp.".into()),
-            Actions::Install { .. } => return Err("Build ARM64 programs with easypp build. Installing them into the host environment is unavailable.".into()),
             Actions::CudaArch { .. } | Actions::Deps { .. } => return Err("This command is unavailable for the ARM64 Linux target.".into()),
             _ => {}
         }
@@ -383,13 +395,9 @@ fn run_action(
     }
 
     #[cfg(target_os = "linux")]
-    let destination = if let Actions::Install { prefix, .. } = &action {
-        let destination = install::Destination::resolve(prefix.as_deref())?;
+    if let Some(destination) = &destination {
         destination.recover_pending()?;
-        Some(destination)
-    } else {
-        None
-    };
+    }
     if expected.is_none()
         && opts.cross.is_none()
         && matches!(

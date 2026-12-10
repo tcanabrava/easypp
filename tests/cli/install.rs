@@ -73,22 +73,35 @@ fn an_explicit_prefix_supports_managed_uninstall() {
     assert!(installed.status.success(), "{}", text(&installed));
     assert!(prefix.join("bin/demo").exists());
 
-    let mut uninstall = Command::new(easypp());
-    uninstall
-        .current_dir(&project.dir)
-        .env_remove("DESTDIR")
-        .env("PATH", "")
-        .args(["uninstall", "--prefix"])
-        .arg(&prefix);
-    let rejected = uninstall
+    let uninstall = || {
+        let mut command = Command::new(easypp());
+        command
+            .current_dir(&project.dir)
+            .env_remove("DESTDIR")
+            .env("PATH", "")
+            .args(["uninstall", "--prefix"])
+            .arg(&prefix);
+        command
+    };
+    let rejected = uninstall()
         .env("DESTDIR", project.dir.join("staging"))
         .output()
         .unwrap();
     assert!(!rejected.status.success());
     assert!(text(&rejected).contains("DESTDIR"), "{}", text(&rejected));
+    let rejected = uninstall()
+        .args(["--target", easypp_core::cross::TRIPLE])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(
+        text(&rejected).contains("staged ARM64"),
+        "{}",
+        text(&rejected)
+    );
     assert!(prefix.join("bin/demo").exists());
 
-    let removed = uninstall.env_remove("DESTDIR").output().unwrap();
+    let removed = uninstall().output().unwrap();
     assert!(removed.status.success(), "{}", text(&removed));
     assert!(!prefix.join("bin/demo").exists());
 }

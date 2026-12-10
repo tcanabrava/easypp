@@ -45,7 +45,7 @@ pub struct BuildArgs {
     linkage: Linkage,
     /// Cross-compile for ARM64 Linux and use QEMU for run and test.
     #[arg(long, global = true, value_parser = [cross::TRIPLE])]
-    target: Option<String>,
+    pub(crate) target: Option<String>,
     /// ARM64 Linux SDK and QEMU runtime root (default: /usr/aarch64-linux-gnu).
     #[arg(long, global = true, requires = "target", value_name = "DIR")]
     sysroot: Option<PathBuf>,
@@ -130,7 +130,7 @@ pub enum Actions {
     },
     /// Build and install programs, project libraries, and XDG data.
     #[command(
-        after_help = "Defaults to /usr/local, with a ~/easypp fallback when permissions block it.\nExample staging install: DESTDIR=/tmp/package easypp install --prefix /usr --release"
+        after_help = "Defaults to /usr/local, with a ~/easypp fallback when permissions block it.\nExample staging install: DESTDIR=/tmp/package easypp install --prefix /usr --release\nARM64 installs require DESTDIR."
     )]
     Install {
         /// Install under this absolute prefix. DESTDIR stages it for packaging.

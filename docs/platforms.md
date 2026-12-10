@@ -95,7 +95,21 @@ loader prefix. Native and ARM64 outputs and discovery databases are separate.
 `easypp clean --target aarch64-linux-gnu` removes the selected target's
 outputs. Debug cross builds use debug information with sanitizers disabled.
 
-This profile is for hosted Linux C/C++ programs running under QEMU user mode.
-It covers project libraries and SDK packages. Conan, CUDA, C++ modules, Qt/KDE
+To package ARM64 programs and libraries, set `DESTDIR` to an absolute
+staging directory. This is required for `easypp install --target`.
+
+```sh
+DESTDIR="$PWD/package-root" easypp install --target aarch64-linux-gnu \
+    --prefix /usr --release --linkage shared
+```
+
+In the checksum example, this puts the ARM64 executable and its shared
+library in `package-root/usr/bin/` and `package-root/usr/lib/`. To try the
+staged executable on the build host with the default sysroot, run
+`qemu-aarch64 -L /usr/aarch64-linux-gnu package-root/usr/bin/checksum`.
+See the [package staging guide](build.md#package-staging).
+
+This profile covers hosted ARM64 Linux C and C++ programs, project libraries,
+and SDK packages. Conan, CUDA, C++ modules, Qt/KDE
 code generation, remote debugging, and cross-target CMake export remain
 outside this profile.

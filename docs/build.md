@@ -372,6 +372,8 @@ contains the package files. Easypp's per-checkout installation manifest and
 home launcher are reserved for regular installations. Use a fresh staging
 directory for each package build so the package contains only current files.
 With `DESTDIR` alone, the final prefix defaults to `/usr/local`.
+Use the same workflow with `--target aarch64-linux-gnu` to stage
+[ARM64 programs and libraries](platforms.md#arm64-linux-in-qemu).
 
 For a regular installation into a specific directory, run
 `easypp install --prefix "$HOME/.local"` with `DESTDIR` unset. Pass the same
