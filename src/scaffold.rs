@@ -12,7 +12,10 @@ const DIRS: &[&str] = &[
 ];
 
 const FILES: &[(&str, &str)] = &[
-    (".gitignore", "/build/\n/compile_commands.json\n"),
+    (
+        ".gitignore",
+        "/build/\n/compile_commands.json\n/.easypp.lock\n",
+    ),
     (
         "src/thirdparty/README.md",
         "Put third-party code here, one folder per project.\n\

@@ -758,14 +758,20 @@ impl System {
             match dep {
                 SysDep::Pkg(name) => {
                     let flags = self.flags_for(name).1;
-                    if crate::conan::provides(name) {
+                    if !cfg!(windows) && crate::conan::provides(name) {
                         // RPATH also covers indirect shared libraries in Conan's cache.
                         all.extend(
                             flags
                                 .iter()
                                 .filter_map(|f| f.strip_prefix("-L"))
                                 .filter(|d| Path::new(d).is_absolute())
-                                .map(|d| format!("-Wl,--disable-new-dtags,-rpath,{d}")),
+                                .map(|d| {
+                                    if cfg!(target_os = "linux") {
+                                        format!("-Wl,--disable-new-dtags,-rpath,{d}")
+                                    } else {
+                                        format!("-Wl,-rpath,{d}")
+                                    }
+                                }),
                         );
                     }
                     all.extend(flags);
@@ -773,7 +779,9 @@ impl System {
                 SysDep::Lib { name, dir } => {
                     if let Some(dir) = dir {
                         all.push(format!("-L{}", dir.display()));
-                        all.push(format!("-Wl,-rpath,{}", dir.display()));
+                        if !cfg!(windows) {
+                            all.push(format!("-Wl,-rpath,{}", dir.display()));
+                        }
                     }
                     all.push(format!("-l{name}"));
                 }

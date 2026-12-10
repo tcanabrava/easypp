@@ -607,6 +607,9 @@ fn read_pipe(
             Err(error)
         };
     }
+    if available == 0 {
+        return Ok(0);
+    }
     let count = buffer.len().min(available as usize);
     pipe.read(&mut buffer[..count])
 }

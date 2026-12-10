@@ -1,5 +1,6 @@
 //! Conan installs dependencies explicitly. Discovery reads the generated .pc files.
 use easypp_core::{layout::BUILD_DIR, options::Options, process, source::Lang, toolchain, ui};
+#[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};

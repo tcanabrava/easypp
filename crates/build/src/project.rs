@@ -510,6 +510,9 @@ fn discover(
             .chain(&tests)
             .any(|target| target.system.contains(&SysDep::CudaRuntime)))
     .then(|| {
+        if !cfg!(target_os = "linux") {
+            return Err("CUDA builds currently require Linux.".into());
+        }
         if opts.shared {
             return Err("CUDA projects currently require --linkage static.".into());
         }
