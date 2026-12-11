@@ -5,6 +5,7 @@ fn fixture() -> (tempfile::TempDir, u32) {
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir(temp.path().join("bin")).unwrap();
     fs::create_dir(temp.path().join("lib")).unwrap();
+    fs::create_dir_all(temp.path().join("include/app")).unwrap();
     fs::write(temp.path().join("old"), "previous build").unwrap();
     fs::write(temp.path().join("new"), "updated build").unwrap();
     (temp, getuid().as_raw())
@@ -15,7 +16,12 @@ fn fixture() -> (tempfile::TempDir, u32) {
 fn collisions_require_ownership_and_override_for_every_artifact() {
     let (temp, owner) = fixture();
     let prefix = temp.path();
-    for installed in ["bin/app", "lib/libapp.so", "lib/libapp.a"] {
+    for installed in [
+        "bin/app",
+        "lib/libapp.so",
+        "lib/libapp.a",
+        "include/app/app.hpp",
+    ] {
         let path = prefix.join(installed);
         fs::copy(prefix.join("old"), &path).unwrap();
         let source = prefix.join("new");

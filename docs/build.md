@@ -311,11 +311,19 @@ nlohmann/json, and GoogleTest in one project.
 
 ## Installing a project
 
-Run `easypp install` to build and install the project's programs, library
-artifacts, and runtime data. The system prefix is `/usr/local`, with
-executables in `bin/`, libraries in `lib/`, and XDG data in `share/`.
+Run `easypp install` to build and install the project's programs, libraries,
+headers, and runtime data. The system prefix is `/usr/local`, with
+executables in `bin/`, libraries in `lib/`, headers in `include/`, and XDG
+data in `share/`.
 Use `--release` for an optimized build or `--linkage shared` to install
 shared libraries.
+
+Regular header files in `src/libs/<name>/` keep their layout under
+`include/<name>/`, including for header-only libraries. A consumer can
+include `<score/score.hpp>` from the installed include directory and link
+with `-lscore` for a compiled library. Easypp installs `.h`, `.hh`, `.hpp`,
+`.hxx`, `.h++`, and `.cuh` headers and `.inc`, `.inl`, `.ipp`, `.tcc`, and
+`.tpp` fragments from these folders.
 
 If a destination file already exists, the install stops before publishing
 anything. Use `easypp install --override` to replace existing files in
@@ -367,7 +375,8 @@ DESTDIR="$PWD/package-root" easypp install --prefix /usr --release
 ```
 
 In this example, the packager collects `package-root/usr/bin/`,
-`package-root/usr/lib/`, and `package-root/usr/share/`. The staging tree
+`package-root/usr/lib/`, `package-root/usr/include/`, and
+`package-root/usr/share/`. The staging tree
 contains the package files. Easypp's per-checkout installation manifest and
 home launcher are reserved for regular installations. Use a fresh staging
 directory for each package build so the package contains only current files.

@@ -1,6 +1,6 @@
 //! Installs build artifacts and shared data into a local prefix.
 use easypp_build::{builder, project::Project};
-use easypp_core::{options::Options, ui};
+use easypp_core::{layout::LIBS_DIR, options::Options, ui};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -96,6 +96,7 @@ pub fn run(
     let programs: Vec<_> = project.bins.iter().collect();
     crate::build_project(project, opts, &programs)?;
 
+    let root = canonical_project(&project.root)?;
     let mut files = BTreeMap::new();
     for program in programs {
         files.insert(
@@ -109,11 +110,18 @@ pub fn run(
             files.insert(Path::new("lib").join(path.file_name().unwrap()), path);
         }
     }
+    library_headers(project, &root, &mut files)?;
     let data = Path::new("data");
     if fs::symlink_metadata(data).is_ok_and(|metadata| !metadata.is_dir()) {
         return Err("data/ must be a directory".into());
     }
-    walk(data, &mut |path| {
+    walk(data, true, &mut |path, kind| {
+        if !kind.is_file() {
+            return Err(format!(
+                "cannot install {}: expected a regular file",
+                path.display()
+            ));
+        }
         let relative = path.strip_prefix("data").unwrap();
         let dest = data_destination(relative);
         if let Some(other) = files.insert(dest.clone(), path.to_path_buf()) {
@@ -127,10 +135,9 @@ pub fn run(
         Ok(())
     })?;
     if files.is_empty() {
-        return Err("there are no programs, libraries, or data files to install".into());
+        return Err("there are no programs, libraries, headers, or data files to install".into());
     }
 
-    let root = canonical_project(&project.root)?;
     let owner = rustix::process::getuid().as_raw();
     let interrupted = interrupt_flag()?;
     let cancelled = || interrupted.load(Ordering::Relaxed);
@@ -224,6 +231,44 @@ fn canonical_project(root: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("cannot resolve project directory {}: {e}", root.display()))
 }
 
+fn library_headers(
+    project: &Project,
+    root: &Path,
+    files: &mut BTreeMap<PathBuf, PathBuf>,
+) -> Result<(), String> {
+    for library in project.libs.values().filter(|library| !library.third_party) {
+        let directory = root.join(&library.dir);
+        let resolved = directory.canonicalize().map_err(|e| {
+            format!(
+                "cannot resolve library directory {}: {e}",
+                directory.display()
+            )
+        })?;
+        if resolved != directory {
+            continue;
+        }
+        walk(&library.dir, false, &mut |path, kind| {
+            if kind.is_file() && is_installable_header(path) {
+                let relative = path.strip_prefix(LIBS_DIR).unwrap();
+                files.insert(Path::new("include").join(relative), path.to_path_buf());
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn is_installable_header(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "h" | "hh" | "hpp" | "hxx" | "h++" | "cuh" | "inc" | "inl" | "ipp" | "tcc" | "tpp"
+            )
+        })
+}
+
 /// A data/ directory mirrors share/. Recognize conventional top-level desktop
 /// metadata and KDE's size-apps-name image filenames as well.
 fn data_destination(path: &Path) -> PathBuf {
@@ -250,7 +295,11 @@ fn data_destination(path: &Path) -> PathBuf {
     share.join(path)
 }
 
-fn walk(dir: &Path, visit: &mut impl FnMut(&Path) -> Result<(), String>) -> Result<(), String> {
+fn walk(
+    dir: &Path,
+    include_hidden: bool,
+    visit: &mut impl FnMut(&Path, fs::FileType) -> Result<(), String>,
+) -> Result<(), String> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir == Path::new("data") => {
@@ -260,19 +309,17 @@ fn walk(dir: &Path, visit: &mut impl FnMut(&Path) -> Result<(), String>) -> Resu
     };
     for entry in entries {
         let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        if !include_hidden && entry.file_name().as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
         let path = entry.path();
         let kind = entry
             .file_type()
             .map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
         if kind.is_dir() {
-            walk(&path, visit)?;
-        } else if kind.is_file() {
-            visit(&path)?;
+            walk(&path, include_hidden, visit)?;
         } else {
-            return Err(format!(
-                "cannot install {}: expected a regular file",
-                path.display()
-            ));
+            visit(&path, kind)?;
         }
     }
     Ok(())

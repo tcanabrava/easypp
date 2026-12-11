@@ -169,6 +169,7 @@ fn arm64_package_runs_from_the_staged_files() {
     let prefix = stage.join("usr");
     let executable = prefix.join("bin/checksum");
     let library = prefix.join("lib/libchecksum.so");
+    assert!(prefix.join("include/checksum/checksum.hpp").is_file());
     for artifact in [&executable, &library] {
         let header = fs::read(artifact).unwrap();
         assert_eq!(&header[..4], b"\x7fELF", "{}", artifact.display());

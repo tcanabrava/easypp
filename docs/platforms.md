@@ -104,7 +104,8 @@ DESTDIR="$PWD/package-root" easypp install --target aarch64-linux-gnu \
 ```
 
 In the checksum example, this puts the ARM64 executable and its shared
-library in `package-root/usr/bin/` and `package-root/usr/lib/`. To try the
+library in `package-root/usr/bin/` and `package-root/usr/lib/`, with headers
+in `package-root/usr/include/checksum/`. To try the
 staged executable on the build host with the default sysroot, run
 `qemu-aarch64 -L /usr/aarch64-linux-gnu package-root/usr/bin/checksum`.
 See the [package staging guide](build.md#package-staging).

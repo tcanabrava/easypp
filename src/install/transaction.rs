@@ -358,7 +358,7 @@ impl Record {
         let mut components = path.components();
         let allowed = match components.next() {
             Some(Component::Normal(first))
-                if matches!(first.as_bytes(), b"bin" | b"lib" | b"share") =>
+                if matches!(first.as_bytes(), b"bin" | b"lib" | b"include" | b"share") =>
             {
                 components.next().is_some()
                     && path

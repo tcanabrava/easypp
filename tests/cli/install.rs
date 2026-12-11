@@ -5,7 +5,14 @@ use std::os::unix::fs::symlink;
 fn stages_a_runnable_package_without_installing_into_home() {
     let project = Project::temporary("stage-package");
     project
-        .write("src/libs/answer/answer.hpp", "int answer();\n")
+        .write(
+            "src/libs/answer/answer.hpp",
+            "#include \"detail/offset.inl\"\nint answer();\n",
+        )
+        .write(
+            "src/libs/answer/detail/offset.inl",
+            "inline constexpr int offset = 1;\n",
+        )
         .write(
             "src/libs/answer/answer.cpp",
             "int answer() { return 42; }\n",
@@ -38,7 +45,9 @@ fn stages_a_runnable_package_without_installing_into_home() {
     assert!(prefix.join("lib/libanswer.so").is_file());
     assert!(prefix.join("share/applications/demo.desktop").is_file());
     let entries: Vec<_> = fs::read_dir(&prefix).unwrap().collect();
-    assert_eq!(entries.len(), 3, "{entries:?}");
+    assert_eq!(entries.len(), 4, "{entries:?}");
+    assert!(prefix.join("include/answer/detail/offset.inl").is_file());
+    assert!(!prefix.join("include/answer/answer.cpp").exists());
     assert!(!home.join("easypp").exists());
     assert!(!stage.join("usr/local").exists());
 
@@ -56,6 +65,94 @@ fn stages_a_runnable_package_without_installing_into_home() {
         fs::read_to_string(prefix.join("share/applications/demo.desktop")).unwrap(),
         "[Desktop Entry]\nName=Updated\n"
     );
+
+    project.remove("src");
+    project.remove("build");
+    let consumer = Project::temporary("staged-library-consumer");
+    consumer.write(
+        "client.cpp",
+        "#include <answer/answer.hpp>\nint main() { return answer() + offset != 43; }\n",
+    );
+    let client = consumer.dir.join("client");
+    let output = Command::new(easypp_core::toolchain::host(easypp_core::source::Lang::Cpp))
+        .current_dir(&consumer.dir)
+        .arg("client.cpp")
+        .arg("-I")
+        .arg(prefix.join("include"))
+        .arg("-L")
+        .arg(prefix.join("lib"))
+        .args(["-lanswer", "-o"])
+        .arg(&client)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    let output = Command::new(client)
+        .env("LD_LIBRARY_PATH", prefix.join("lib"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+}
+
+#[test]
+fn header_only_libraries_install_upgrade_and_uninstall() {
+    let project = Project::temporary("install-headers");
+    project
+        .write(
+            "src/libs/units/old.hpp",
+            "inline int units() { return 1; }\n",
+        )
+        .write("src/libs/units/.private/hidden.hpp", "")
+        .write("src/libs/units/README.md", "Project notes\n")
+        .write("src/thirdparty/vendor/include/vendor/config.hpp", "")
+        .write("elsewhere/external.hpp", "");
+    symlink(
+        project.dir.join("elsewhere"),
+        project.dir.join("src/libs/units/linked"),
+    )
+    .unwrap();
+    let prefix = project.dir.join("prefix");
+    let install = || {
+        let mut command = Command::new(easypp());
+        command
+            .current_dir(&project.dir)
+            .env_remove("DESTDIR")
+            .args(["install", "--prefix"])
+            .arg(&prefix);
+        command
+    };
+    let installed = install().output().unwrap();
+    assert!(installed.status.success(), "{}", text(&installed));
+    let includes = prefix.join("include");
+    assert!(includes.join("units/old.hpp").is_file());
+    for path in [
+        "units/.private",
+        "units/README.md",
+        "units/linked",
+        "vendor",
+    ] {
+        assert!(!includes.join(path).exists(), "{path}");
+    }
+    assert!(!prefix.join("lib").exists());
+
+    fs::rename(
+        project.dir.join("src/libs/units/old.hpp"),
+        project.dir.join("src/libs/units/new.hpp"),
+    )
+    .unwrap();
+    let upgraded = install().arg("--override").output().unwrap();
+    assert!(upgraded.status.success(), "{}", text(&upgraded));
+    assert!(!includes.join("units/old.hpp").exists());
+    assert!(includes.join("units/new.hpp").is_file());
+
+    let removed = Command::new(easypp())
+        .current_dir(&project.dir)
+        .env_remove("DESTDIR")
+        .args(["uninstall", "--prefix"])
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    assert!(removed.status.success(), "{}", text(&removed));
+    assert!(!includes.join("units/new.hpp").exists());
 }
 
 #[test]
