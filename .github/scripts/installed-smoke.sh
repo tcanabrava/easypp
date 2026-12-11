@@ -19,6 +19,36 @@ case "${1-}" in
         printf '%s\n' "$results"
         grep -Fq '1 passed; 0 failed' <<<"$results"
         ;;
+    staging)
+        mkdir "$workspace/producer"
+        cp -R "$repo/examples/qemu-cpp/src" "$workspace/producer/"
+        cp "$workspace/producer/src/bin/checksum.cpp" "$workspace/client.cpp"
+        cd "$workspace/producer"
+        for linkage in static shared; do
+            DESTDIR="$workspace/$linkage stage" easypp install \
+                --prefix /usr --release --linkage "$linkage"
+        done
+        cd "$workspace"
+        rm -r -- "$workspace/producer"
+        for linkage in static shared; do
+            prefix="$workspace/$linkage stage/usr"
+            test -f "$prefix/include/checksum/checksum.hpp"
+            test ! -e "$prefix/.easypp-installed.json"
+            test ! -e "$prefix/launch.sh"
+            if [[ $linkage == static ]]; then
+                test -f "$prefix/lib/libchecksum.a"
+            else
+                test -f "$prefix/lib/libchecksum.so"
+            fi
+            output=$("$prefix/bin/checksum")
+            grep -Fxq 'native checksum: 42' <<<"$output"
+            "${CXX:-clang++}" -std=c++23 client.cpp -I "$prefix/include" \
+                -L "$prefix/lib" -lchecksum -o client
+            output=$(LD_LIBRARY_PATH="$prefix/lib" ./client)
+            printf '%s client: %s\n' "$linkage" "$output"
+            grep -Fxq 'native checksum: 42' <<<"$output"
+        done
+        ;;
     conan)
         cp -R "$repo/examples/conan-json" "$workspace/conan-json"
         cd "$workspace/conan-json"
@@ -35,7 +65,7 @@ case "${1-}" in
         done
         ;;
     *)
-        printf 'Usage: %s student|conan\n' "$0" >&2
+        printf 'Usage: %s student|staging|conan\n' "$0" >&2
         exit 2
         ;;
 esac

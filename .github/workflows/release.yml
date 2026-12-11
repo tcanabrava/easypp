@@ -79,6 +79,10 @@ jobs:
         shell: bash
         run: bash .github/scripts/release-smoke.sh "$RUNNER_TEMP"/easypp-dist/*.tar.gz student
 
+      - name: Stage and consume static and shared libraries with the packaged binary
+        shell: bash
+        run: bash .github/scripts/release-smoke.sh "$RUNNER_TEMP"/easypp-dist/*.tar.gz staging
+
       - name: Exercise a fresh Conan installation with the packaged binary
         if: matrix.image == 'archlinux:latest'
         shell: bash

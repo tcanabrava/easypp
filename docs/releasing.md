@@ -6,9 +6,11 @@
 
 Use the packaged easypp on x86-64 Linux. The release workflow checks the same
 archive on Arch Linux and Ubuntu 24.04 with Clang. Its smoke test creates a
-project, compiles and runs it, and runs its tests. The Arch job also starts
-with an empty Conan cache and exercises the zlib, nlohmann/json, and GoogleTest
-example. The separate Linux CI suite covers the wider examples and tools.
+project, compiles and runs it, and runs its tests. Both jobs stage static and
+shared libraries and compile a separate client against each staged package.
+The Arch job also starts with an empty Conan cache and exercises the zlib,
+nlohmann/json, and GoogleTest example. The separate Linux CI suite covers the
+wider examples and tools.
 
 macOS on Apple silicon with Apple Clang and Windows x64 with MSYS2 UCRT64 GCC
 have experimental support for the basic project workflow. Build easypp from
@@ -56,4 +58,5 @@ cargo rustc --release --locked --target x86_64-unknown-linux-gnu \
 bash .github/scripts/package-release.sh \
   target/x86_64-unknown-linux-gnu/release/easypp dist
 bash .github/scripts/release-smoke.sh dist/easypp-0.1.0-linux-x86_64.tar.gz student
+bash .github/scripts/release-smoke.sh dist/easypp-0.1.0-linux-x86_64.tar.gz staging
 ```
