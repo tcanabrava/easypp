@@ -15,6 +15,12 @@ diagnostics stay grouped with the command that produced them.
   `"static_lib1/lib1_header.hpp"`, it links `static_lib1`, plus whatever
   `static_lib1` includes from other libraries, in the right static-link order.
   Circular dependencies between libraries are reported as errors.
+  For macro-based includes, easypp asks the C or C++ compiler which project
+  headers the macro selects. Probes across libraries share the build's job
+  limit, as do probes across executables and tests. Later builds reuse results
+  while the inputs are current. Use
+  literal includes to discover external packages whose compiler flags are needed
+  to find their headers.
 - **Include paths**: only `src/libs` is on the include path, so a library's
   header is always written with its folder: `#include "static_lib1/lib1_header.hpp"`.
   Inside a library, its own headers can be included as `"lib1_header.hpp"`
@@ -46,7 +52,8 @@ with `easypp export-cmake`.
 - **C++ named modules**: put interfaces and partitions (for example, `.cppm`
   files) next to the other sources in a library or multi-file executable.
   `import name;` discovers the provider and links its library. Clang builds
-  compiled module interfaces before their importers, and interface changes
+  compiled module interfaces before their importers. Each importer can start
+  once its own interfaces and header units are ready. Interface changes
   invalidate dependent objects. See the [modules example](../examples/modules/README.md).
   When source declarations identify a named-module project, easypp also uses
   `clang-scan-deps` if installed to discover imports in included headers and
@@ -286,6 +293,13 @@ so use automatic dependency installation with projects and remotes you trust.
 Use `easypp deps install --release` to install explicitly, with `--build-missing`
 if needed.
 
+For a prepared classroom or CI environment, run `easypp build --no-provision`
+or pass the same flag to `run` or `test`. Easypp uses existing Conan metadata
+for the selected profile and stops with an install command if that metadata
+is missing or stale. The flag also disables Conan bootstrapping and EasyBuild
+provisioning. It can be used independently of `--frozen` and still allows
+loading installed Lmod modules.
+
 Use ordinary includes such as `#include <zlib.h>`. Conan generates pkg-config
 metadata under `build/conan/release/`. Omitting `--release` selects a separate
 Debug installation from the same manifest. The manifest pins direct
@@ -297,11 +311,19 @@ nlohmann/json, and GoogleTest in one project.
 
 ## Installing a project
 
-Run `easypp install` to build and install the project's programs, library
-artifacts, and runtime data. The system prefix is `/usr/local`, with
-executables in `bin/`, libraries in `lib/`, and XDG data in `share/`.
+Run `easypp install` to build and install the project's programs, libraries,
+headers, and runtime data. The system prefix is `/usr/local`, with
+executables in `bin/`, libraries in `lib/`, headers in `include/`, and XDG
+data in `share/`.
 Use `--release` for an optimized build or `--linkage shared` to install
 shared libraries.
+
+Regular header files in `src/libs/<name>/` keep their layout under
+`include/<name>/`, including for header-only libraries. A consumer can
+include `<score/score.hpp>` from the installed include directory and link
+with `-lscore` for a compiled library. Easypp installs `.h`, `.hh`, `.hpp`,
+`.hxx`, `.h++`, and `.cuh` headers and `.inc`, `.inl`, `.ipp`, `.tcc`, and
+`.tpp` fragments from these folders.
 
 If a destination file already exists, the install stops before publishing
 anything. Use `easypp install --override` to replace existing files in
@@ -316,8 +338,17 @@ easypp backs up existing files before publishing an override. An install
 interrupted by Ctrl+C, SIGTERM, or SIGHUP rolls back new files and restores
 the backups. If an existing file is a symbolic link, only the link is
 replaced. A successful install removes its backups. If the installer is
-forcibly killed, the next install into that prefix recovers the interrupted
-transaction before proceeding.
+forcibly killed, the next install or uninstall in that prefix recovers the
+interrupted transaction before proceeding.
+
+Run `easypp uninstall` from the original checkout to remove its installed
+files without rebuilding. Each prefix records which checkout installed each
+file. Uninstall preserves files that have changed since installation and
+leaves the shared `launch.sh` in place. On upgrade, `easypp install --override`
+also removes unchanged files from that checkout that are absent from the
+new install. This includes libraries omitted by a change in `--linkage`.
+Files from installations that predate this tracking can be removed manually
+or registered by reinstalling with `--override`.
 
 Lay out `data/` the same way as `share/`. For example, put desktop files
 in `data/applications/`, AppStream metadata in `data/metainfo/`, icons
@@ -333,3 +364,27 @@ installation visible to your shell and desktop session. An existing
 easypp launcher with the same contents can be reused by other projects.
 Installation directories must be real directories so file copies stay within
 the selected prefix.
+
+### Package staging
+
+Set `DESTDIR` to an absolute staging directory and pass the package's final
+prefix with `--prefix`.
+
+```sh
+DESTDIR="$PWD/package-root" easypp install --prefix /usr --release
+```
+
+In this example, the packager collects `package-root/usr/bin/`,
+`package-root/usr/lib/`, `package-root/usr/include/`, and
+`package-root/usr/share/`. The staging tree
+contains the package files. Easypp's per-checkout installation manifest and
+home launcher are reserved for regular installations. Use a fresh staging
+directory for each package build so the package contains only current files.
+With `DESTDIR` alone, the final prefix defaults to `/usr/local`.
+Use the same workflow with `--target aarch64-linux-gnu` to stage
+[ARM64 programs and libraries](platforms.md#arm64-linux-in-qemu).
+
+For a regular installation into a specific directory, run
+`easypp install --prefix "$HOME/.local"` with `DESTDIR` unset. Pass the same
+prefix to `easypp uninstall`. An explicit prefix selects that directory
+even when the default installer would fall back to `~/easypp`.

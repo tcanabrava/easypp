@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 impl Config {
-    fn replay(&self, environment: &mut Environment) -> Result<(), String> {
+    fn replay(&self, environment: &mut Environment, provision: bool) -> Result<(), String> {
         if self
             .lmod
             .modules
@@ -29,7 +29,7 @@ impl Config {
         {
             prepared = prepared.apply(&lmod, [OsStr::new("use"), path.as_os_str()], false)?;
         }
-        if !self.easybuild.recipes.is_empty() {
+        if provision && !self.easybuild.recipes.is_empty() {
             let root = std::env::current_dir().map_err(|error| error.to_string())?;
             if self.load(&lmod, prepared.clone(), true).is_err() {
                 let easybuild = EasyBuild::new(&prepared, &root)?;
@@ -41,7 +41,13 @@ impl Config {
                 )?;
             }
         }
-        *environment = self.load(&lmod, prepared, false)?;
+        *environment = self.load(&lmod, prepared, false).map_err(|error| {
+            if !provision && !self.easybuild.recipes.is_empty() {
+                format!("{error}\nEasyBuild provisioning is disabled by --no-provision. Install the modules recorded in hpc.conf before retrying.")
+            } else {
+                error
+            }
+        })?;
         Ok(())
     }
 
@@ -101,7 +107,7 @@ pub(super) fn replay_stack(modules: Vec<String>, path: Option<&str>) -> Result<(
         lmod: Lmod { modules },
         ..Config::default()
     }
-    .replay(&mut environment)?;
+    .replay(&mut environment, false)?;
     environment.reexec()
 }
 
@@ -144,6 +150,7 @@ pub fn resolve(
     root: &Path,
     executables: &ExecutableSelection,
     verbose: bool,
+    provision: bool,
 ) -> Result<(), String> {
     let initial = Environment::current();
     let mut environment = initial.clone();
@@ -151,13 +158,13 @@ pub fn resolve(
         environment.set("EASYBUILD_PREFIX", prefix);
     }
     if let Some(config) = Config::read(root)? {
-        config.replay(&mut environment)?;
+        config.replay(&mut environment, provision)?;
     }
     if let Some(lmod) = environment.lmod() {
         let before = environment.clone();
         let recipes;
         (environment, recipes) =
-            crate::discovery::resolve(root, &lmod, environment, executables, verbose)?;
+            crate::discovery::resolve(root, &lmod, environment, executables, verbose, provision)?;
         if environment != before {
             let mut modules = Vec::new();
             let mut recorded_recipes = Vec::new();

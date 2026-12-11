@@ -134,3 +134,284 @@ fn explains_undefined_references() {
         "{out}"
     );
 }
+
+#[test]
+fn expands_macro_includes_for_rebuilds_and_project_library_discovery() {
+    let p = Project::temporary("macro-includes");
+    let macros = r#"
+#define CONCAT_IMPL(a, b) a##b
+#define CONCAT(a, b) CONCAT_IMPL(a, b)
+#define STRINGIZE_IMPL(x) #x
+#define STRINGIZE(x) STRINGIZE_IMPL(x)
+#define MAKE_HEADER(base, suffix) STRINGIZE(CONCAT(base, suffix))
+#define PLATFORM win32
+"#;
+    let local_header = "src/bin/driver_win32.h";
+    p.write(local_header, "#define DRIVER_VALUE 42\n");
+    p.write(
+        "src/bin/local.c",
+        &format!(
+            "{macros}#include MAKE_HEADER(driver_, PLATFORM.h)\n\
+             int main(void) {{ return DRIVER_VALUE != 42; }}\n"
+        ),
+    );
+    let first = p.ok(&["run", "local", "--release"]);
+    assert!(first.contains("Compiling src/bin/local.c"), "{first}");
+    let unchanged = p.ok(&["run", "local", "--release"]);
+    assert!(!unchanged.contains("Compiling "), "{unchanged}");
+    fs::File::open(p.dir.join(local_header))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now())
+        .unwrap();
+    let updated = p.ok(&["run", "local", "--release"]);
+    assert!(updated.contains("Compiling src/bin/local.c"), "{updated}");
+
+    // The macro is used in a header-only library and expanded in the program's
+    // context. Only one of the two driver libraries should reach the link line.
+    p.write(
+        "src/libs/config/select.h",
+        "#include MAKE_HEADER(PLATFORM/driver_, PLATFORM.h)\n",
+    );
+    for (platform, value) in [("win32", 42), ("unix_driver", 17)] {
+        let header = format!("driver_{platform}.h");
+        p.write(
+            &format!("src/libs/{platform}/{header}"),
+            "int driver_value(void);\n",
+        );
+        p.write(
+            &format!("src/libs/{platform}/driver.c"),
+            &format!("#include \"{header}\"\nint driver_value(void) {{ return {value}; }}\n"),
+        );
+    }
+    let source = |macros| {
+        format!(
+            "{macros}#include \"config/select.h\"\n#include <stdio.h>\n\
+             int main(void) {{ printf(\"%d\\n\", driver_value()); }}\n"
+        )
+    };
+    p.write("src/bin/chooser.c", &source(macros));
+    let windows = p.ok(&["run", "chooser", "--release"]);
+    assert!(windows.lines().any(|line| line == "42"), "{windows}");
+
+    p.write(
+        "src/bin/chooser.c",
+        &source(&macros.replace("#define PLATFORM win32", "#define PLATFORM unix_driver")),
+    );
+    let unix = p.ok(&["run", "chooser", "--release"]);
+    assert!(unix.lines().any(|line| line == "17"), "{unix}");
+}
+
+fn probe_tracking_compiler(p: &Project) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    p.write(
+        "compiler",
+        r#"#!/bin/sh
+for source do :; done
+case "$source" in
+    src/libs/*) stage=libs ;;
+    *) stage=targets ;;
+esac
+for arg in "$@"; do
+    [ "$arg" = -M ] || continue
+    echo "$source" >> probes
+    if mkdir "$stage-probe-active" 2>/dev/null; then
+        tries=0
+        while [ ! -f "$stage-probes-overlapped" ] && [ "$tries" -lt 100 ]; do
+            sleep 0.02
+            tries=$((tries + 1))
+        done
+        rmdir "$stage-probe-active"
+    else
+        touch "$stage-probes-overlapped"
+    fi
+    break
+done
+exec clang "$@"
+"#,
+    );
+    let compiler = p.dir.join("compiler");
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
+    compiler
+}
+
+#[test]
+fn caches_macro_probes_and_invalidates_changed_inputs() {
+    let p = Project::temporary("cached-macro-includes");
+    let compiler = probe_tracking_compiler(&p);
+    p.write(
+        "src/bin/demo/main.c",
+        "#include \"select.h\"\n#include <stdio.h>\n\
+         int main(void) { printf(\"%d\\n\", driver()); }\n",
+    );
+    p.write(
+        "src/bin/demo/select.h",
+        "#if __has_include(\"optional.h\")\n#define DRIVER \"new/driver.h\"\n\
+         #else\n#define DRIVER \"old/driver.h\"\n#endif\n#include DRIVER\n",
+    );
+    p.write(
+        "src/bin/demo/other.c",
+        "#define VALUE_HEADER \"value.h\"\n#include VALUE_HEADER\nint value(void) { return VALUE; }\n",
+    )
+    .write("src/bin/demo/value.h", "#define VALUE 1\n");
+    for (name, value) in [("old", 17), ("new", 42)] {
+        p.write(&format!("src/libs/{name}/driver.h"), "int driver(void);\n");
+        p.write(
+            &format!("src/libs/{name}/driver.c"),
+            &format!("int driver(void) {{ return {value}; }}\n"),
+        );
+    }
+
+    let run = |expected: &str, flags, extra: &[&str]| {
+        let out = Command::new(easypp())
+            .args(["run", "demo", "--release", "-j4"])
+            .args(extra)
+            .current_dir(&p.dir)
+            .env("CC", &compiler)
+            .env("CFLAGS", flags)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+        fs::read_to_string(p.dir.join("probes"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+
+    assert_eq!(run("17", "-DOPTION=1", &[]), 2);
+    assert!(p.exists("targets-probes-overlapped"));
+    assert_eq!(run("17", "-DOPTION=1", &[]), 2);
+    assert_eq!(run("17", "-DOPTION=1", &["--no-cache"]), 4);
+    p.write("src/bin/demo/value.h", "#define VALUE 2\n");
+    assert_eq!(run("17", "-DOPTION=1", &[]), 5);
+    assert_eq!(run("17", "-DOPTION=1", &[]), 5);
+
+    p.write("src/bin/demo/optional.h", "");
+    assert_eq!(run("42", "-DOPTION=1", &[]), 7);
+    assert_eq!(run("42", "-DOPTION=1", &[]), 7);
+    assert_eq!(run("42", "-DOPTION=2", &[]), 9);
+    assert_eq!(run("42", "-DOPTION=2", &[]), 9);
+}
+
+#[test]
+fn static_archives_can_run_concurrently_before_linking() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("parallel-archives");
+    p.write("src/libs/base/base.h", "int base(void);\n")
+        .write(
+            "src/libs/base/base.c",
+            "#include \"base.h\"\nint base(void) { return 41; }\n",
+        )
+        .write("src/libs/derived/derived.h", "int derived(void);\n")
+        .write(
+            "src/libs/derived/derived.c",
+            "#include \"derived.h\"\n#include \"base/base.h\"\nint derived(void) { return base() + 1; }\n",
+        )
+        .write(
+            "src/bin/main.c",
+            "#include \"derived/derived.h\"\nint main(void) { return derived() != 42; }\n",
+        );
+
+    let archiver = easypp_core::process::executable_in_path("llvm-ar")
+        .or_else(|| easypp_core::process::executable_in_path("ar"))
+        .unwrap();
+    p.write(
+        "tools/llvm-ar",
+        r#"#!/bin/sh
+if mkdir archive-active 2>/dev/null; then
+    tries=0
+    while [ ! -f archives-overlapped ] && [ "$tries" -lt 100 ]; do
+        sleep 0.02
+        tries=$((tries + 1))
+    done
+    rmdir archive-active
+else
+    touch archives-overlapped
+fi
+exec "$ARCHIVER" "$@"
+"#,
+    );
+    fs::set_permissions(
+        p.dir.join("tools/llvm-ar"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = || {
+        let out = Command::new(easypp())
+            .args(["run", "--release", "-j2"])
+            .current_dir(&p.dir)
+            .env("ARCHIVER", &archiver)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+
+    let first = run();
+    assert!(p.exists("archives-overlapped"), "{first}");
+    assert!(first.contains("Linking build/release/bin/main"), "{first}");
+    let warm = run();
+    assert!(
+        !warm.contains("Archiving") && !warm.contains("Linking"),
+        "{warm}"
+    );
+}
+
+#[test]
+fn macro_probes_overlap_across_libraries_and_executables() {
+    let p = Project::temporary("batched-macro-includes");
+    let compiler = probe_tracking_compiler(&p);
+    for (name, value) in [("left", 41), ("right", 42)] {
+        p.write(
+            &format!("src/libs/{name}/driver.h"),
+            &format!("int {name}(void);\n"),
+        )
+        .write(
+            &format!("src/libs/{name}/config.h"),
+            &format!("#define VALUE {value}\n"),
+        )
+        .write(
+            &format!("src/libs/{name}/driver.c"),
+            &format!(
+                "#define CONFIG_HEADER \"config.h\"\n#include CONFIG_HEADER\n\
+                 int {name}(void) {{ return VALUE; }}\n"
+            ),
+        );
+    }
+    for (directory, name, value) in [("bin", "left", 41), ("tests", "right", 42)] {
+        p.write(
+            &format!("src/{directory}/{name}.c"),
+            &format!(
+                "#define DRIVER_HEADER \"{name}/driver.h\"\n#include DRIVER_HEADER\n\
+                 int main(void) {{ return {name}() != {value}; }}\n"
+            ),
+        );
+    }
+    let build = || {
+        let out = Command::new(easypp())
+            .args(["build", "--release", "--binaries", "--test", "-j2"])
+            .current_dir(&p.dir)
+            .env("CC", &compiler)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+
+    let first = build();
+    assert!(p.exists("libs-probes-overlapped"), "{first}");
+    assert!(p.exists("targets-probes-overlapped"), "{first}");
+    assert!(p.exists("build/release/bin/left"));
+    assert!(p.exists("build/release/tests/right"));
+    build();
+    let probes = fs::read_to_string(p.dir.join("probes")).unwrap();
+    assert_eq!(probes.lines().count(), 4, "{probes}");
+}

@@ -1,8 +1,6 @@
 //! `easypp new` / `easypp init`: writes the standard layout with a tiny example.
 
 use easypp_core::generated;
-use rustix::fs::{Mode, mkdirat};
-use rustix::io::Errno;
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -14,7 +12,10 @@ const DIRS: &[&str] = &[
 ];
 
 const FILES: &[(&str, &str)] = &[
-    (".gitignore", "/build/\n/compile_commands.json\n"),
+    (
+        ".gitignore",
+        "/build/\n/compile_commands.json\n/.easypp.lock\n",
+    ),
     (
         "src/thirdparty/README.md",
         "Put third-party code here, one folder per project.\n\
@@ -89,27 +90,21 @@ int main()
 
 /// Creates `dir` with the standard layout. Fails if `dir` already exists.
 pub fn new_project(dir: &Path) -> Result<(), String> {
-    let name = dir
-        .file_name()
-        .ok_or_else(|| format!("invalid project path '{}'", dir.display()))?;
-    let parent = dir.parent().unwrap_or(Path::new("."));
-    let create_error = |e: std::io::Error| format!("cannot create {}: {e}", dir.display());
-    let parent = generated::open_directory(parent, true).map_err(create_error)?;
-    match mkdirat(&parent, name, Mode::from_raw_mode(0o777)) {
+    match generated::create_directory(dir) {
         Ok(()) => {}
-        Err(Errno::EXIST) => return Err(format!("'{}' already exists", dir.display())),
-        Err(error) => return Err(create_error(error.into())),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            return Err(format!("'{}' already exists", dir.display()));
+        }
+        Err(error) => return Err(format!("cannot create {}: {error}", dir.display())),
     }
     write_layout(dir)
 }
 
 /// Adds the standard layout to an existing folder that has no `src/` yet.
 pub fn init(dir: &Path) -> Result<(), String> {
-    let directory = generated::open_directory(dir, false)
-        .map_err(|e| format!("cannot open {}: {e}", dir.display()))?;
-    match mkdirat(&directory, "src", Mode::from_raw_mode(0o777)) {
+    match generated::create_directory(&dir.join("src")) {
         Ok(()) => {}
-        Err(Errno::EXIST) => {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
             return Err("src/ already exists here; `init` only sets up folders without one".into());
         }
         Err(error) => return Err(format!("cannot create src/: {error}")),
@@ -120,7 +115,7 @@ pub fn init(dir: &Path) -> Result<(), String> {
 fn write_layout(dir: &Path) -> Result<(), String> {
     for d in DIRS {
         let path = dir.join(d);
-        generated::open_directory(&path, true)
+        generated::ensure_directory(&path)
             .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
     }
     // Editor settings: clangd then formats and lints like `easypp fmt`/`lint`.

@@ -25,7 +25,7 @@ impl Lang {
     }
 }
 
-/// What `includes()` reports for `#include SOME_MACRO`, which cannot be followed.
+/// What `includes()` reports for an include operand that needs macro expansion.
 pub const MACRO_INCLUDE: &str = "#include macro";
 
 /// What `includes()` reports for a file that defines `main()`.

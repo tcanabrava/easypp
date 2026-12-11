@@ -5,7 +5,7 @@
 //! `cargo test` also builds and tests every example.
 //! See the CI workflow for the additional dependencies.
 
-#![cfg(not(miri))] // The CLI suite spawns native executables.
+#![cfg(all(target_os = "linux", not(miri)))] // Native hosts have their own smoke suite.
 
 mod beginner;
 mod build_selection;
@@ -19,6 +19,7 @@ mod examples;
 mod grammar;
 mod hpc;
 mod incremental;
+mod install;
 mod libraries;
 mod modules;
 mod platforms;

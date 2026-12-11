@@ -1,4 +1,5 @@
 use super::support::*;
+use easypp_core::cross;
 
 fn have_arm64_qemu() -> bool {
     have("aarch64-linux-gnu-g++")
@@ -120,6 +121,76 @@ fn qemu_cpp_example_runs_and_passes_its_test_on_arm64() {
             ])
             .contains("1 passed")
     );
+}
+
+#[test]
+fn arm64_package_runs_from_the_staged_files() {
+    if !have_arm64_qemu() {
+        return;
+    }
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/qemu-cpp");
+    let project = Project::copy_example(&example);
+    let install = || {
+        let mut command = Command::new(easypp());
+        command.current_dir(&project.dir).args([
+            "install",
+            "--target",
+            cross::TRIPLE,
+            "--release",
+            "--linkage",
+            "shared",
+        ]);
+        command
+    };
+
+    let host_prefix = project.dir.join("host-prefix");
+    let rejected = install()
+        .env_remove("DESTDIR")
+        .arg("--prefix")
+        .arg(&host_prefix)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(
+        text(&rejected).contains("set DESTDIR"),
+        "{}",
+        text(&rejected)
+    );
+    assert!(!host_prefix.exists());
+    assert!(!project.exists("build"));
+
+    let stage = project.dir.join("package-root");
+    let staged = install()
+        .env("DESTDIR", &stage)
+        .args(["--prefix", "/usr"])
+        .output()
+        .unwrap();
+    assert!(staged.status.success(), "{}", text(&staged));
+    let prefix = stage.join("usr");
+    let executable = prefix.join("bin/checksum");
+    let library = prefix.join("lib/libchecksum.so");
+    assert!(prefix.join("include/checksum/checksum.hpp").is_file());
+    for artifact in [&executable, &library] {
+        let header = fs::read(artifact).unwrap();
+        assert_eq!(&header[..4], b"\x7fELF", "{}", artifact.display());
+        assert_eq!(
+            &header[18..20],
+            &[183, 0],
+            "expected AArch64: {}",
+            artifact.display()
+        );
+    }
+
+    project.remove("build");
+    let target = cross::Target::new(None, false).unwrap();
+    let output = cross::command(Some(&target), &executable)
+        .unwrap()
+        .current_dir(&prefix)
+        .env_remove("LD_LIBRARY_PATH")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(output.stdout, b"ARM64 checksum: 42\n");
 }
 
 #[test]

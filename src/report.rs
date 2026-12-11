@@ -291,19 +291,7 @@ fn test_files(root: &Path) -> Result<BTreeMap<String, String>, String> {
 }
 
 fn hash_test_file(path: &Path) -> io::Result<String> {
-    use rustix::fs::{Mode, OFlags, open};
-    let fd = open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    )?;
-    let mut file = fs::File::from(fd);
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "expected a regular file",
-        ));
-    }
+    let mut file = generated::open_regular(path)?;
     let mut hasher = Sha256::new();
     io::copy(&mut file, &mut hasher)?;
     Ok(format!("{:x}", hasher.finalize()))

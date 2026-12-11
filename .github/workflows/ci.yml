@@ -57,3 +57,29 @@ jobs:
 
       - name: Unit, integration, and clean example builds
         run: cargo test --release --workspace -- --include-ignored
+
+  native-host:
+    name: Native smoke test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Expose the Windows C and C++ toolchain
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          cygpath -w /ucrt64/bin >> "$GITHUB_PATH"
+          printf 'CC=gcc\nCXX=g++\n' >> "$GITHUB_ENV"
+
+      - name: Build and exercise the native CLI
+        run: cargo +stable test --locked --test native_host

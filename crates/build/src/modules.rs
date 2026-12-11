@@ -39,7 +39,6 @@ pub struct Modules {
 
 #[derive(Default, Debug)]
 pub struct Plan {
-    pub depth: usize,
     pub imports: BTreeSet<String>,
 }
 
@@ -427,7 +426,8 @@ fn standard_manifest() -> Result<PathBuf, String> {
     // Older drivers can locate the manifest as a library file but do not
     // expose it through the dedicated driver query.
     let macros = Command::new(toolchain::host(Lang::Cpp))
-        .args(["-dM", "-E", "-x", "c++", "-include", "version", "/dev/null"])
+        .args(["-dM", "-E", "-x", "c++", "-include", "version", "-"])
+        .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("cannot query Clang's C++ standard library: {e}"))?;
     let macros = String::from_utf8_lossy(&macros.stdout);
@@ -464,7 +464,6 @@ fn visit(
         })?;
         visit(provider, units, providers, plans, active)?;
         let dependency = &plans[provider];
-        plan.depth = plan.depth.max(dependency.depth + 1);
         plan.imports.extend(dependency.imports.iter().cloned());
         plan.imports.insert(name.clone());
     }

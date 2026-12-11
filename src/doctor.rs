@@ -272,9 +272,14 @@ fn tool(name: &str, hint: &str) -> bool {
 
 fn probe(compiler: &str, label: &str, flags: &[String], source: &str, hint: &str) -> bool {
     let result = (|| -> std::io::Result<_> {
+        let dir = tempfile::tempdir()?;
         let mut child = Command::new(compiler)
             .args(flags)
-            .args(["-x", "c++", "-", "-o", "/dev/null"])
+            .args(["-x", "c++", "-", "-o"])
+            .arg(
+                dir.path()
+                    .join(if cfg!(windows) { "check.exe" } else { "check" }),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

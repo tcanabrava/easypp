@@ -57,6 +57,70 @@ fn escaped_depfile_paths_stay_incremental() {
 }
 
 #[test]
+fn touching_a_header_recompiles_only_its_users() {
+    let p = Project::temporary("incremental-header");
+    p.write(
+        "src/bin/main.c",
+        "#include \"demo/api.h\"\nint main(void) { return demo_0() != 1; }\n",
+    )
+    .write("src/libs/demo/api.h", "int demo_0(void);\n")
+    .write("src/libs/demo/wrapper.h", "#include \"detail.h\"\n");
+    let header = "src/libs/demo/detail.h";
+    p.write(header, "#define DEMO_VALUE 1\n");
+
+    for index in 0..99 {
+        let contents = if index < 3 {
+            format!("#include \"wrapper.h\"\nint demo_{index}(void) {{ return DEMO_VALUE; }}\n")
+        } else {
+            format!("int demo_{index}(void) {{ return 1; }}\n")
+        };
+        p.write(&format!("src/libs/demo/unit_{index:02}.c"), &contents);
+    }
+
+    let build_steps = || {
+        let output = p.ok(&["build", "--release", "-j4"]);
+        let mut steps: Vec<_> = output
+            .lines()
+            .map(str::trim_start)
+            .filter(|line| {
+                ["Compiling ", "Archiving ", "Linking "]
+                    .iter()
+                    .any(|verb| line.starts_with(verb))
+            })
+            .map(str::to_owned)
+            .collect();
+        steps.sort();
+        steps
+    };
+
+    let first = build_steps();
+    assert_eq!(
+        first
+            .iter()
+            .filter(|step| step.starts_with("Compiling "))
+            .count(),
+        100
+    );
+    let unchanged = build_steps();
+    assert!(unchanged.is_empty(), "{unchanged:?}");
+
+    fs::File::open(p.dir.join(header))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now())
+        .unwrap();
+    assert_eq!(
+        build_steps(),
+        [
+            "Archiving libdemo.a",
+            "Compiling src/libs/demo/unit_00.c",
+            "Compiling src/libs/demo/unit_01.c",
+            "Compiling src/libs/demo/unit_02.c",
+            "Linking build/release/bin/main",
+        ]
+    );
+}
+
+#[test]
 fn host_builds_follow_compilers_and_flags_from_the_environment() {
     if !have("gcc") || !have("g++") {
         return;

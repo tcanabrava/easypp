@@ -8,7 +8,7 @@ description = "Project discovery and incremental native builds for easypp"
 [dependencies]
 easypp-core.workspace = true
 easypp-deps.workspace = true
-rustix.workspace = true
+serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 turso = { version = "0.8.3", default-features = false }
 
@@ -19,3 +19,6 @@ branches = { version = "0.4.6", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true

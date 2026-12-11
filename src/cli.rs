@@ -34,6 +34,9 @@ pub struct BuildArgs {
     /// Ignore the discovery cache for this invocation.
     #[arg(long, global = true)]
     no_cache: bool,
+    /// Use installed dependencies and modules without provisioning Conan or EasyBuild packages.
+    #[arg(long, global = true)]
+    no_provision: bool,
     /// Disable AddressSanitizer and UBSan in Debug builds.
     #[arg(long, global = true)]
     no_sanitize: bool,
@@ -42,7 +45,7 @@ pub struct BuildArgs {
     linkage: Linkage,
     /// Cross-compile for ARM64 Linux and use QEMU for run and test.
     #[arg(long, global = true, value_parser = [cross::TRIPLE])]
-    target: Option<String>,
+    pub(crate) target: Option<String>,
     /// ARM64 Linux SDK and QEMU runtime root (default: /usr/aarch64-linux-gnu).
     #[arg(long, global = true, requires = "target", value_name = "DIR")]
     sysroot: Option<PathBuf>,
@@ -74,8 +77,9 @@ impl TryFrom<BuildArgs> for Options {
             options.jobs = jobs.get();
         }
         options.verbose = args.verbose;
-        options.cache = !args.no_cache;
-        options.sanitize = !args.no_sanitize;
+        options.cache &= !args.no_cache;
+        options.provision = !args.no_provision;
+        options.sanitize &= !args.no_sanitize;
         options.shared = matches!(args.linkage, Linkage::Shared);
         options.board = args.board;
         options.kernel_build = args
@@ -109,7 +113,7 @@ pub enum Actions {
     Init,
     /// Compile the project's libraries and executables.
     #[command(
-        after_help = "Example: easypp build --release -j4\n\nMissing or stale Conan dependencies are installed automatically except with --frozen."
+        after_help = "Example: easypp build --release -j4\n\nMissing or stale Conan dependencies are installed automatically except with --no-provision or --frozen."
     )]
     Build {
         #[command(flatten)]
@@ -124,14 +128,23 @@ pub enum Actions {
         #[arg(long, visible_alias = "tests")]
         test: bool,
     },
-    /// Build and install programs, project libraries, and XDG data.
+    /// Build and install programs, project libraries, headers, and XDG data.
     #[command(
-        after_help = "Installs into /usr/local, or into ~/easypp with a launcher if permissions prevent a system installation."
+        after_help = "Defaults to /usr/local, with a ~/easypp fallback when permissions block it.\nExample staging install: DESTDIR=/tmp/package easypp install --prefix /usr --release\nARM64 installs require DESTDIR."
     )]
     Install {
-        /// Replace existing files only in directories owned by the invoking user.
+        /// Install under this absolute prefix. DESTDIR stages it for packaging.
+        #[arg(long, value_name = "DIR")]
+        prefix: Option<PathBuf>,
+        /// Replace existing files in directories you own. Also prune obsolete files in managed installations.
         #[arg(long = "override")]
         overwrite: bool,
+    },
+    /// Remove files installed from this checkout.
+    Uninstall {
+        /// Use the same explicit installation prefix as easypp install.
+        #[arg(long, value_name = "DIR")]
+        prefix: Option<PathBuf>,
     },
     /// Build and run an executable from src/bin.
     #[command(after_help = "Example: easypp run hello -- --greeting Alice")]

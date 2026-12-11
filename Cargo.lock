@@ -589,6 +589,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -599,6 +600,7 @@ dependencies = [
  "easypp-core",
  "easypp-deps",
  "rustix 1.1.6",
+ "serde",
  "serde_json",
  "tempfile",
  "turso",
@@ -619,7 +621,6 @@ version = "0.1.0"
 dependencies = [
  "easypp-core",
  "quick-xml",
- "rustix 1.1.6",
  "serde_json",
 ]
 

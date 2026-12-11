@@ -15,8 +15,14 @@
 //! libraries are linked with `--as-needed`, so a guess that turns out to be
 //! unnecessary is dropped by the linker and costs nothing.
 
+mod discovery;
+
+use self::discovery::query_pkg_flags;
+pub use self::discovery::{Package, Snapshot, package_metadata};
+pub(crate) use self::discovery::{pkg_config_command, split_flags};
+
 use easypp_core::{
-    cross, process,
+    cross,
     source::{Lang, OPENMP_PRAGMA},
     toolchain, ui,
 };
@@ -42,10 +48,6 @@ pub enum SysDep {
     OpenMp,
     CudaRuntime,
 }
-
-/// Bump whenever the header-to-library rules change, so cached answers from
-/// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 10; // 10: CUDA runtime header classification
 
 pub struct HeaderResolution {
     pub provider: Option<SysDep>,
@@ -94,53 +96,8 @@ fn libc_extra(include: &str) -> Option<&'static str> {
     }
 }
 
-const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
-const EXTRA_LIB_DIRS: &[&str] = &[
-    "/usr/local/lib",
-    "/usr/local/lib64",
-    "/usr/lib",
-    "/usr/lib64",
-    "/lib",
-    "/lib64",
-];
-const FALLBACK_PC_DIRS: &[&str] = &[
-    "/usr/local/lib/pkgconfig",
-    "/usr/local/share/pkgconfig",
-    "/usr/lib/pkgconfig",
-    "/usr/lib64/pkgconfig",
-    "/usr/share/pkgconfig",
-];
-
 /// Compile flags and link flags.
 pub type Flags = (Vec<String>, Vec<String>);
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Package {
-    pub name: String,
-    /// `-I` folders from Cflags, minus the compiler's default ones.
-    pub include_dirs: Vec<PathBuf>,
-    pub cflags: Vec<String>,
-    pub libs: Vec<String>,
-}
-
-/// Everything learned by asking clang and reading pkg-config files. This is
-/// the slow part of start-up (tens of milliseconds), so it is cached per
-/// project and only redone when [`Snapshot::fingerprint`] changes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Snapshot {
-    /// The compiler's `#include <...>` search list.
-    pub include_dirs: Vec<PathBuf>,
-    /// The C++ standard library and compiler built-ins: never a library to link.
-    pub builtin_dirs: Vec<PathBuf>,
-    /// Folders searched for `lib<name>.so` / `.a`.
-    pub lib_dirs: Vec<PathBuf>,
-    /// Folders the linker already searches without `-L`.
-    pub default_lib_dirs: Vec<PathBuf>,
-    /// Folders searched for `.pc` files, existing or not.
-    pub pc_dirs: Vec<PathBuf>,
-    pub packages: Vec<Package>,
-    pub pkg_config: bool,
-}
 
 pub struct System {
     snapshot: Snapshot,
@@ -149,201 +106,6 @@ pub struct System {
     conan_packages: Vec<usize>,
     resolved: RefCell<HashMap<String, Option<SysDep>>>,
     pkg_flags: RefCell<HashMap<String, Flags>>,
-}
-
-impl Snapshot {
-    pub fn detect() -> Snapshot {
-        let mut include_dirs = compiler_include_dirs(None);
-        if include_dirs.is_empty() {
-            include_dirs = existing(FALLBACK_INCLUDE_DIRS.iter().map(PathBuf::from));
-        }
-
-        let resource_dir =
-            capture(Command::new(toolchain::host(Lang::C)).arg("-print-resource-dir"))
-                .and_then(|out| fs::canonicalize(out.trim()).ok());
-        let builtin_dirs = include_dirs
-            .iter()
-            .filter(|d| {
-                d.components().any(|c| c.as_os_str() == "c++")
-                    || resource_dir.as_ref().is_some_and(|r| d.starts_with(r))
-            })
-            .cloned()
-            .collect();
-
-        let default_lib_dirs =
-            compiler_lib_dirs(toolchain::host(Lang::Cpp), toolchain::link_flags());
-        let mut lib_dirs = default_lib_dirs.clone();
-        for dir in existing(EXTRA_LIB_DIRS.iter().map(PathBuf::from)) {
-            if !lib_dirs.contains(&dir) {
-                lib_dirs.push(dir);
-            }
-        }
-
-        let pkg_config = process::in_path("pkg-config");
-        let mut snapshot = Snapshot {
-            include_dirs,
-            builtin_dirs,
-            lib_dirs,
-            default_lib_dirs,
-            pc_dirs: Vec::new(),
-            packages: Vec::new(),
-            pkg_config,
-        };
-        snapshot.load_packages();
-        let tracked = crate::kde::packages(&snapshot.lib_dirs, &mut snapshot.packages);
-        snapshot.pc_dirs.extend(tracked);
-        snapshot
-    }
-
-    fn detect_cross(target: &cross::Target) -> Self {
-        let flags = target.flags();
-        let include_dirs = compiler_include_dirs(Some(&flags));
-        let mut lib_dirs = compiler_lib_dirs("clang", &flags);
-        lib_dirs.retain(|dir| dir.starts_with(&target.sysroot));
-        let pc_dirs = target.pkg_config_dirs();
-        let mut snapshot = Self {
-            builtin_dirs: include_dirs
-                .iter()
-                .filter(|dir| {
-                    !dir.starts_with(&target.sysroot)
-                        || dir
-                            .components()
-                            .any(|component| component.as_os_str() == "c++")
-                })
-                .cloned()
-                .collect(),
-            include_dirs,
-            default_lib_dirs: lib_dirs.clone(),
-            lib_dirs,
-            packages: Vec::new(),
-            pc_dirs,
-            // Store the resolved target flags in the snapshot. Do not query
-            // the host pkg-config or fall back to unexpanded target .pc files.
-            pkg_config: false,
-        };
-        if process::in_path("pkg-config") {
-            snapshot.load_target_packages(target);
-        }
-        snapshot
-    }
-
-    fn load_target_packages(&mut self, target: &cross::Target) {
-        let names: BTreeSet<_> = self
-            .pc_dirs
-            .iter()
-            .filter_map(|dir| fs::read_dir(dir).ok())
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "pc"))
-            .filter_map(|path| path.file_stem()?.to_str().map(str::to_owned))
-            .collect();
-        for name in names {
-            let Ok((cflags, libs)) = query_pkg_flags(&name, || target.pkg_config(&self.pc_dirs))
-            else {
-                continue;
-            };
-            let include_dirs = cflags
-                .iter()
-                .filter_map(|flag| flag.strip_prefix("-I"))
-                .map(PathBuf::from)
-                .filter(|path| !self.include_dirs.contains(path))
-                .collect();
-            self.packages.push(Package {
-                name,
-                include_dirs,
-                cflags,
-                libs,
-            });
-        }
-    }
-
-    /// Cheap to compute: the tools' and folders' modification times. Installing
-    /// or removing a library or package changes at least one of them.
-    pub fn fingerprint(&self) -> String {
-        let mut parts = vec![
-            format!("easypp {} rules {RULES_VERSION}", env!("CARGO_PKG_VERSION")),
-            format!("PKG_CONFIG_PATH={:?}", pkg_config_paths()),
-        ];
-        for program in [
-            "clang",
-            "clang++",
-            toolchain::host(Lang::C),
-            toolchain::host(Lang::Cpp),
-            "pkg-config",
-        ] {
-            parts.push(process::program_identity(program));
-        }
-        parts.push(toolchain::environment_identity().to_owned());
-        let dirs = self
-            .include_dirs
-            .iter()
-            .chain(&self.lib_dirs)
-            .chain(&self.pc_dirs);
-        for dir in dirs {
-            parts.push(format!(
-                "{} {}",
-                dir.display(),
-                process::file_stamp(Some(dir))
-            ));
-        }
-        for file in crate::conan::metadata_files() {
-            parts.push(format!(
-                "{} {}",
-                file.display(),
-                process::file_stamp(Some(&file))
-            ));
-        }
-        parts.join("\n")
-    }
-
-    fn load_packages(&mut self) {
-        let mut dirs = pkg_config_paths();
-        if let Some(paths) = std::env::var_os("PKG_CONFIG_LIBDIR") {
-            dirs.extend(std::env::split_paths(&paths));
-        } else {
-            match self
-                .pkg_config
-                .then(|| {
-                    capture(Command::new("pkg-config").args([
-                        "--variable",
-                        "pc_path",
-                        "pkg-config",
-                    ]))
-                })
-                .flatten()
-            {
-                Some(path) => dirs.extend(path.trim().split(':').map(PathBuf::from)),
-                None => dirs.extend(FALLBACK_PC_DIRS.iter().map(PathBuf::from)),
-            }
-        }
-
-        self.pc_dirs = dirs.clone();
-        let mut seen = HashSet::new();
-        for dir in dirs {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut files: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|e| e == "pc"))
-                .collect();
-            files.sort();
-            for file in files {
-                let Some(mut package) = parse_pc(&file) else {
-                    continue;
-                };
-                // Earlier folders win, like pkg-config itself.
-                if !seen.insert(package.name.clone()) {
-                    continue;
-                }
-                package
-                    .include_dirs
-                    .retain(|d| !self.include_dirs.contains(d));
-                self.packages.push(package);
-            }
-        }
-    }
 }
 
 impl System {
@@ -750,19 +512,28 @@ impl System {
         if deps.is_empty() {
             return Vec::new();
         }
-        let mut all = vec!["-Wl,--as-needed".to_string()];
+        let mut all = Vec::new();
+        if cfg!(target_os = "linux") {
+            all.push("-Wl,--as-needed".into());
+        }
         for dep in deps {
             match dep {
                 SysDep::Pkg(name) => {
                     let flags = self.flags_for(name).1;
-                    if crate::conan::provides(name) {
+                    if !cfg!(windows) && crate::conan::provides(name) {
                         // RPATH also covers indirect shared libraries in Conan's cache.
                         all.extend(
                             flags
                                 .iter()
                                 .filter_map(|f| f.strip_prefix("-L"))
                                 .filter(|d| Path::new(d).is_absolute())
-                                .map(|d| format!("-Wl,--disable-new-dtags,-rpath,{d}")),
+                                .map(|d| {
+                                    if cfg!(target_os = "linux") {
+                                        format!("-Wl,--disable-new-dtags,-rpath,{d}")
+                                    } else {
+                                        format!("-Wl,-rpath,{d}")
+                                    }
+                                }),
                         );
                     }
                     all.extend(flags);
@@ -770,7 +541,9 @@ impl System {
                 SysDep::Lib { name, dir } => {
                     if let Some(dir) = dir {
                         all.push(format!("-L{}", dir.display()));
-                        all.push(format!("-Wl,-rpath,{}", dir.display()));
+                        if !cfg!(windows) {
+                            all.push(format!("-Wl,-rpath,{}", dir.display()));
+                        }
                     }
                     all.push(format!("-l{name}"));
                 }
@@ -939,223 +712,6 @@ fn push_pair(out: &mut Vec<String>, flag: &str, value: &str) {
     }
 }
 
-pub(crate) fn split_flags(s: &str) -> Vec<String> {
-    let mut flags = Vec::new();
-    let mut word = String::new();
-    let mut quote = None;
-    let mut chars = s.chars();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\\' if quote != Some('\'') => word.push(chars.next().unwrap_or(ch)),
-            '\'' | '"' if quote == Some(ch) => quote = None,
-            '\'' | '"' if quote.is_none() => quote = Some(ch),
-            ch if ch.is_whitespace() && quote.is_none() => {
-                if !word.is_empty() {
-                    flags.push(std::mem::take(&mut word));
-                }
-            }
-            ch => word.push(ch),
-        }
-    }
-    if !word.is_empty() {
-        flags.push(word);
-    }
-    flags
-}
-
-fn existing(dirs: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for dir in dirs {
-        if let Ok(dir) = fs::canonicalize(&dir)
-            && dir.is_dir()
-            && !out.contains(&dir)
-        {
-            out.push(dir);
-        }
-    }
-    out
-}
-
-/// Merge Clang's C++ and C include search lists in that order.
-fn compiler_include_dirs(cross_flags: Option<&[String]>) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    for (lang, name) in [(Lang::Cpp, "c++"), (Lang::C, "c")] {
-        let (driver, flags) = if let Some(flags) = cross_flags {
-            ("clang", flags.to_vec())
-        } else {
-            (
-                toolchain::host(lang),
-                toolchain::compile_flags(lang).cloned().collect(),
-            )
-        };
-        for dir in include_dirs_for(driver, name, &flags) {
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        }
-    }
-    dirs
-}
-
-fn include_dirs_for(driver: &str, lang: &str, flags: &[String]) -> Vec<PathBuf> {
-    let Ok(out) = Command::new(driver)
-        .args(flags)
-        .args(["-E", "-x", lang, "-", "-v"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let dirs = stderr
-        .lines()
-        .skip_while(|l| !l.starts_with("#include <...> search starts here:"))
-        .skip(1)
-        .take_while(|l| !l.starts_with("End of search list."))
-        .map(|l| PathBuf::from(l.trim()));
-    existing(dirs)
-}
-
-fn compiler_lib_dirs(driver: &str, flags: &[String]) -> Vec<PathBuf> {
-    let Some(output) = capture(Command::new(driver).args(flags).arg("-print-search-dirs")) else {
-        return Vec::new();
-    };
-    output
-        .lines()
-        .find_map(|line| line.strip_prefix("libraries: ="))
-        .map(|dirs| existing(dirs.split(':').map(PathBuf::from)))
-        .unwrap_or_default()
-}
-
-fn pkg_config_paths() -> Vec<PathBuf> {
-    crate::conan::package_dir()
-        .into_iter()
-        .map(Path::to_path_buf)
-        .chain(
-            std::env::var_os("PKG_CONFIG_PATH")
-                .iter()
-                .flat_map(std::env::split_paths),
-        )
-        .collect()
-}
-
-pub(crate) fn pkg_config_command() -> Command {
-    let mut command = Command::new("pkg-config");
-    if let Ok(paths) = std::env::join_paths(pkg_config_paths()) {
-        command.env("PKG_CONFIG_PATH", paths);
-    }
-    command
-}
-
-/// Version and metadata location reported by the same pkg-config setup used for builds.
-pub fn package_metadata(
-    name: &str,
-    target: Option<&cross::Target>,
-) -> (Option<String>, Option<String>) {
-    let command = || {
-        target.map_or_else(pkg_config_command, |target| {
-            target.pkg_config(&target.pkg_config_dirs())
-        })
-    };
-    let version = capture(command().args(["--modversion", name]))
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    let metadata = capture(command().args(["--variable=pcfiledir", name]))
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .map(|directory| {
-            Path::new(&directory)
-                .join(format!("{name}.pc"))
-                .to_string_lossy()
-                .into_owned()
-        });
-    (version, metadata)
-}
-
-fn query_pkg_flags(name: &str, command: impl Fn() -> Command) -> Result<Flags, String> {
-    let query = |flag| {
-        let out = command()
-            .args([flag, name])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-        Ok(split_flags(&String::from_utf8_lossy(&out.stdout)))
-    };
-    Ok((query("--cflags")?, query("--libs")?))
-}
-
-fn capture(command: &mut Command) -> Option<String> {
-    let out = command.output().ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// Minimal `.pc` reader: variables, `Cflags:` and `Libs:`.
-fn parse_pc(path: &Path) -> Option<Package> {
-    let text = fs::read_to_string(path).ok()?;
-    let name = path.file_stem()?.to_string_lossy().into_owned();
-    let mut vars: HashMap<String, String> = HashMap::new();
-    if let Some(dir) = path.parent() {
-        vars.insert("pcfiledir".into(), dir.to_string_lossy().into_owned());
-    }
-    let (mut cflags, mut libs) = (String::new(), String::new());
-
-    for line in text.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        let colon = line.find(':');
-        let equals = line.find('=');
-        match (colon, equals) {
-            (Some(c), e) if e.is_none_or(|e| c < e) => {
-                let value = expand(line[c + 1..].trim(), &vars);
-                match line[..c].trim() {
-                    "Cflags" | "CFlags" => cflags = value,
-                    "Libs" => libs = value,
-                    _ => {}
-                }
-            }
-            (_, Some(e)) => {
-                let value = expand(line[e + 1..].trim(), &vars);
-                vars.insert(line[..e].trim().to_string(), value);
-            }
-            _ => {}
-        }
-    }
-
-    let cflags = split_flags(&cflags);
-    let include_dirs = existing(
-        cflags
-            .iter()
-            .filter_map(|f| f.strip_prefix("-I"))
-            .map(PathBuf::from),
-    );
-    Some(Package {
-        name,
-        include_dirs,
-        cflags,
-        libs: split_flags(&libs),
-    })
-}
-
-fn expand(value: &str, vars: &HashMap<String, String>) -> String {
-    let mut out = String::new();
-    let mut rest = value;
-    while let Some(start) = rest.find("${") {
-        out.push_str(&rest[..start]);
-        let Some(end) = rest[start..].find('}') else {
-            break;
-        };
-        let key = &rest[start + 2..start + end];
-        out.push_str(vars.get(key).map_or("", String::as_str));
-        rest = &rest[start + end + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1224,17 +780,6 @@ mod tests {
             Some(SysDep::Pkg("foo-4.0".into()))
         );
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn expands_pc_variables() {
-        let mut vars = HashMap::new();
-        vars.insert("prefix".to_string(), "/usr".to_string());
-        vars.insert("includedir".to_string(), expand("${prefix}/include", &vars));
-        assert_eq!(
-            expand("-I${includedir}/SDL2 -D_REENTRANT", &vars),
-            "-I/usr/include/SDL2 -D_REENTRANT"
-        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ use rustix::fs::{
 use rustix::io::Errno;
 use rustix::process::{Gid, Uid, geteuid};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, FileTimes};
 use std::io::{self, Read, Write};
@@ -14,6 +15,9 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
+
+mod manifest;
+use manifest::{Manifest, Signature};
 
 const JOURNAL: &str = ".easypp-install-transaction";
 const DIR: OFlags = OFlags::DIRECTORY
@@ -32,6 +36,8 @@ const CREATE_FILE: OFlags = OFlags::WRONLY
 pub(super) enum Payload<'a> {
     File(&'a Path),
     Launcher,
+    Manifest,
+    Remove(Signature),
 }
 
 pub(super) fn recover_pending(prefix: &Path) -> io::Result<()> {
@@ -43,58 +49,276 @@ pub(super) fn recover_pending(prefix: &Path) -> io::Result<()> {
 }
 
 fn lock_prefix(prefix: &Path) -> io::Result<File> {
+    lock_directory(open(prefix, DIR | OFlags::RDONLY, Mode::empty())?)
+}
+
+fn lock_directory(fd: OwnedFd) -> io::Result<File> {
     // Lock the prefix inode so another project cannot recover a live transaction.
-    let root = File::from(open(prefix, DIR | OFlags::RDONLY, Mode::empty())?);
+    let root = File::from(fd);
     root.lock()?;
     Ok(root)
 }
 
+fn lock_staged(root: &Path, prefix: &Path, create: bool) -> io::Result<File> {
+    if create {
+        fs::create_dir_all(root)?;
+    }
+    let staging = open(root, DIR | OFlags::PATH, Mode::empty())?;
+    let directory = open_directory(&staging, prefix, create)?;
+    lock_directory(openat(
+        &directory,
+        ".",
+        DIR | OFlags::RDONLY,
+        Mode::empty(),
+    )?)
+}
+
+pub(super) fn recover_staged(root: &Path, prefix: &Path) -> io::Result<()> {
+    match lock_staged(root, prefix, false) {
+        Ok(root) => recover(&root),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 pub(super) fn install_into<'a>(
+    prefix: &Path,
+    project: &Path,
+    files: impl Iterator<Item = (&'a Path, Payload<'a>)>,
+    owner: u32,
+    overwrite: bool,
+    cancelled: &impl Fn() -> bool,
+) -> io::Result<()> {
+    let result = (|| {
+        fs::create_dir_all(prefix)?;
+        let root = lock_prefix(prefix)?;
+        install_files(
+            &root,
+            prefix,
+            Some(project),
+            files,
+            owner,
+            overwrite,
+            cancelled,
+        )
+    })();
+    result.map_err(|e| install_error(prefix, e))
+}
+
+pub(super) fn stage_into<'a>(
+    staging: &Path,
     prefix: &Path,
     files: impl Iterator<Item = (&'a Path, Payload<'a>)>,
     owner: u32,
     overwrite: bool,
     cancelled: &impl Fn() -> bool,
 ) -> io::Result<()> {
-    let context = |e: io::Error| {
-        io::Error::new(
-            e.kind(),
-            format!("cannot install in {}: {e}", prefix.display()),
-        )
-    };
-    fs::create_dir_all(prefix).map_err(&context)?;
-    let root = lock_prefix(prefix).map_err(&context)?;
-    recover(&root).map_err(|e| {
-        io::Error::other(format!(
-            "cannot recover installation in {}: {e}",
-            prefix.display()
-        ))
-    })?;
+    let path = staging.join(prefix);
+    let result = (|| {
+        let root = lock_staged(staging, prefix, true)?;
+        install_files(&root, &path, None, files, owner, overwrite, cancelled)
+    })();
+    result.map_err(|e| install_error(&path, e))
+}
+
+fn install_error(prefix: &Path, error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("cannot install in {}: {error}", prefix.display()),
+    )
+}
+
+fn install_files<'a>(
+    root: &File,
+    prefix: &Path,
+    project: Option<&Path>,
+    files: impl Iterator<Item = (&'a Path, Payload<'a>)>,
+    owner: u32,
+    overwrite: bool,
+    cancelled: &impl Fn() -> bool,
+) -> io::Result<()> {
+    recover(root)
+        .map_err(|e| io::Error::other(format!("cannot recover prior installation: {e}")))?;
     check_cancelled(cancelled)?;
 
-    let mut planned = preflight(&root, files, owner, overwrite).map_err(&context)?;
+    let mut planned = preflight(root, files, owner, overwrite)?;
     if planned.is_empty() {
         return Ok(());
     }
+
+    let registry = project
+        .map(|project| prepare_manifest(root, &mut planned, project, owner, overwrite))
+        .transpose()?;
     // Data and libraries must be visible before the executables that use them.
-    planned.sort_by_key(|(record, _)| match record.path.as_slice() {
-        b"launch.sh" => 2,
-        path => usize::from(path.starts_with(b"bin/")),
+    planned.sort_by_key(|(record, payload)| match payload {
+        Payload::Remove(_) => 3,
+        Payload::Launcher => 2,
+        Payload::Manifest => 4,
+        _ => usize::from(record.path.starts_with(b"bin/")),
     });
+    transact(root, prefix, planned, registry, owner, cancelled)
+}
+
+fn prepare_manifest<'a>(
+    root: &File,
+    planned: &mut Vec<(Record, Payload<'_>)>,
+    project: &'a Path,
+    owner: u32,
+    overwrite: bool,
+) -> io::Result<(&'a [u8], Manifest)> {
+    let project = project.as_os_str().as_bytes();
+    let (mut registry, original) = Manifest::read(root, owner)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the installation manifest belongs to another user",
+        )
+    })?;
+    if overwrite {
+        let keep = planned
+            .iter()
+            .map(|(record, _)| record.path.clone())
+            .collect();
+        let removals = plan_removals(root, &mut registry, project, &keep, owner)?;
+        planned.extend(removals.files);
+    }
+    planned.push(manifest_update(original));
+    Ok((project, registry))
+}
+
+pub(super) struct RemovalCount {
+    pub removed: usize,
+    pub preserved: usize,
+}
+
+pub(super) fn uninstall_from(
+    prefix: &Path,
+    project: &Path,
+    owner: u32,
+    cancelled: &impl Fn() -> bool,
+) -> io::Result<Option<RemovalCount>> {
+    let root = match lock_prefix(prefix) {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    recover(&root)?;
+    check_cancelled(cancelled)?;
+    let Some((mut registry, original)) = Manifest::read(&root, owner)? else {
+        return Ok(None);
+    };
+    let project = project.as_os_str().as_bytes();
+    let removals = plan_removals(&root, &mut registry, project, &BTreeSet::new(), owner)?;
+    if !removals.tracked {
+        return Ok(None);
+    }
+    let count = RemovalCount {
+        removed: removals.files.len(),
+        preserved: removals.preserved,
+    };
+    let mut planned = removals.files;
+    planned.push(manifest_update(original));
+    transact(
+        &root,
+        prefix,
+        planned,
+        Some((project, registry)),
+        owner,
+        cancelled,
+    )?;
+    Ok(Some(count))
+}
+
+struct Removals<'a> {
+    files: Vec<(Record, Payload<'a>)>,
+    tracked: bool,
+    preserved: usize,
+}
+
+fn plan_removals<'a>(
+    root: &File,
+    registry: &mut Manifest,
+    project: &[u8],
+    keep: &BTreeSet<Vec<u8>>,
+    owner: u32,
+) -> io::Result<Removals<'a>> {
+    let mut removals = Removals {
+        files: Vec::new(),
+        tracked: false,
+        preserved: 0,
+    };
+    for file in std::mem::take(&mut registry.files) {
+        if file.project != project || keep.contains(&file.path) {
+            registry.files.push(file);
+            continue;
+        }
+        removals.tracked = true;
+        let mut record = Record {
+            path: file.path,
+            original: None,
+        };
+        let path = record.path()?;
+        if path == Path::new(manifest::NAME) || path == Path::new("launch.sh") {
+            return Err(io::Error::other(
+                "reserved destination in installation manifest",
+            ));
+        }
+        let dir = match destination_dir(root, path, false) {
+            Ok(dir) => dir,
+            Err(Errno::NOENT) => continue,
+            Err(Errno::LOOP | Errno::NOTDIR) => {
+                removals.preserved += 1;
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let name = path.file_name().unwrap();
+        let Some(stat) = file_stat(&dir, name)? else {
+            continue;
+        };
+        if fstat(&dir)?.st_uid != owner
+            || Signature::read(&dir, name, stat)? != Some(file.signature)
+        {
+            removals.preserved += 1;
+            continue;
+        }
+        record.original = Some(stat.into());
+        removals
+            .files
+            .push((record, Payload::Remove(file.signature)));
+    }
+    Ok(removals)
+}
+
+fn manifest_update(original: Option<Identity>) -> (Record, Payload<'static>) {
+    (
+        Record {
+            path: manifest::NAME.as_bytes().to_vec(),
+            original,
+        },
+        Payload::Manifest,
+    )
+}
+
+fn transact(
+    root: &File,
+    prefix: &Path,
+    planned: Vec<(Record, Payload<'_>)>,
+    registry: Option<(&[u8], Manifest)>,
+    owner: u32,
+    cancelled: &impl Fn() -> bool,
+) -> io::Result<()> {
     let records: Vec<_> = planned.iter().map(|(record, _)| record).collect();
-    mkdirat(&root, JOURNAL, Mode::from_raw_mode(0o700))
-        .map_err(io::Error::from)
-        .map_err(&context)?;
+    mkdirat(root, JOURNAL, Mode::from_raw_mode(0o700))?;
     let result = (|| {
-        let journal = open_journal(&root)?
+        let journal = open_journal(root)?
             .ok_or_else(|| io::Error::other("installation journal disappeared"))?;
         let id = fstat(&journal)?.st_ino;
-        check_staging_names(&root, id, &records)?;
+        check_staging_names(root, id, &records)?;
         save(&journal, "plan", &records)?;
-        install(&root, &journal, id, &planned, owner, cancelled)
+        publish(root, &journal, id, &planned, registry, owner, cancelled)
     })();
     // The same recovery path handles errors, signals, and an interrupted prior run.
-    if let Err(e) = recover(&root) {
+    if let Err(e) = recover(root) {
         let cause = result.err().map_or_else(
             || "installation committed".to_owned(),
             |cause| cause.to_string(),
@@ -104,7 +328,7 @@ pub(super) fn install_into<'a>(
             prefix.display()
         )));
     }
-    result.map_err(context)
+    result
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -134,14 +358,16 @@ impl Record {
         let mut components = path.components();
         let allowed = match components.next() {
             Some(Component::Normal(first))
-                if matches!(first.as_bytes(), b"bin" | b"lib" | b"share") =>
+                if matches!(first.as_bytes(), b"bin" | b"lib" | b"include" | b"share") =>
             {
                 components.next().is_some()
                     && path
                         .components()
                         .all(|component| matches!(component, Component::Normal(_)))
             }
-            Some(Component::Normal(first)) => first == "launch.sh" && components.next().is_none(),
+            Some(Component::Normal(first)) => {
+                (first == "launch.sh" || first == manifest::NAME) && components.next().is_none()
+            }
             _ => false,
         };
         if !allowed || self.path.contains(&0) {
@@ -258,11 +484,12 @@ fn conflict(path: &Path, reason: &str) -> io::Error {
     )
 }
 
-fn install(
+fn publish(
     root: &File,
     journal: &OwnedFd,
     id: u64,
     planned: &[(Record, Payload<'_>)],
+    mut registry: Option<(&[u8], Manifest)>,
     owner: u32,
     cancelled: &impl Fn() -> bool,
 ) -> io::Result<()> {
@@ -274,6 +501,10 @@ fn install(
         let name = path.file_name().unwrap();
         let (new, backup) = staging_names(id, index);
         verify_destination(&dir, record, owner)?;
+        if matches!(payload, Payload::Remove(_)) {
+            staged.push(None);
+            continue;
+        }
         if let Some(original) = record.original {
             copy_backup(&dir, name, &backup, original, cancelled)?;
         }
@@ -292,25 +523,54 @@ fn install(
                 copy_file(&mut input, &mut file, cancelled)?;
             }
             Payload::Launcher => file.write_all(LAUNCHER.as_bytes())?,
+            Payload::Manifest => {
+                let (_, manifest) = registry.as_ref().expect("manifest payload has a registry");
+                serde_json::to_writer(&mut file, manifest)?;
+            }
+            Payload::Remove(_) => unreachable!(),
         }
-        let executable = path.starts_with("bin") || matches!(payload, Payload::Launcher);
-        file.set_permissions(fs::Permissions::from_mode(if executable {
+        let mode = if path.starts_with("bin") || matches!(payload, Payload::Launcher) {
             0o755
+        } else if matches!(payload, Payload::Manifest) {
+            0o600
         } else {
             0o644
-        }))?;
-        staged.push(Identity::from(fstat(&file)?));
+        };
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        let stat = fstat(&file)?;
+        if let (Payload::File(_), Some((project, manifest))) = (payload, &mut registry) {
+            let signature = Signature::read(&dir, &new, stat)?.ok_or_else(|| {
+                io::Error::other("staged file changed while recording its contents")
+            })?;
+            manifest.record(project, &record.path, signature);
+        }
+        staged.push(Some(stat.into()));
     }
     save(journal, "ready", &staged)?;
 
-    for (index, ((record, _), identity)) in planned.iter().zip(staged).enumerate() {
+    for (index, ((record, payload), identity)) in planned.iter().zip(staged).enumerate() {
         check_cancelled(cancelled)?;
         let path = record.path()?;
         let dir = destination_dir(root, path, false)?;
         verify_destination(&dir, record, owner)?;
         let name = path.file_name().unwrap();
-        let (new, _) = staging_names(id, index);
-        if file_stat(&dir, &new)?.map(Identity::from) != Some(identity) {
+        let (new, backup) = staging_names(id, index);
+        if let Payload::Remove(signature) = payload {
+            let current = file_stat(&dir, name)?.ok_or_else(|| {
+                io::Error::other(format!("{} disappeared before removal", path.display()))
+            })?;
+            if Some(Identity::from(current)) != record.original
+                || Signature::read(&dir, name, current)?.as_ref() != Some(signature)
+            {
+                return Err(io::Error::other(format!(
+                    "{} changed before removal",
+                    path.display()
+                )));
+            }
+            renameat_with(&dir, name, &dir, &backup, RenameFlags::NOREPLACE)?;
+            continue;
+        }
+        if file_stat(&dir, &new)?.map(Identity::from) != identity {
             return Err(io::Error::other(format!(
                 "staged copy of {} changed before publication",
                 path.display()
@@ -419,7 +679,7 @@ fn recover(root: &File) -> io::Result<()> {
     };
     let id = fstat(&journal)?.st_ino;
     if let Some(records) = load::<Vec<Record>>(&journal, "plan")? {
-        let ready = load::<Vec<Identity>>(&journal, "ready")?;
+        let ready = load::<Vec<Option<Identity>>>(&journal, "ready")?;
         if ready
             .as_ref()
             .is_some_and(|staged| staged.len() != records.len())
@@ -437,7 +697,18 @@ fn recover(root: &File) -> io::Result<()> {
             if let Some(ready) = &ready {
                 let name = path.file_name().unwrap();
                 let current = file_stat(&dir, name)?.map(Identity::from);
-                if current == Some(ready[index]) {
+                if ready[index].is_none() {
+                    if file_stat(&dir, &backup)?.is_some() {
+                        if current.is_some() {
+                            return Err(io::Error::other(format!(
+                                "{} reappeared during removal; its backup remains at {}",
+                                path.display(),
+                                path.with_file_name(&backup).display()
+                            )));
+                        }
+                        renameat_with(&dir, &backup, &dir, name, RenameFlags::NOREPLACE)?;
+                    }
+                } else if current == ready[index] {
                     if record.original.is_some() {
                         renameat(&dir, &backup, &dir, name)?;
                     } else {
@@ -483,8 +754,12 @@ fn open_journal(root: &File) -> io::Result<Option<OwnedFd>> {
 }
 
 fn destination_dir(root: &File, path: &Path, create: bool) -> rustix::io::Result<OwnedFd> {
+    open_directory(root, path.parent().unwrap(), create)
+}
+
+fn open_directory(root: &impl AsFd, path: &Path, create: bool) -> rustix::io::Result<OwnedFd> {
     let mut dir = openat(root, ".", DIR | OFlags::PATH, Mode::empty())?;
-    for component in path.parent().unwrap().components() {
+    for component in path.components() {
         let Component::Normal(name) = component else {
             return Err(Errno::INVAL);
         };
@@ -558,7 +833,7 @@ fn save(dir: &OwnedFd, name: &str, value: &impl Serialize) -> io::Result<()> {
     Ok(())
 }
 
-fn load<T: DeserializeOwned>(dir: &OwnedFd, name: &str) -> io::Result<Option<T>> {
+fn load<T: DeserializeOwned>(dir: &impl AsFd, name: &str) -> io::Result<Option<T>> {
     match openat(dir, name, READ_FILE, Mode::empty()) {
         Ok(fd) => {
             if FileType::from_raw_mode(fstat(&fd)?.st_mode) != FileType::RegularFile {
@@ -584,154 +859,4 @@ fn check_cancelled(cancelled: &impl Fn() -> bool) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use rustix::process::getuid;
-
-    fn fixture() -> (tempfile::TempDir, u32) {
-        let temp = tempfile::tempdir().unwrap();
-        fs::create_dir(temp.path().join("bin")).unwrap();
-        fs::create_dir(temp.path().join("lib")).unwrap();
-        fs::write(temp.path().join("old"), "previous build").unwrap();
-        fs::write(temp.path().join("new"), "updated build").unwrap();
-        (temp, getuid().as_raw())
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
-    fn collisions_require_ownership_and_override_for_every_artifact() {
-        let (temp, owner) = fixture();
-        let prefix = temp.path();
-        for installed in ["bin/app", "lib/libapp.so", "lib/libapp.a"] {
-            let path = prefix.join(installed);
-            fs::copy(prefix.join("old"), &path).unwrap();
-            let source = prefix.join("new");
-            let files = [
-                (Path::new("bin/another"), Payload::File(&source)),
-                (Path::new(installed), Payload::File(&source)),
-            ];
-
-            let protected =
-                install_into(prefix, files.into_iter(), owner ^ 1, true, &|| false).unwrap_err();
-            assert_eq!(protected.kind(), io::ErrorKind::AlreadyExists);
-            assert!(
-                protected
-                    .to_string()
-                    .contains("not owned by the invoking user")
-            );
-            assert!(!prefix.join("bin/another").exists());
-
-            let existing =
-                install_into(prefix, files.into_iter(), owner, false, &|| false).unwrap_err();
-            assert_eq!(existing.kind(), io::ErrorKind::AlreadyExists);
-            assert!(existing.to_string().contains("pass --override"));
-            assert!(!prefix.join("bin/another").exists());
-            assert_eq!(fs::read_to_string(&path).unwrap(), "previous build");
-
-            install_into(prefix, files.into_iter(), owner, true, &|| false).unwrap();
-            assert_eq!(fs::read_to_string(&path).unwrap(), "updated build");
-            assert_eq!(
-                fs::read_to_string(prefix.join("bin/another")).unwrap(),
-                "updated build"
-            );
-            assert!(!prefix.join(JOURNAL).exists());
-            assert_eq!(
-                fs::read_dir(path.parent().unwrap()).unwrap().count(),
-                if installed.starts_with("bin/") { 2 } else { 1 }
-            );
-            fs::remove_file(path).unwrap();
-            fs::remove_file(prefix.join("bin/another")).unwrap();
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
-    fn interruption_removes_new_files_and_restores_replaced_files() {
-        let (temp, owner) = fixture();
-        let prefix = temp.path();
-        let original = prefix.join("lib/libapp.so");
-        fs::copy(prefix.join("old"), &original).unwrap();
-        fs::set_permissions(&original, fs::Permissions::from_mode(0o640)).unwrap();
-        let source = prefix.join("new");
-        let files = [
-            (Path::new("lib/libapp.so"), Payload::File(&source)),
-            (Path::new("bin/added"), Payload::File(&source)),
-        ];
-        let interrupted = || prefix.join("bin/added").is_file();
-        let error = install_into(prefix, files.into_iter(), owner, true, &interrupted).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-        assert_eq!(fs::read_to_string(&original).unwrap(), "previous build");
-        assert_eq!(
-            fs::metadata(&original).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
-        assert!(!prefix.join("bin/added").exists());
-        assert!(!prefix.join(JOURNAL).exists());
-        assert_eq!(fs::read_dir(prefix.join("lib")).unwrap().count(), 1);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
-    fn next_install_recovers_a_partially_published_transaction() {
-        let (temp, owner) = fixture();
-        let prefix = temp.path();
-        let original = prefix.join("lib/libapp.so");
-        fs::copy(prefix.join("old"), &original).unwrap();
-        let source = prefix.join("new");
-        let files = [
-            (Path::new("lib/libapp.so"), Payload::File(&source)),
-            (Path::new("bin/added"), Payload::File(&source)),
-        ];
-        // Abruptly leave the operation without invoking its normal rollback.
-        let result = std::panic::catch_unwind(|| {
-            let interrupted = || {
-                assert!(
-                    !prefix.join("bin/added").is_file(),
-                    "simulated process loss"
-                );
-                false
-            };
-            install_into(prefix, files.into_iter(), owner, true, &interrupted).unwrap();
-        });
-        assert!(result.is_err());
-        assert!(prefix.join(JOURNAL).is_dir());
-        assert_eq!(fs::read_to_string(&original).unwrap(), "updated build");
-        assert!(prefix.join("bin/added").is_file());
-
-        recover_pending(prefix).unwrap();
-        assert_eq!(fs::read_to_string(&original).unwrap(), "previous build");
-        assert!(!prefix.join("bin/added").exists());
-        assert!(!prefix.join(JOURNAL).exists());
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
-    fn overriding_a_library_symlink_keeps_its_target_intact() {
-        use std::os::unix::fs::symlink;
-
-        let (temp, owner) = fixture();
-        let prefix = temp.path();
-        let path = Path::new("lib/libapp.so");
-        symlink("../old", prefix.join(path)).unwrap();
-        let source = prefix.join("new");
-        let files = [(path, Payload::File(&source))];
-        let interrupted = || fs::symlink_metadata(prefix.join(path)).unwrap().is_file();
-        let error = install_into(prefix, files.into_iter(), owner, true, &interrupted).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-        assert_eq!(
-            fs::read_link(prefix.join(path)).unwrap(),
-            Path::new("../old")
-        );
-
-        install_into(prefix, files.into_iter(), owner, true, &|| false).unwrap();
-        assert_eq!(
-            fs::read_to_string(prefix.join(path)).unwrap(),
-            "updated build"
-        );
-        assert_eq!(
-            fs::read_to_string(prefix.join("old")).unwrap(),
-            "previous build"
-        );
-        assert!(!prefix.join(JOURNAL).exists());
-    }
-}
+mod tests;

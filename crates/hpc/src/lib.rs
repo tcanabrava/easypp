@@ -1,5 +1,7 @@
 //! Resolves cluster dependencies and runs programs in Slurm allocations.
 
+#![cfg(target_os = "linux")]
+
 mod config;
 mod discovery;
 mod easybuild;

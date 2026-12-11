@@ -131,9 +131,9 @@ esac
     symlink("/bin/true", p.dir.join("tools/pkg-config")).unwrap();
     let bin = p.dir.join("pipx-bin");
     fs::create_dir(&bin).unwrap();
-    let install = |path: &Path| {
+    let invoke = |args: &[&str], path: &Path| {
         Command::new(easypp())
-            .args(["deps", "install"])
+            .args(args)
             .current_dir(&p.dir)
             .env("PATH", p.dir.join("tools"))
             .env("PIPX_BIN_DIR", path)
@@ -141,12 +141,17 @@ esac
             .output()
             .unwrap()
     };
-    let relative = install(Path::new("pipx-bin"));
+    let blocked = invoke(&["build", "--no-provision"], &bin);
+    assert!(!blocked.status.success());
+    assert!(text(&blocked).contains("Provisioning is disabled by --no-provision"));
+    assert!(!p.exists("pipx-bin/conan"));
+
+    let relative = invoke(&["deps", "install"], Path::new("pipx-bin"));
     assert!(!relative.status.success());
     assert!(text(&relative).contains("did not report an absolute executable directory"));
     assert!(!p.exists("pipx-bin/conan"));
 
-    let absolute = install(&bin);
+    let absolute = invoke(&["deps", "install"], &bin);
     assert!(absolute.status.success(), "{}", text(&absolute));
     assert!(p.exists("pipx-bin/conan") && p.exists("build/conan/debug/fixture.pc"));
 }
@@ -162,6 +167,7 @@ fn build_installs_missing_and_changed_conan_dependencies() {
         "tools/conan",
         r#"#!/bin/sh
 set -eu
+: >conan-started
 if [ "$1" = --version ]; then printf 'Conan version 2.0.0\n'; exit 0; fi
 if [ "$1" = profile ]; then exit 0; fi
 [ "$1" = install ]
@@ -202,13 +208,16 @@ printf 'install\n' >>conan-calls
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let build = || {
-        let out = Command::new(easypp())
-            .args(["build", "--release"])
+    let command = |args: &[&str]| {
+        Command::new(easypp())
+            .args(args)
             .current_dir(&p.dir)
             .env("PATH", &path)
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let build = || {
+        let out = command(&["build", "--release"]);
         assert!(out.status.success(), "{}", text(&out));
         out
     };
@@ -218,6 +227,23 @@ printf 'install\n' >>conan-calls
             .lines()
             .count()
     };
+    let blocked = command(&["build", "--release", "--no-provision"]);
+    assert!(!blocked.status.success(), "{}", text(&blocked));
+    let diagnostics = text(&blocked);
+    assert!(
+        diagnostics.contains("Provisioning is disabled by --no-provision"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("easypp deps install --release"),
+        "{diagnostics}"
+    );
+    let explicit = command(&["deps", "install", "--no-provision", "--release"]);
+    assert!(!explicit.status.success(), "{}", text(&explicit));
+    assert!(text(&explicit).contains("cannot be used with --no-provision"));
+    assert!(!p.exists("conan-started"));
+    assert!(!p.exists("build/conan"));
+
     p.write("slow-install", "");
     let first = build();
     assert!(String::from_utf8_lossy(&first.stdout).contains("Conan fixture is building"));
@@ -231,7 +257,24 @@ printf 'install\n' >>conan-calls
     let cached = build();
     assert!(!text(&cached).contains("Conan: still waiting"));
     assert_eq!(calls(), 1);
+    p.remove("conan-started");
+    let reused = command(&["build", "--release", "--no-provision", "--report"]);
+    assert!(reused.status.success(), "{}", text(&reused));
+    let frozen = command(&[
+        "build",
+        "--release",
+        "--no-provision",
+        "--frozen",
+        "build/release/build-report.json",
+    ]);
+    assert!(frozen.status.success(), "{}", text(&frozen));
+    assert!(!p.exists("conan-started"));
+
     p.write("conanfile.txt", "[requires]\nfixture/2\n");
+    let stale = command(&["build", "--release", "--no-provision"]);
+    assert!(!stale.status.success());
+    assert!(text(&stale).contains("Conan metadata is missing or out of date"));
+    assert!(!p.exists("conan-started"));
     build();
     assert_eq!(calls(), 2);
 

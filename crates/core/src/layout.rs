@@ -2,6 +2,7 @@
 
 use crate::ui;
 use std::fs::{self, File, Metadata, TryLockError};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -36,7 +37,28 @@ impl ExecutableSelection {
 /// survives `easypp clean` and covers the compilation database shared by profiles.
 pub fn lock(root: &Path) -> Result<File, String> {
     let error = |e| format!("cannot lock project {}: {e}", root.display());
+    #[cfg(unix)]
     let file = File::open(root).map_err(error)?;
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Open the lock entry itself so a junction or symlink cannot redirect it.
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .custom_flags(0x00200000) // FILE_FLAG_OPEN_REPARSE_POINT
+            .open(root.join(".easypp.lock"))
+            .map_err(error)?;
+        let metadata = file.metadata().map_err(error)?;
+        if !metadata.is_file() || crate::generated::is_reparse_point(&metadata) {
+            return Err(format!(
+                "project lock in {} must be a regular file",
+                root.display()
+            ));
+        }
+        file
+    };
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
@@ -102,16 +124,33 @@ fn walk_files(dir: &Path, include_hidden: bool, visit: &mut impl FnMut(PathBuf, 
     }
 }
 
+#[cfg(unix)]
+type DirectoryIdentity = (u64, u64);
+#[cfg(windows)]
+type DirectoryIdentity = PathBuf;
+
+#[cfg(unix)]
+fn directory_identity(_: &Path, metadata: &Metadata) -> Option<DirectoryIdentity> {
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn directory_identity(path: &Path, _: &Metadata) -> Option<DirectoryIdentity> {
+    fs::canonicalize(path).ok()
+}
+
 fn collect_files(
     dir: &Path,
     metadata: &Metadata,
     include_hidden: bool,
-    ancestors: &mut Vec<(u64, u64)>,
+    ancestors: &mut Vec<DirectoryIdentity>,
     visit: &mut impl FnMut(PathBuf, Metadata),
 ) {
     // Detect a cycle on this branch while allowing two aliases to the same
     // directory to keep their distinct paths.
-    let identity = (metadata.dev(), metadata.ino());
+    let Some(identity) = directory_identity(dir, metadata) else {
+        return;
+    };
     if ancestors.contains(&identity) {
         return;
     }
@@ -128,7 +167,7 @@ fn collect_files(
     ancestors.pop();
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;

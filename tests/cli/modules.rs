@@ -171,3 +171,81 @@ fn module_scanner_follows_headers_and_compiler_changes_rebuild_modules() {
         old
     );
 }
+
+#[test]
+fn ready_module_importer_can_compile_while_an_unrelated_module_is_building() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("module-ready-queue");
+    p.write(
+        "src/libs/modules/fast.cppm",
+        "export module fast;\nexport int answer() { return 42; }\n",
+    )
+    .write(
+        "src/libs/modules/slow.cppm",
+        "export module slow;\nexport int unrelated() { return 0; }\n",
+    )
+    .write(
+        "src/bin/main.cpp",
+        "import fast;\nint main() { return answer() != 42; }\n",
+    );
+    p.write(
+        "compiler",
+        r#"#!/bin/sh
+for arg do
+    case "$arg" in
+        src/libs/modules/slow.cppm)
+            touch slow-started
+            tries=0
+            while [ ! -f importer-started ] && [ "$tries" -lt 150 ]; do
+                sleep 0.02
+                tries=$((tries + 1))
+            done
+            [ -f importer-started ] || exit 23
+            ;;
+        src/bin/main.cpp)
+            tries=0
+            while [ ! -f slow-started ] && [ "$tries" -lt 150 ]; do
+                sleep 0.02
+                tries=$((tries + 1))
+            done
+            [ -f slow-started ] || exit 24
+            touch importer-started
+            ;;
+    esac
+done
+exec clang++ "$@"
+"#,
+    );
+    let compiler = p.dir.join("compiler");
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
+    let run = || {
+        Command::new(easypp())
+            .args(["run", "--release", "-j2"])
+            .current_dir(&p.dir)
+            .env("CXX", &compiler)
+            .output()
+            .unwrap()
+    };
+
+    let first = run();
+    assert!(first.status.success(), "{}", text(&first));
+    assert!(p.exists("importer-started"));
+    let warm = run();
+    assert!(warm.status.success(), "{}", text(&warm));
+    assert!(!text(&warm).contains("Compiling"));
+
+    p.remove("importer-started");
+    p.write(
+        "src/libs/modules/fast.cppm",
+        "export module fast;\n#error broken provider\n",
+    );
+    let failed = run();
+    assert!(!failed.status.success(), "{}", text(&failed));
+    assert!(
+        text(&failed).contains("broken provider"),
+        "{}",
+        text(&failed)
+    );
+    assert!(!p.exists("importer-started"));
+}

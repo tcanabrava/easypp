@@ -49,6 +49,7 @@ esac
         r#"#!/bin/bash
 set -eu
 recipe=TinyProbe-1-GCCcore-13.2.0.eb
+echo called >> eb-started
 if [[ $1 == --detect-loaded-modules=ignore && $2 == --terse && $3 == --search ]]; then
     printf '%s\n' "$PWD/$recipe" "$PWD/TinyProbe-1-GCCcore-14.2.0.eb"
     if [[ -e multiple-recipes ]]; then
@@ -91,9 +92,10 @@ fi
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let run = || {
+    let run = |extra: &[&str]| {
         Command::new(easypp())
             .args(["build", "--release", "--verbose"])
+            .args(extra)
             .current_dir(&p.dir)
             .env("PATH", &path)
             .env("LMOD_CMD", p.dir.join("tools/lmod"))
@@ -107,8 +109,13 @@ fi
             .unwrap()
     };
 
+    let blocked = run(&["--no-provision"]);
+    assert!(!blocked.status.success(), "{}", text(&blocked));
+    assert!(text(&blocked).contains("EasyBuild provisioning is disabled by --no-provision"));
+    assert!(!p.exists("eb-started"));
+
     p.write("multiple-recipes", "");
-    let ambiguous = run();
+    let ambiguous = run(&[]);
     assert!(!ambiguous.status.success(), "{}", text(&ambiguous));
     assert!(
         text(&ambiguous).contains("Several EasyBuild recipes"),
@@ -119,7 +126,7 @@ fi
     p.remove("multiple-recipes");
 
     p.write("missing-dependency", "");
-    let unsafe_plan = run();
+    let unsafe_plan = run(&[]);
     assert!(!unsafe_plan.status.success());
     assert!(
         text(&unsafe_plan).contains("cannot safely provision"),
@@ -133,7 +140,7 @@ fi
     p.remove("missing-dependency");
 
     for attempt in 0..2 {
-        let output = run();
+        let output = run(&[]);
         assert!(output.status.success(), "{}", text(&output));
         if attempt == 0 {
             let diagnostics = text(&output);
