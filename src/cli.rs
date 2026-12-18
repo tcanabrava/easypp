@@ -7,6 +7,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     version,
+    infer_subcommands = true,
     about = "Build, run, and test C and C++ projects from their folder layout",
     after_help = "Start here:\n  easypp new hello\n  cd hello\n  easypp run\n\nFind more help with `easypp help <command>` or `easypp help deps add`."
 )]
@@ -276,6 +277,7 @@ pub enum Actions {
     },
     /// Manage project dependencies.
     #[command(
+        infer_subcommands = true,
         after_help = "Find more help with `easypp help deps add` or `easypp help deps install`."
     )]
     Deps {
@@ -313,6 +315,16 @@ pub enum Actions {
     },
     /// Update compile_commands.json and generated sources as files change.
     Watch,
+    /// Print shell completion code for easypp.
+    #[command(
+        after_help = "Example: easypp completions bash > ~/.local/share/bash-completion/completions/easypp"
+    )]
+    Completions {
+        /// Shell to generate completions for.
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
+
     /// Remove build artifacts and generated dependency metadata.
     Clean {
         /// Reclaim idle experiment build caches and unreferenced frozen files only.
