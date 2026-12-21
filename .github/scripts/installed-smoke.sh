@@ -128,6 +128,30 @@ case "${1-}" in
             grep -Fxq 'native checksum: 42' <<<"$output"
         done
         ;;
+    mxe)
+        target=x86_64-w64-mingw32.static
+        example="$catalog/packages/mxe/windows-version"
+        mkdir "$workspace/producer" "$workspace/moved app"
+        cp -R "$example/src" "$example/easypp.conf" "$workspace/producer/"
+        cd "$workspace/producer"
+        easypp build --release --target "$target" --no-provision
+        version=$("${MXE_ROOT:+$MXE_ROOT/usr/bin/}$target-pkg-config" --modversion zlib)
+        cp build/"$target"/*/release/bin/version.exe "$workspace/moved app/version.exe"
+        cd "$workspace/moved app"
+        rm -r -- "$workspace/producer"
+
+        # Keep Wine's registry and background processes separate from the user's.
+        unset DISPLAY WAYLAND_DISPLAY WINEPATH LD_LIBRARY_PATH MXE_ROOT
+        unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
+        export HOME="$workspace" XDG_RUNTIME_DIR="$workspace"
+        export WINEPREFIX="$workspace/prefix" WINEDLLOVERRIDES='mscoree,mshtml='
+        status=0
+        timeout 100s wine "$PWD/version.exe" >"$workspace/output" || status=$?
+        timeout 35s wineserver -w
+        cat "$workspace/output"
+        if ((status)); then exit "$status"; fi
+        diff --strip-trailing-cr - "$workspace/output" <<<"Windows zlib $version"
+        ;;
     documentation)
         doxygen --version
         qdoc6 --version || qdoc --version
@@ -153,7 +177,7 @@ case "${1-}" in
         done
         ;;
     *)
-        printf 'Usage: %s student|grading|staging|conan|documentation\n' "$0" >&2
+        printf 'Usage: %s student|grading|staging|mxe|conan|documentation\n' "$0" >&2
         exit 2
         ;;
 esac

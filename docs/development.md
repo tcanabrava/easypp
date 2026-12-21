@@ -70,6 +70,20 @@ Windows binary. To reuse a prepared SDK without authorizing recipe builds,
 put its `usr/bin` on `PATH` and leave `MXE_ROOT` unset. See the
 [MXE platform guide](platforms.md#cross-compiling-for-windows-with-mxe).
 
+With the prepared SDK, Wine and `wineserver` on Linux, run this optional
+smoke test from the repository root. It uses `mktemp` for the project and
+Wine prefix, so you can set `TMPDIR` to a directory with more space.
+
+```sh
+cargo build --locked --release
+PATH="$PWD/target/release:$PATH" bash .github/scripts/installed-smoke.sh mxe
+```
+
+The test builds with `--no-provision`, copies only `version.exe` into a
+directory with a space in its name and removes the producer tree. It checks
+that the executable exits successfully under Wine and prints the zlib
+version reported by the target's `pkg-config`.
+
 The beginner CI job also installs easypp into a temporary prefix. It uses
 that executable to create, run, and test a new project, then runs the Conan
 example with a fresh package cache. To repeat the smoke tests with your own
