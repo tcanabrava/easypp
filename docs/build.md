@@ -301,9 +301,12 @@ requirements and explicit compiler, environment or per-source options,
 including options in nested compiler response files.
 If a package selects a libstdc++ ABI, undefining its macro with `-U` also
 counts as a conflict. Easypp checks both `-DNAME` and `-D NAME` spellings,
-including arguments forwarded through `-Wp,` and `-Xpreprocessor`.
+including arguments forwarded through `-Wp,`, `-Xpreprocessor` and `-Xclang`.
 In pkg-config declarations, `-D_GLIBCXX_USE_CXX11_ABI` means the same
-as `-D_GLIBCXX_USE_CXX11_ABI=1`. When a private SDK groups several
+as `-D_GLIBCXX_USE_CXX11_ABI=1`. Use the literal value `0` or `1` for an
+explicit definition. Easypp rejects other spellings in SDK declarations
+and in overrides of a required ABI because it cannot safely evaluate
+preprocessor expressions for every consumer. When a private SDK groups several
 definitions in one `-Wp,` argument, only the ABI requirement reaches clients.
 For SDK response files, prefer an absolute path such as
 `@${pcfiledir}/abi.rsp` in the `.pc` file. Relative paths depend on the

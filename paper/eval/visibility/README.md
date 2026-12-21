@@ -29,8 +29,8 @@ installation prefix. A dash means that the client check does not apply.
 
 ## Regression checks
 
-The Linux CI job runs both commands. Each backend runs all twenty cases
-with both linkages. The fourteen successful cases must run the project program
+The Linux CI job runs both commands. Each backend runs all twenty-one cases
+with both linkages. The fifteen successful cases must run the project program
 and both independent clients. The remaining six must fail during discovery.
 
 | Case | Expected outcome |
@@ -39,6 +39,7 @@ and both independent clients. The remaining six must fail during discovery.
 | `short_enum` | The client and library agree on enum size. |
 | `string_abi` | All clients link and call the function returning `std::string`. |
 | `forwarded_abi` | Forward the libstdc++ ABI from a grouped `-Wp,` argument while keeping the other definition private. Reject an SDK that cancels the ABI setting for a static client. |
+| `clang_override` | Reject a replacement SDK that overrides its own libstdc++ ABI through `-Xclang` when configuring a static client. |
 | `bare_abi` | Export a bare ABI definition as `=1` and accept the equivalent explicit definition when a CMake client rediscovers the SDK. |
 | `response_sdk` | Detect a change to the ABI in a nested SDK response file during an ordinary CMake rebuild of a static client. |
 | `undefine_abi` | Reject a source flag that undefines the SDK’s required libstdc++ ABI macro. |

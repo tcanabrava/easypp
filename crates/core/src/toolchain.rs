@@ -362,22 +362,26 @@ pub fn response_files(
 /// Expose forwarded arguments for input discovery only. Keep the driver's
 /// original arguments intact for execution and command stamps.
 pub fn expanded_link_flags(flags: &[String]) -> std::borrow::Cow<'_, [String]> {
-    expanded_flags(flags, "-Wl,", "-Xlinker")
+    expanded_flags(flags, "-Wl,", &["-Xlinker"])
 }
 
-/// Expand driver response files and options forwarded to the preprocessor.
+/// Expand driver response files and options forwarded to the preprocessor or frontend.
 pub fn expanded_compile_flags(flags: &[String]) -> std::borrow::Cow<'_, [String]> {
-    expanded_flags(flags, "-Wp,", "-Xpreprocessor")
+    expanded_flags(flags, "-Wp,", &["-Xpreprocessor", "-Xclang"])
 }
 
 fn expanded_flags<'a>(
     flags: &'a [String],
     prefix: &str,
-    forward: &str,
+    forward: &[&str],
 ) -> std::borrow::Cow<'a, [String]> {
+    let forwarded = |arg: &str| {
+        let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+        forward.contains(&name)
+    };
     if !flags
         .iter()
-        .any(|arg| arg.starts_with('@') || arg.starts_with(prefix) || arg == forward)
+        .any(|arg| arg.starts_with('@') || arg.starts_with(prefix) || forwarded(arg))
     {
         return std::borrow::Cow::Borrowed(flags);
     }
@@ -398,7 +402,11 @@ fn expanded_flags<'a>(
             {
                 pending.extend(nested.into_iter().rev());
             }
-        } else if arg != forward {
+        } else if forwarded(&arg) {
+            if let Some((_, value)) = arg.split_once('=') {
+                expanded.push(value.to_owned());
+            }
+        } else {
             expanded.push(arg);
         }
     }

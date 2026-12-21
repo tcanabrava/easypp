@@ -8,6 +8,7 @@ use std::path::PathBuf;
 // Undefining the macro delegates the ABI choice to the local libstdc++ headers.
 // Check for conflicts, but do not undefine a downstream client's macro.
 const UNDEFINE_ABI: &str = "-U_GLIBCXX_USE_CXX11_ABI";
+const LIBSTDCXX_ABI: &str = "libstdc++ ABI";
 const OPTIONS: &[(&str, &[&str])] = &[
     ("enum size", &["-fshort-enums", "-fno-short-enums"]),
     ("wchar_t size", &["-fshort-wchar", "-fno-short-wchar"]),
@@ -24,7 +25,7 @@ const OPTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "libstdc++ ABI",
+        LIBSTDCXX_ABI,
         &[
             "-D_GLIBCXX_USE_CXX11_ABI=0",
             "-D_GLIBCXX_USE_CXX11_ABI=1",
@@ -34,6 +35,11 @@ const OPTIONS: &[(&str, &[&str])] = &[
 ];
 
 fn option(flag: &str) -> Option<&'static str> {
+    // An expression such as =(0) still overrides a package's =1. Never
+    // silently discard it or try to evaluate arbitrary preprocessor tokens.
+    if flag.starts_with("-D_GLIBCXX_USE_CXX11_ABI=") {
+        return Some(LIBSTDCXX_ABI);
+    }
     OPTIONS
         .iter()
         .find_map(|(key, flags)| flags.contains(&flag).then_some(*key))
@@ -119,6 +125,11 @@ impl Requirements {
         let Some(key) = option(flag) else {
             return Ok(());
         };
+        if key == LIBSTDCXX_ABI && !recognized_abi_flags().any(|known| known == flag) {
+            return Err(format!(
+                "cannot verify {key}: {origin} uses {flag}. Define _GLIBCXX_USE_CXX11_ABI as 0 or 1"
+            ));
+        }
         self.check(key, flag, origin)?;
         self.0
             .entry(key)
@@ -210,6 +221,18 @@ mod tests {
     }
 
     #[test]
+    fn package_cannot_export_an_unevaluated_abi_expression() {
+        let mut abi = Requirements::default();
+        let error = abi
+            .add("-D_GLIBCXX_USE_CXX11_ABI=SDK_DEFAULT", "sdk")
+            .unwrap_err();
+        assert!(
+            error.contains("sdk") && error.contains("SDK_DEFAULT"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn package_cannot_cancel_its_own_abi_requirement() {
         let flags = [
             "-D_GLIBCXX_USE_CXX11_ABI=0",
@@ -243,6 +266,11 @@ mod tests {
             &["-U_GLIBCXX_USE_CXX11_ABI"],
             &["-Wp,-U_GLIBCXX_USE_CXX11_ABI"],
             &["-Wp,-D,_GLIBCXX_USE_CXX11_ABI=0"],
+            &["-Xclang", "-D", "-Xclang", "_GLIBCXX_USE_CXX11_ABI=0"],
+            &["-Xclang=-D_GLIBCXX_USE_CXX11_ABI=0"],
+            &["-D_GLIBCXX_USE_CXX11_ABI=0L"],
+            &["-D_GLIBCXX_USE_CXX11_ABI=(0)"],
+            &["-D_GLIBCXX_USE_CXX11_ABI=SELECTED_ABI"],
             &[
                 "-Xpreprocessor",
                 "-U",

@@ -132,6 +132,13 @@ def forwarded_abi(root):
         write(path, guard + path.read_text())
 
 
+def clang_override(root):
+    string_abi(root)
+    sdk(root, "-D_GLIBCXX_USE_CXX11_ABI=0 -Xclang=-D_GLIBCXX_USE_CXX11_ABI=1")
+    (root / "sdk").rename(root / "alternate")
+    sdk(root, "-D_GLIBCXX_USE_CXX11_ABI=0")
+
+
 def bare_abi(root):
     string_abi(root)
     sdk(root, "-D_GLIBCXX_USE_CXX11_ABI")
@@ -397,6 +404,7 @@ def check(root, easypp, linkage, case, backend):
             added_abi: "-fshort-enums",
             overridden_abi: "-fshort-enums",
             forwarded_abi: "-U_GLIBCXX_USE_CXX11_ABI",
+            clang_override: "-D_GLIBCXX_USE_CXX11_ABI=1",
             response_sdk: "-D_GLIBCXX_USE_CXX11_ABI=1",
         }
         if case not in changes:
@@ -450,6 +458,7 @@ CASES = {
         short_enum,
         string_abi,
         forwarded_abi,
+        clang_override,
         bare_abi,
         response_sdk,
         undefine_abi,
