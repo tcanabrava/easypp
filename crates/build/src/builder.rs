@@ -981,13 +981,30 @@ fn run_command(
             .configure(&mut command, cmd)
             .and_then(|()| run(command));
         match result {
-            Ok(out) if out.status.success() || !launcher.report_error(&out.stderr) => {
-                return Ok(out);
+            Ok(out) if out.status.success() => {
+                // A cache hit for identical preprocessed text can restore an
+                // old depfile after a header tested by __has_include moved.
+                // Retry just this job directly instead of stamping a result
+                // that would force another rebuild on every invocation.
+                if let Some(depfile) = additional_outputs.first()
+                    && let Ok(inputs) = easypp_core::depfile::read(depfile)
+                    && let Some(missing) = inputs
+                        .iter()
+                        .find(|path| matches!(path.try_exists(), Ok(false)))
+                {
+                    opts.explain_rebuild(
+                        output,
+                        format_args!("cached dependency no longer exists: {}", missing.display()),
+                    );
+                } else {
+                    return Ok(out);
+                }
             }
+            Ok(out) if !launcher.report_error(&out.stderr) => return Ok(out),
             Ok(_) => (),
             Err(e) => launcher.disable(&e.to_string()),
         }
-        // A failed cache launcher may have written partial outputs.
+        // Clear all cached or partial outputs before retrying directly.
         prepare_outputs(output, additional_outputs)?;
     }
     run(opts.build_command(compiler)).map_err(|e| spawn_failure(&compiler.to_string_lossy(), &e))

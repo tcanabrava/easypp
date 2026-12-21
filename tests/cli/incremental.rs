@@ -1015,6 +1015,54 @@ fn loads_environment_profiles_and_compiler_arguments() {
 }
 
 #[test]
+fn rejects_cached_depfiles_that_name_deleted_headers() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let p = Project::temporary("cached-depfile");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n");
+    // A cache hit can reproduce an old dependency list when renaming
+    // an __has_include operand leaves the preprocessed text unchanged.
+    p.write(
+        "tools/ccache",
+        r#"#!/bin/sh
+set -eu
+"$@"
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -MF ]; then
+        printf 'main.o: src/bin/main.c deleted.h\n' > "$2"
+        printf 'hit\n' >> tools/cache-calls
+        exit 0
+    fi
+    shift
+done
+exit 3
+"#,
+    );
+    let path = p.dir.join("tools");
+    fs::set_permissions(path.join("ccache"), fs::Permissions::from_mode(0o755)).unwrap();
+    for name in ["clang", "clang++", "ld"] {
+        symlink(real_tool(name), path.join(name)).unwrap();
+    }
+    let build = || {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("PATH", &path)
+            .args(["build", "--release", "--explain"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    assert!(build().contains("Compiling"));
+    assert_eq!(
+        fs::read_to_string(p.dir.join("tools/cache-calls")).unwrap(),
+        "hit\n"
+    );
+    let warm = build();
+    assert!(!warm.contains("Compiling"), "{warm}");
+}
+
+#[test]
 fn uses_compiler_caches_automatically_from_path() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
