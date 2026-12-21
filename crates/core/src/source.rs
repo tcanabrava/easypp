@@ -75,22 +75,48 @@ pub fn includes(text: &str) -> Vec<String> {
         .collect()
 }
 
+fn directive_text(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let text = if text.contains("\\\n") || text.contains("\\\r\n") {
+        Cow::Owned(text.replace("\\\r\n", "").replace("\\\n", ""))
+    } else {
+        Cow::Borrowed(text)
+    };
+    if text.contains("/*") || text.contains("R\"") || text.contains("__has_include") {
+        Cow::Owned(mask_source(&text, true))
+    } else {
+        text
+    }
+}
+
+/// Literal operands of __has_include affect freshness even if no header is opened.
+/// Keep these separate from includes so they never imply a link dependency.
+pub fn include_presence_tests(text: &str) -> Vec<String> {
+    if !text.contains("__has_include") {
+        return Vec::new();
+    }
+    directive_text(text)
+        .lines()
+        .filter_map(directive)
+        .flat_map(|line| line.split("__has_include").skip(1))
+        .filter_map(|rest| {
+            let operand = rest.trim_start().strip_prefix('(')?.trim_start();
+            let end = match operand.as_bytes().first()? {
+                b'"' => '"',
+                b'<' => '>',
+                _ => return None,
+            };
+            let (name, tail) = operand[1..].split_once(end)?;
+            tail.trim_start()
+                .starts_with(')')
+                .then(|| operand[..1 + name.len()].to_owned())
+        })
+        .collect()
+}
+
 /// Keep the opening delimiter so cached scans retain the include search mode.
 pub fn include_tokens(text: &str) -> Vec<String> {
-    let spliced;
-    let text = if text.contains("\\\n") || text.contains("\\\r\n") {
-        spliced = text.replace("\\\r\n", "").replace("\\\n", "");
-        spliced.as_str()
-    } else {
-        text
-    };
-    let masked;
-    let text = if text.contains("/*") || text.contains("R\"") {
-        masked = mask_source(text, true);
-        masked.as_str()
-    } else {
-        text
-    };
+    let text = directive_text(text);
     let mut conditions = Conditions::default();
     let (mut openmp, mut moc, mut macro_include, mut main) = (false, false, false, false);
     let mut out = Vec::new();
@@ -289,7 +315,11 @@ fn include_operand_end(prefix: &str, text: &str) -> Option<usize> {
         _ => return None,
     };
     let prefix = directive(prefix.rsplit('\n').next()?)?.trim_end();
-    if prefix != "include" {
+    if prefix != "include"
+        && !prefix
+            .strip_suffix('(')
+            .is_some_and(|p| p.trim_end().ends_with("__has_include"))
+    {
         return None;
     }
     text.lines().next()?.get(1..)?.find(end).map(|i| i + 2)
@@ -502,6 +532,19 @@ const char* description = R"example(
             "#include <mpi.h>\n",
         );
         assert_eq!(includes(text), ["project.hpp"]);
+    }
+
+    #[test]
+    fn presence_checks_are_separate_from_includes() {
+        let text = r#"
+/* #if __has_include(<comment.h>) */
+#if __has_include /* comment */ ("pkg/one.h") || \
+    __has_include(<pkg/two.h>) // __has_include(<comment.h>)
+#include <real.h>
+#endif
+"#;
+        assert_eq!(include_presence_tests(text), ["\"pkg/one.h", "<pkg/two.h"]);
+        assert_eq!(include_tokens(text), ["<real.h"]);
     }
 
     #[test]

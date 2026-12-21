@@ -240,11 +240,13 @@ impl Discovery<'_> {
                 .borrow_mut()
         });
         let mut inputs = HashMap::new();
+        let mut directories = HashMap::new();
         let mut jobs = Vec::new();
         for (index, request) in requests.iter().enumerate() {
             let src = request.source.as_path();
             let args = &request.args;
-            let key = cache.as_mut().map(|cache| cache.key(args));
+            let roots = crate::cache::include_dirs(args, None);
+            let key = cache.as_mut().map(|cache| cache.key(args, &roots));
             if let Some(entry) = cache.as_ref().and_then(|cache| cache.entries.get(src))
                 && Some(entry.key) == key
                 && entry.inputs.iter().all(|input| {
@@ -253,6 +255,7 @@ impl Discovery<'_> {
                         .or_insert_with(|| Input::read(&input.path));
                     actual.as_ref() == Some(input)
                 })
+                && !entry.search_changed(&roots, &self.index.borrow(), &mut directories)
             {
                 headers[index].extend(entry.inputs.iter().map(|input| input.resolved.clone()));
             } else {
@@ -296,6 +299,7 @@ impl Discovery<'_> {
                         src.to_path_buf(),
                         Entry {
                             key,
+                            started: start,
                             inputs: observed,
                         },
                     );
@@ -377,7 +381,51 @@ impl Input {
 #[derive(Deserialize, Serialize)]
 struct Entry {
     key: u64,
+    started: SystemTime,
     inputs: Vec<Input>,
+}
+
+impl Entry {
+    fn search_changed(
+        &self,
+        roots: &[PathBuf],
+        index: &crate::cache::IncludeIndex,
+        directories: &mut HashMap<PathBuf, Option<SystemTime>>,
+    ) -> bool {
+        let mut modified = |dir: &Path| {
+            *directories
+                .entry(dir.to_owned())
+                .or_insert_with(|| process::input_metadata(dir).ok().map(|(_, time)| time))
+        };
+        // A presence test can change which macro expands to an include
+        // without ever opening the tested file.
+        for input in &self.inputs {
+            for token in index.presence_tests(&input.resolved) {
+                let (name, quoted) = easypp_core::source::include_target(token);
+                let Some(parent) = Path::new(name).parent() else {
+                    continue;
+                };
+                if input
+                    .path
+                    .parent()
+                    .filter(|_| quoted)
+                    .into_iter()
+                    .chain(roots.iter().map(PathBuf::as_path))
+                    .any(|root| {
+                        crate::cache::nested_dir_changed(root, parent, self.started, &mut modified)
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        crate::cache::shadowing_header(
+            self.inputs.iter().map(|input| input.path.as_path()),
+            roots,
+            |dir| modified(dir).is_some_and(|time| time > self.started),
+        )
+        .is_some()
+    }
 }
 
 pub(super) struct ProbeCache {
@@ -409,7 +457,7 @@ impl ProbeCache {
         }
     }
 
-    fn key(&mut self, args: &[String]) -> u64 {
+    fn key(&mut self, args: &[String], roots: &[PathBuf]) -> u64 {
         let mut key = DefaultHasher::new();
         self.context.hash(&mut key);
         args.hash(&mut key);
@@ -418,9 +466,9 @@ impl ProbeCache {
             .entry(args[0].clone())
             .or_insert_with(|| process::program_identity(&args[0]))
             .hash(&mut key);
-        for path in crate::cache::include_dirs(args, None) {
+        for path in roots {
             self.directories
-                .entry(path)
+                .entry(path.clone())
                 .or_insert_with_key(|path| process::file_stamp(Some(path)))
                 .hash(&mut key);
         }

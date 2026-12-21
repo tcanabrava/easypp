@@ -18,6 +18,7 @@
 
 use easypp_core::{cross, generated, source::Lang, toolchain};
 use easypp_deps::system::{Answers, Snapshot, System};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::future::Future;
@@ -26,7 +27,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use turso::{Connection, Database};
 
 /// Both compiler probes inherit the environment and system header search paths.
@@ -76,6 +77,63 @@ pub(crate) fn include_dirs(args: &[String], lang: Option<Lang>) -> Vec<PathBuf> 
     dirs
 }
 
+/// Removing an entire subtree updates the nearest surviving parent.
+pub(crate) fn nested_dir_changed(
+    root: &Path,
+    subdir: &Path,
+    cutoff: SystemTime,
+    mut modified: impl FnMut(&Path) -> Option<SystemTime>,
+) -> bool {
+    subdir
+        .ancestors()
+        .find_map(|dir| modified(&root.join(dir)))
+        .is_some_and(|time| time > cutoff)
+}
+
+/// A depfile records the selected file even when the include came from
+/// a macro, a driver option or an SDK header. Check the same suffix in
+/// other explicit search roots without walking their directory trees.
+pub(crate) fn shadowing_header<'a>(
+    inputs: impl Iterator<Item = &'a Path> + Clone,
+    roots: &[PathBuf],
+    mut changed: impl FnMut(&Path) -> bool,
+) -> Option<PathBuf> {
+    if roots.len() < 2 {
+        return None;
+    }
+    // Compilers can drop a leading "./" in depfiles. Keep ".." intact
+    // because it can traverse a symlink.
+    fn without_dot(path: &Path) -> &Path {
+        path.strip_prefix(".").unwrap_or(path)
+    }
+    let inputs = inputs.map(without_dot);
+    for input in inputs.clone() {
+        for origin in roots {
+            let Ok(relative) = input.strip_prefix(without_dot(origin)) else {
+                continue;
+            };
+            let Some(parent) = relative
+                .parent()
+                .filter(|dir| dir.is_relative() && !dir.as_os_str().is_empty())
+            else {
+                continue;
+            };
+            for root in roots {
+                if root == origin || !changed(&root.join(parent)) {
+                    continue;
+                }
+                let candidate = root.join(relative);
+                if candidate.is_file()
+                    && !inputs.clone().any(|path| path == without_dot(&candidate))
+                {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
 const SAVE_META: &str = "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)";
 
 struct WakeCacheThread(thread::Thread);
@@ -108,15 +166,29 @@ fn db_err(e: turso::Error) -> String {
     e.to_string()
 }
 
+#[derive(Deserialize, Serialize)]
+struct SourceScan {
+    includes: Vec<String>,
+    // A presence test affects freshness but does not introduce a dependency
+    // for linking or package discovery.
+    presence: Vec<String>,
+}
+
 /// `#include` lists of project files, keyed by canonical path.
 #[derive(Default)]
 pub struct IncludeIndex {
-    entries: HashMap<String, (i64, i64, Vec<String>)>,
+    entries: HashMap<String, (i64, i64, SourceScan)>,
     changed: HashSet<String>,
     seen: HashSet<String>,
 }
 
 impl IncludeIndex {
+    pub(crate) fn presence_tests(&self, path: &Path) -> &[String] {
+        path.to_str()
+            .and_then(|path| self.entries.get(path))
+            .map_or(&[], |(_, _, scan)| &scan.presence)
+    }
+
     /// Adding `pkg/value.h` updates `pkg`, not the include root. Reuse the
     /// discovery scan so warm builds need neither a tree walk nor source reads.
     pub(crate) fn nested_include_dirs(
@@ -125,11 +197,11 @@ impl IncludeIndex {
     ) -> HashMap<PathBuf, Vec<(PathBuf, bool)>> {
         let mut dirs = HashMap::new();
         for key in &self.seen {
-            let Some((_, _, tokens)) = self.entries.get(key) else {
+            let Some((_, _, scan)) = self.entries.get(key) else {
                 continue;
             };
             let mut parents = Vec::new();
-            for token in tokens {
+            for token in scan.includes.iter().chain(&scan.presence) {
                 let (name, quoted) = easypp_core::source::include_target(token);
                 if let Some(parent) = Path::new(name).parent()
                     && !parent.as_os_str().is_empty()
@@ -165,18 +237,22 @@ impl IncludeIndex {
         let size = meta.len() as i64;
         self.seen.insert(key.clone());
 
-        if let Some((m, s, includes)) = self.entries.get(&key)
+        if let Some((m, s, scan)) = self.entries.get(&key)
             && *m == mtime
             && *s == size
         {
-            return includes.clone();
+            return scan.includes.clone();
         }
         let Ok(bytes) = fs::read(path) else {
             return Vec::new();
         };
-        let includes = parse(&String::from_utf8_lossy(&bytes));
-        self.entries
-            .insert(key.clone(), (mtime, size, includes.clone()));
+        let text = String::from_utf8_lossy(&bytes);
+        let includes = parse(&text);
+        let scan = SourceScan {
+            includes: includes.clone(),
+            presence: easypp_core::source::include_presence_tests(&text),
+        };
+        self.entries.insert(key.clone(), (mtime, size, scan));
         self.changed.insert(key);
         includes
     }

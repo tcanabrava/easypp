@@ -1379,15 +1379,16 @@ impl<'a> Freshness<'a> {
             );
             return false;
         }
-        let mut changed = |dir: &Path| self.modified(dir).is_some_and(|time| time > cutoff);
         let explicit = roots
             .iter()
-            .find(|dir| changed(dir))
+            .find(|dir| self.modified(dir).is_some_and(|time| time > cutoff))
             .map(|dir| dir.to_path_buf());
         let from_inputs = || {
             inputs.iter().find_map(|input| {
                 let dir = input.parent()?;
-                if changed(dir) && header_may_have_changed(input, dir, None, inputs) {
+                if self.modified(dir).is_some_and(|time| time > cutoff)
+                    && header_may_have_changed(input, dir, None, inputs)
+                {
                     return Some(dir.to_owned());
                 }
                 let project = project?;
@@ -1402,10 +1403,10 @@ impl<'a> Freshness<'a> {
                         .into_iter()
                         .chain(roots.iter().map(PathBuf::as_path))
                         .find_map(|root| {
-                            let dir = root.join(subdir);
-                            (changed(&dir)
-                                && header_may_have_changed(input, root, Some(subdir), inputs))
-                            .then_some(dir)
+                            (crate::cache::nested_dir_changed(root, subdir, cutoff, |path| {
+                                self.modified(path)
+                            }) && header_may_have_changed(input, root, Some(subdir), inputs))
+                            .then(|| root.join(subdir))
                         })
                 })
             })
@@ -1414,6 +1415,17 @@ impl<'a> Freshness<'a> {
             opts.explain_rebuild(
                 output,
                 format_args!("header search directory changed: {}", dir.display()),
+            );
+            return false;
+        }
+        if let Some(header) =
+            crate::cache::shadowing_header(inputs.iter().map(PathBuf::as_path), &roots, |dir| {
+                self.modified(dir).is_some_and(|time| time > cutoff)
+            })
+        {
+            opts.explain_rebuild(
+                output,
+                format_args!("new header candidate: {}", header.display()),
             );
             return false;
         }

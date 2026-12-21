@@ -779,8 +779,14 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   files, or through `CPATH`, `C_INCLUDE_PATH`
   and `CPLUS_INCLUDE_PATH`. For quoted includes it checks the directory
   containing the including file, even for an external header. For literal
-  includes such as `#include <pkg/value.h>` in scanned project files, it also
-  checks the corresponding subdirectories under each search root.
+  paths in scanned project files, such as `#include <pkg/value.h>` and
+  `__has_include("pkg/optional.h")`, Easypp also checks the corresponding
+  subdirectories. A presence check alone does not add a link dependency.
+- If the compiler recorded `fallback/pkg/value.h` with `-Ifirst -Ifallback`,
+  adding `first/pkg/value.h` can change the result. Easypp checks for the
+  same relative path under other explicit search roots when deciding whether
+  to recompile or repeat macro include discovery. This also covers headers
+  selected by macros, external headers, `-include` and `-imacros`.
 - The linker tracks explicit object and library paths and library candidates
   in directories supplied through `-L` or, for native builds, `LIBRARY_PATH`.
   This includes arguments passed through `-Wl,`, `-Xlinker` and response files.
@@ -795,9 +801,11 @@ writes the runner into the CMake build tree, so re-export after adding tests.
 - When you switch SDKs by replacing a symlink such as `sdk/current`,
   Easypp checks the symlink time in header and library paths. This can
   trigger recompilation or relinking even when the new SDK files are older.
-- If you suspect a stale result after changing implicit toolchain search paths,
-  replacing a sysroot, or adding nested headers referenced only through macros
-  or external headers, run `easypp clean`. The checks use filesystem metadata.
+- If you suspect a stale result after changing implicit toolchain search paths
+  or replacing a sysroot, run `easypp clean`. This can also be necessary when
+  an optional nested header has no matching path in the previous depfile and
+  the presence check uses a macro operand or occurs only in an external
+  header. The checks use filesystem metadata.
   Keep the build directory private and discard it if you cannot trust its contents.
 - easypp uses a **compiler cache** automatically when `ccache` or `sccache`
   is on `PATH`. With both installed, easypp uses `ccache` for ordinary compilation

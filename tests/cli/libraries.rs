@@ -628,6 +628,72 @@ exec clang "$@"
 }
 
 #[test]
+fn nested_header_shadowing_refreshes_macro_library_discovery() {
+    let p = Project::temporary("macro-shadow");
+    p.write("first/pkg/placeholder", "")
+        .write("fallback/pkg/config.h", "#define VALUE 11\n")
+        .write("src/libs/choice/api.h", "int choice(void);\n")
+        .write("src/libs/choice/api.c", "int choice(void) { return 42; }\n")
+        .write(
+            "src/bin/main.c",
+            r#"#define CONFIG <pkg/config.h>
+#include CONFIG
+#include <stdio.h>
+int main(void) { printf("%d\n", VALUE); }
+"#,
+        )
+        .write(
+            "easypp.conf",
+            "[[compile]]\npath = 'src/bin/main.c'\nflags = ['-Ifirst', '-Ifallback']\n",
+        );
+    let run = || p.ok(&["run", "--release"]);
+    assert!(run().contains("11\n"));
+    p.write(
+        "first/pkg/config.h",
+        "#include <choice/api.h>\n#define VALUE choice()\n",
+    );
+    assert!(run().contains("42\n"));
+    assert!(!run().contains("Compiling"));
+    p.remove("first/pkg/config.h");
+    assert!(run().contains("11\n"));
+}
+
+#[test]
+fn nested_presence_test_refreshes_macro_library_discovery() {
+    let p = Project::temporary("macro-presence");
+    p.write("sdk/pkg/placeholder", "")
+        .write("sdk/default.h", "#define VALUE 11\n")
+        .write(
+            "src/libs/choice/api.h",
+            "int choice(void);\n#define VALUE choice()\n",
+        )
+        .write("src/libs/choice/api.c", "int choice(void) { return 42; }\n")
+        .write(
+            "src/bin/main.c",
+            r#"#if __has_include(<pkg/optional.h>)
+#define CONFIG <choice/api.h>
+#else
+#define CONFIG <default.h>
+#endif
+#include CONFIG
+#include <stdio.h>
+int main(void) { printf("%d\n", VALUE); }
+"#,
+        )
+        .write(
+            "easypp.conf",
+            "[[compile]]\npath = 'src/bin/main.c'\nflags = ['-Isdk']\n",
+        );
+    let run = || p.ok(&["run", "--release"]);
+    assert!(run().contains("11\n"));
+    p.write("sdk/pkg/optional.h", "#error never included\n");
+    assert!(run().contains("42\n"));
+    assert!(!run().contains("Compiling"));
+    p.remove("sdk/pkg/optional.h");
+    assert!(run().contains("11\n"));
+}
+
+#[test]
 fn caches_macro_probes_and_invalidates_changed_inputs() {
     let p = Project::temporary("cached-macro-includes");
     let compiler = probe_tracking_compiler(&p);

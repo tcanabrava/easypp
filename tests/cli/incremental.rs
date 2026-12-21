@@ -135,6 +135,87 @@ fn newly_visible_headers_change_optional_and_shadowed_includes() {
 }
 
 #[test]
+fn nested_headers_shadow_compiler_selected_dependencies_without_a_clean_build() {
+    for (case, includes, flags) in [
+        ("forced", "", r#", "-include", "pkg/config.h""#),
+        ("imacros", "", r#", "-imacros", "pkg/config.h""#),
+        (
+            "macro",
+            "#define CONFIG <pkg/config.h>\n#include CONFIG",
+            "",
+        ),
+        ("external", "#include <wrapper.h>", ""),
+    ] {
+        let p = Project::temporary(case);
+        p.write("first/pkg/placeholder", "")
+            .write("fallback/wrapper.h", "#include <pkg/config.h>\n")
+            .write("fallback/pkg/config.h", "#define VALUE 11\n")
+            .write(
+                "easypp.conf",
+                &format!(
+                    "[[compile]]\npath = 'src/bin/main.c'\nflags = ['-I./first', '-I./fallback'{flags}]\n"
+                ),
+            )
+            .write(
+                "src/bin/main.c",
+                &format!(
+                    "{includes}\n#include <stdio.h>\nint main(void) {{ printf(\"%d\\n\", VALUE); }}\n"
+                ),
+            );
+        let run = || p.ok(&["run", "--release"]);
+        assert!(run().contains("11\n"));
+        p.write("first/pkg/unrelated.h", "");
+        assert!(!run().contains("Compiling"), "{case}");
+        p.write("first/pkg/config.h", "#define VALUE 42\n");
+        let changed = run();
+        assert!(changed.contains("42\n"), "{case}: {changed}");
+        assert!(!run().contains("Compiling"), "{case}");
+        p.remove("first/pkg/config.h");
+        assert!(run().contains("11\n"), "{case}");
+    }
+}
+
+#[test]
+fn nested_header_presence_without_an_include_changes_the_result() {
+    for cc in ["clang", "gcc"].into_iter().filter(|cc| have(cc)) {
+        let p = Project::temporary("header-presence");
+        p.write("sdk/pkg/config/placeholder", "").write(
+            "src/bin/main.c",
+            r#"#include <stdio.h>
+#if __has_include ( <pkg/config/optional.h> )
+#define VALUE 42
+#else
+#define VALUE 11
+#endif
+int main(void) { printf("%d\n", VALUE); }
+"#,
+        );
+        let run = || {
+            let result = Command::new(easypp())
+                .current_dir(&p.dir)
+                .env("CC", cc)
+                .env("CPPFLAGS", "-Isdk")
+                .env("CCACHE_DIR", p.dir.join("ccache"))
+                .args(["run", "--release"])
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{}", text(&result));
+            text(&result)
+        };
+        assert!(run().contains("11\n"));
+        p.write(
+            "sdk/pkg/config/optional.h",
+            "#error must never include this file\n",
+        );
+        let changed = run();
+        assert!(changed.contains("42\n"), "{cc}: {changed}");
+        assert!(!run().contains("Compiling"));
+        p.remove("sdk/pkg/config");
+        assert!(run().contains("11\n"), "{cc}");
+    }
+}
+
+#[test]
 fn newly_visible_headers_in_response_files_and_environment_paths() {
     for (variable, extension, value) in [
         ("CPPFLAGS", "c", "@flags.rsp"),
