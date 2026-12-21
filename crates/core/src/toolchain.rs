@@ -274,6 +274,7 @@ pub const SEARCH_PATHS: &[&str] = &[
     "C_INCLUDE_PATH",
     "CPLUS_INCLUDE_PATH",
     "LIBRARY_PATH",
+    "LD_LIBRARY_PATH",
     "PKG_CONFIG_PATH",
     "PKG_CONFIG_LIBDIR",
     "COMPILER_PATH",

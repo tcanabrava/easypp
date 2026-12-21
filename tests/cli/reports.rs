@@ -157,6 +157,137 @@ fn frozen_tests_reject_a_changed_compiler_search_path() {
 }
 
 #[test]
+fn frozen_build_rejects_redirected_include_flags_after_relocation() {
+    use std::os::unix::fs::symlink;
+
+    for (variable, flags) in [
+        ("CPPFLAGS", "-Icurrent"),
+        ("CFLAGS", "-isystem current"),
+        ("CC", "clang -Icurrent"),
+        ("scoped", "@headers.rsp"),
+    ] {
+        let original = Project::temporary("record-include");
+        let moved = Project::temporary("replay-include");
+        for p in [&original, &moved] {
+            p.write("first/sdk.h", "#define VALUE 11\n")
+                .write("second/sdk.h", "#define VALUE 42\n")
+                .write(
+                    "src/bin/main.c",
+                    "#include <sdk.h>\nint main(void) { return VALUE; }\n",
+                );
+            symlink("first", p.dir.join("current")).unwrap();
+            if variable == "scoped" {
+                p.write("headers.rsp", "-Wp,-I,current\n").write(
+                    "easypp.conf",
+                    &format!("[[compile]]\npath = 'src/bin/main.c'\nflags = ['{flags}']\n"),
+                );
+            }
+        }
+        let build = |p: &Project, args: &[&str]| {
+            let mut command = Command::new(easypp());
+            command.current_dir(&p.dir).env("CC", "clang");
+            if variable != "scoped" {
+                command.env(variable, flags);
+            }
+            command
+                .args(["build", "--release"])
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let recorded = build(&original, &["--report"]);
+        assert!(recorded.status.success(), "{}", text(&recorded));
+        fs::copy(
+            original.dir.join("build/release/build-report.json"),
+            moved.dir.join("expected.json"),
+        )
+        .unwrap();
+        let replay = || build(&moved, &["--frozen", "expected.json"]);
+        let same = replay();
+        assert!(same.status.success(), "{variable}: {}", text(&same));
+        let current = moved.dir.join("current");
+        fs::remove_file(&current).unwrap();
+        symlink("second", &current).unwrap();
+        let changed = replay();
+        let message = text(&changed);
+        assert!(!changed.status.success(), "{variable}: {message}");
+        assert!(
+            message.contains("frozen build") && message.contains("second"),
+            "{message}"
+        );
+        assert!(!message.contains("Compiling"), "{message}");
+    }
+}
+
+#[test]
+fn frozen_tests_reject_a_redirected_library_directory_before_execution() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::temporary("frozen-loader");
+    p.write(
+        "src/tests/check.c",
+        r#"#include <stdio.h>
+int answer(void);
+int main(void) {
+    FILE *f = fopen("ran", "w");
+    if (!f) return 1;
+    fprintf(f, "%d", answer());
+    return fclose(f);
+}
+"#,
+    );
+    for (dir, value) in [("first", 11), ("second", 42)] {
+        p.write(
+            &format!("{dir}/sdk.c"),
+            &format!("int answer(void) {{ return {value}; }}\n"),
+        );
+        let compile = Command::new(real_tool("clang"))
+            .current_dir(p.dir.join(dir))
+            .args(["-shared", "-fPIC", "sdk.c", "-o", "libfrozenprobe.so"])
+            .output()
+            .unwrap();
+        assert!(compile.status.success(), "{}", text(&compile));
+    }
+    let link = p.dir.join("current");
+    let current = link.to_str().unwrap();
+    for (flags, loader) in [
+        ("-Lfirst".to_owned(), current),
+        ("-Wl,-L,current".to_owned(), "first"),
+        (format!("-Lfirst \"-Wl,-rpath,{current}\""), ""),
+    ] {
+        let run = |args: &[&str]| {
+            Command::new(easypp())
+                .current_dir(&p.dir)
+                .env("LDFLAGS", format!("{flags} -lfrozenprobe"))
+                .env("LD_LIBRARY_PATH", loader)
+                .args(["test", "--release"])
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        symlink("first", &link).unwrap();
+        let recorded = run(&["--report"]);
+        assert!(recorded.status.success(), "{}", text(&recorded));
+        assert_eq!(fs::read_to_string(p.dir.join("ran")).unwrap(), "11");
+        p.remove("ran");
+        fs::remove_file(&link).unwrap();
+        symlink("second", &link).unwrap();
+        let changed = run(&["--frozen", "build/release/test-build-report.json"]);
+        let message = text(&changed);
+        assert!(!changed.status.success(), "{flags}: {message}");
+        assert!(
+            message.contains("frozen build") && message.contains("second"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("Compiling") && !p.exists("ran"),
+            "{message}"
+        );
+        fs::remove_file(&link).unwrap();
+    }
+}
+
+#[test]
 fn build_report_records_the_selected_package_and_compiler() {
     if !have("pkg-config") {
         return;

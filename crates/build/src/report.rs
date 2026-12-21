@@ -237,6 +237,55 @@ pub fn write(
     Ok(())
 }
 
+/// The same flags can select a different SDK after a symlink switch. Keep
+/// the original directory alongside its destination so both can be rebased
+/// when comparing reports from two checkouts.
+fn redirected_search_paths(
+    project: &Project,
+    opts: &Options,
+    targets: &[&Target],
+) -> Vec<(PathBuf, PathBuf)> {
+    let mut dirs = Vec::new();
+    for lang in [Lang::C, Lang::Cpp] {
+        let args = toolchain::driver(opts, lang).args();
+        dirs.extend(crate::cache::explicit_include_dirs(args));
+        dirs.extend(system::reported_link_dirs(args));
+        if opts.cross.is_none() {
+            let flags = toolchain::compile_flags(lang).cloned().collect::<Vec<_>>();
+            dirs.extend(crate::cache::explicit_include_dirs(&flags));
+        }
+    }
+    if opts.cross.is_none() {
+        dirs.extend(system::reported_link_dirs(toolchain::link_flags()));
+    }
+    let components = project
+        .libs
+        .values()
+        .map(|lib| &lib.build)
+        .chain(targets.iter().map(|target| &target.build));
+    for build in components {
+        dirs.extend(crate::cache::explicit_include_dirs(&build.cflags));
+        dirs.extend(system::reported_link_dirs(&build.link_flags));
+        for source in &build.sources {
+            let flags = project.compile_options(source).cloned().collect::<Vec<_>>();
+            dirs.extend(crate::cache::explicit_include_dirs(&flags));
+        }
+    }
+    // Keep first-use order. Sorting absolute paths can reorder entries when
+    // the checkout moves relative to an external SDK.
+    let mut seen = BTreeSet::new();
+    dirs.into_iter()
+        .filter_map(|dir| {
+            let path = project.root.join(&dir);
+            if !seen.insert(path.clone()) {
+                return None;
+            }
+            let resolved = path.canonicalize().ok()?;
+            (resolved != path).then_some((dir, resolved))
+        })
+        .collect()
+}
+
 pub fn snapshot(
     project: &Project,
     opts: &Options,
@@ -318,6 +367,11 @@ pub fn snapshot(
     if !paths.is_empty() {
         report["toolchain_search_paths"] = serde_json::to_value(paths)
             .map_err(|error| format!("cannot record toolchain search paths: {error}"))?;
+    }
+    let redirected = redirected_search_paths(project, opts, targets);
+    if !redirected.is_empty() {
+        report["redirected_search_paths"] = serde_json::to_value(redirected)
+            .map_err(|error| format!("cannot record redirected search paths: {error}"))?;
     }
     if let Some(cluster) = toolchain::cluster::current() {
         report["hpc"] = json!(cluster);

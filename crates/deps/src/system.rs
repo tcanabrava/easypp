@@ -1138,6 +1138,7 @@ pub(crate) fn library_artifact_name(path: &str) -> Option<&str> {
 
 enum LinkInput<'a> {
     Search(&'a Path),
+    RunPath(&'a str),
     Library(&'a str),
     Script(&'a str),
     VersionScript(&'a str),
@@ -1159,11 +1160,13 @@ fn linker_arguments(flags: &[String]) -> impl Iterator<Item = LinkInput<'_>> {
                 }
                 "--library-path" => LinkInput::Search(Path::new(value.or_else(|| flags.next())?)),
                 "--library" => LinkInput::Library(value.or_else(|| flags.next())?),
+                "-rpath" | "--rpath" | "-rpath-link" | "--rpath-link" => {
+                    LinkInput::RunPath(value.or_else(|| flags.next())?)
+                }
                 // Section address options also start with -T.
                 "-Ttext" | "-Tdata" | "-Tbss" | "-Ttext-segment" | "-Trodata-segment"
                 | "-Tldata-segment" | "-F" | "-R" | "-u" | "-framework" | "-Xlinker" | "-o"
-                | "-rpath" | "--rpath" | "-rpath-link" | "--rpath-link" | "-soname"
-                | "--soname" | "-install_name" | "--out-implib" | "-Map" => {
+                | "-soname" | "--soname" | "-install_name" | "--out-implib" | "-Map" => {
                     value.or_else(|| flags.next())?;
                     continue;
                 }
@@ -1189,6 +1192,23 @@ pub fn library_search_dirs(flags: &[String]) -> impl Iterator<Item = &Path> {
     })
 }
 
+/// Directories named by linker flags for build reports. Runtime paths must
+/// not participate in the linker's search for a direct -l dependency.
+pub fn reported_link_dirs(flags: &[String]) -> Vec<PathBuf> {
+    let flags = toolchain::expanded_link_flags(flags);
+    let mut dirs = Vec::new();
+    for input in linker_arguments(&flags) {
+        match input {
+            LinkInput::Search(dir) => dirs.push(dir.to_owned()),
+            LinkInput::RunPath(paths) => {
+                dirs.extend(std::env::split_paths(paths).filter(|path| path.is_absolute()))
+            }
+            _ => {}
+        }
+    }
+    dirs
+}
+
 /// Windows SDKs can be linked by a direct import archive or DLL path,
 /// without adding its directory to the linker's search path.
 pub fn dll_search_dirs(flags: &[String]) -> Vec<PathBuf> {
@@ -1210,7 +1230,10 @@ pub fn dll_search_dirs(flags: &[String]) -> Vec<PathBuf> {
                 };
                 parent
             }
-            LinkInput::Library(_) | LinkInput::Script(_) | LinkInput::VersionScript(_) => continue,
+            LinkInput::RunPath(_)
+            | LinkInput::Library(_)
+            | LinkInput::Script(_)
+            | LinkInput::VersionScript(_) => continue,
         };
         if let Some(prefix) = dir.parent()
             && dir.file_name().is_some_and(|name| {
@@ -1248,7 +1271,7 @@ pub fn link_inputs(flags: &[String], native: bool) -> Result<Vec<PathBuf>, PathB
             }
             LinkInput::Script(path) => scripts.push(PathBuf::from(path)),
             LinkInput::VersionScript(path) => version_scripts.push(PathBuf::from(path)),
-            LinkInput::File(_) => (),
+            LinkInput::File(_) | LinkInput::RunPath(_) => (),
             LinkInput::Search(dir) => dirs.push(dir.to_owned()),
             LinkInput::Library(name) => {
                 if let Some(exact) = name.strip_prefix(':') {
@@ -1305,7 +1328,10 @@ fn declared_library_names(flags: &[String]) -> Vec<String> {
                 None => (!name.is_empty()).then_some(name),
             },
             LinkInput::File(path) => library_artifact_name(path),
-            LinkInput::Search(_) | LinkInput::Script(_) | LinkInput::VersionScript(_) => None,
+            LinkInput::Search(_)
+            | LinkInput::RunPath(_)
+            | LinkInput::Script(_)
+            | LinkInput::VersionScript(_) => None,
         };
         if let Some(name) = name {
             push_unique(&mut names, name.to_owned());

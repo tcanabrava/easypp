@@ -39,9 +39,7 @@ pub(crate) fn hash_scan_context(snapshot: &Snapshot, key: &mut impl std::hash::H
     environment.hash(key);
 }
 
-/// Track directories that can start providing a header absent from the depfile.
-/// For header probes without a known source language, check both sets of paths.
-pub(crate) fn include_dirs(args: &[String], lang: Option<Lang>) -> Vec<PathBuf> {
+pub(crate) fn explicit_include_dirs(args: &[String]) -> Vec<PathBuf> {
     let expanded = toolchain::expanded_compile_flags(args);
     let mut args = expanded.iter().map(String::as_str);
     let mut dirs = Vec::new();
@@ -58,6 +56,13 @@ pub(crate) fn include_dirs(args: &[String], lang: Option<Lang>) -> Vec<PathBuf> 
             dirs.push(PathBuf::from(dir));
         }
     }
+    dirs
+}
+
+/// Track directories that can start providing a header absent from the depfile.
+/// For header probes without a known source language, check both sets of paths.
+pub(crate) fn include_dirs(args: &[String], lang: Option<Lang>) -> Vec<PathBuf> {
+    let mut dirs = explicit_include_dirs(args);
     let variables: &[&str] = match lang {
         Some(Lang::C) => &["CPATH", "C_INCLUDE_PATH"],
         Some(Lang::Cpp) => &["CPATH", "CPLUS_INCLUDE_PATH"],

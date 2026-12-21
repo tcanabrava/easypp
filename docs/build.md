@@ -865,8 +865,15 @@ and install any Conan dependencies separately. For CUDA sources, select the
 recorded architecture with `easypp cuda-arch` first so the build can run
 without a prompt.
 
+Frozen mode also checks the resolved directories in `LD_LIBRARY_PATH` and
+records redirects in explicit include and library search paths, including
+absolute `-rpath` entries. Switching an SDK symlink can therefore invalidate a
+report even when the flag text stays the same. Regenerate older reports that
+lack these directory records.
+
 Frozen mode supports user-space builds and compares recorded metadata. Some
-dependencies only report their provider and flags.
+dependencies only report their provider and flags. A directory check cannot
+detect a library replaced in place or predict a loader's choice at runtime.
 
 In a prepared environment, put the intended pkg-config installation first in
 `PKG_CONFIG_PATH` when multiple installations provide the same package name.
