@@ -42,15 +42,33 @@ build engine, and where to make changes.
 
 Use `cargo test -p easypp-build` to test the build engine on its own.
 Run `cargo test` from the repository root after installing the dependencies
-listed in the [CI workflow](../.github/workflows/ci.yml). The test suite
-copies every project from the example catalog into a temporary directory, builds it
-from scratch, and runs its tests. The Conan example installs the dependencies
+listed in the [CI workflow](../.github/workflows/ci.yml). The catalog test
+copies projects into temporary directories and builds them from scratch.
+It skips examples whose optional providers are unavailable. Use
+`--nocapture` to see which examples ran. The Conan example installs the dependencies
 recorded in its manifest, so a fresh Conan cache may need network access.
 Check out the [example catalog](https://github.com/tcanabrava/easypp-examples)
 at `../easypp-examples`, or point the tests at another checkout using
 `EASYPP_EXAMPLES_DIR`.
 Use `cargo test -- --include-ignored` to also run the focused integration
 tests that require additional tools.
+
+To include the Windows zlib example on Linux, install the
+[MXE prerequisites](https://mxe.cc/#requirements) and point `MXE_ROOT` at a
+trusted checkout. For example, from the Easypp repository root, run
+
+```sh
+git clone --depth 1 https://github.com/mxe/mxe.git ../mxe
+export MXE_ROOT="$(cd ../mxe && pwd)"
+cargo test --locked --release --test cli examples::examples_build_and_pass_their_tests -- --exact --nocapture
+```
+
+The first run can build the MinGW toolchain and zlib from source. The
+catalog cross-compiles `windows-version` for `x86_64-w64-mingw32.static`
+and repeats the build with `--no-provision`. It does not execute the
+Windows binary. To reuse a prepared SDK without authorizing recipe builds,
+put its `usr/bin` on `PATH` and leave `MXE_ROOT` unset. See the
+[MXE platform guide](platforms.md#cross-compiling-for-windows-with-mxe).
 
 The beginner CI job also installs easypp into a temporary prefix. It uses
 that executable to create, run, and test a new project, then runs the Conan
