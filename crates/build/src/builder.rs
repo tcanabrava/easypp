@@ -1249,7 +1249,11 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
     let build_tree = std::env::current_dir()
         .map(|dir| dir.join(easypp_core::layout::BUILD_DIR))
         .ok();
-    let missing: Vec<_> = crate::cache::include_dirs(&args, None)
+    let roots = crate::cache::include_dirs(&args, None);
+    if let Some(hash) = crate::cache::forced_include_stamp(&args, &roots) {
+        stamp.push_str(&format!("\nforced-includes={hash:016x}"));
+    }
+    let missing: Vec<_> = roots
         .into_iter()
         .filter(|dir| {
             !dir.strip_prefix(".")
@@ -1502,14 +1506,11 @@ impl<'a> Freshness<'a> {
             );
             return false;
         }
-        let searched =
-            crate::cache::implicit_search_dirs(inputs.first().map(PathBuf::as_path), cmd);
-        if let Some(header) = crate::cache::shadowing_header(
-            inputs.iter().map(PathBuf::as_path),
-            &roots,
-            &searched,
-            |dir| self.modified(dir).is_some_and(|time| time > cutoff),
-        ) {
+        if let Some(header) =
+            crate::cache::shadowing_header(inputs.iter().map(PathBuf::as_path), &roots, |dir| {
+                self.modified(dir).is_some_and(|time| time > cutoff)
+            })
+        {
             opts.explain_rebuild(
                 output,
                 format_args!("new header candidate: {}", header.display()),

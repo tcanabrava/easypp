@@ -1175,6 +1175,7 @@ fn linker_arguments(flags: &[String]) -> impl Iterator<Item = LinkInput<'_>> {
                 "-T" | "-dT" if value.is_none() => LinkInput::Script(flags.next()?),
                 "-L" if value.is_none() => LinkInput::Search(Path::new(flags.next()?)),
                 "-l" if value.is_none() => LinkInput::Library(flags.next()?),
+                _ if arg.starts_with("-R") => LinkInput::RunPath(&arg[2..]),
                 _ if arg.starts_with("-T") => LinkInput::Script(&arg[2..]),
                 _ if arg.starts_with("-L") => LinkInput::Search(Path::new(&arg[2..])),
                 _ if arg.starts_with("-l") => LinkInput::Library(&arg[2..]),
@@ -1487,6 +1488,7 @@ mod tests {
     fn reports_run_path_aliases_and_relative_run_paths() {
         let flags = [
             "-Wl,-R,/opt/sdk/current",
+            "-Wl,-R/opt/sdk/joined",
             "-Wl,-rpath,current",
             "-Wl,-rpath,$ORIGIN/../lib:/opt/runtime",
             "-Wl,-rpath,@loader_path/../lib",
@@ -1496,6 +1498,7 @@ mod tests {
             reported_link_dirs(&flags.map(str::to_owned)),
             [
                 PathBuf::from("/opt/sdk/current"),
+                PathBuf::from("/opt/sdk/joined"),
                 PathBuf::from("current"),
                 PathBuf::from("/opt/runtime"),
                 PathBuf::from("/opt/sdk/lib"),

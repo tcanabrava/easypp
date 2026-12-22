@@ -69,17 +69,43 @@ pub(crate) fn forced_includes(args: &[String]) -> Vec<PathBuf> {
     let mut args = expanded.iter().map(String::as_str);
     let mut files = Vec::new();
     while let Some(arg) = args.next() {
-        let file = match ["-include", "-imacros"]
-            .iter()
-            .find_map(|prefix| arg.strip_prefix(prefix))
-        {
-            Some("") => args.next(),
-            Some(file) => Some(file),
-            None => continue,
+        let file = match arg {
+            "-include" | "-imacros" | "--include" | "--imacros" => args.next(),
+            "-include-pch" => continue,
+            _ => ["-include", "-imacros", "--include=", "--imacros="]
+                .iter()
+                .find_map(|prefix| arg.strip_prefix(prefix)),
         };
         files.extend(file.map(PathBuf::from));
     }
     files
+}
+
+/// Forced headers are looked up in the working directory first. If absent,
+/// track candidates under the search roots too, including symlinks below them.
+pub(crate) fn forced_include_paths(args: &[String], roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for file in forced_includes(args) {
+        let search = file.is_relative() && !file.is_file();
+        paths.push(file.clone());
+        if search {
+            paths.extend(roots.iter().map(|root| root.join(&file)));
+        }
+    }
+    paths
+}
+
+pub(crate) fn forced_include_stamp(args: &[String], roots: &[PathBuf]) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let paths = forced_include_paths(args, roots);
+    if paths.is_empty() {
+        return None;
+    }
+    let mut hash = DefaultHasher::new();
+    for path in paths {
+        path.canonicalize().ok().hash(&mut hash);
+    }
+    Some(hash.finish())
 }
 
 /// Track directories that can start providing a header absent from the depfile.
@@ -105,27 +131,6 @@ pub(crate) fn include_dirs(args: &[String], lang: Option<Lang>) -> Vec<PathBuf> 
     dirs
 }
 
-/// Directories a compiler can search before the explicit roots: the
-/// source's own directory for a quoted include, even one spelled through a
-/// macro, and the working directory for `-include` and `-imacros`.
-pub(crate) fn implicit_search_dirs(source: Option<&Path>, args: &[String]) -> Vec<PathBuf> {
-    let mut dirs: Vec<_> = source
-        .and_then(Path::parent)
-        .map(|dir| {
-            if dir.as_os_str().is_empty() {
-                PathBuf::from(".")
-            } else {
-                dir.to_owned()
-            }
-        })
-        .into_iter()
-        .collect();
-    if !forced_includes(args).is_empty() && !dirs.iter().any(|dir| dir == Path::new(".")) {
-        dirs.push(PathBuf::from("."));
-    }
-    dirs
-}
-
 /// Removing an entire subtree updates the nearest surviving parent, and
 /// replacing an intermediate symlink updates only the directory holding it.
 /// Check every component below the root, not just the deepest one.
@@ -147,16 +152,13 @@ fn component_changed(root: &Path, subdir: &Path, mut changed: impl FnMut(&Path) 
 /// A depfile records the selected file even when the include came from
 /// a macro, a driver option or an SDK header. Check the same suffix in
 /// other explicit search roots without walking their directory trees.
-/// `searched` lists further directories the compiler can try first, such
-/// as the including file's directory for a quoted macro include or the
-/// working directory for `-include`.
+/// A quoted macro include can originate in any header in the depfile.
 pub(crate) fn shadowing_header<'a>(
     inputs: impl Iterator<Item = &'a Path> + Clone,
     roots: &[PathBuf],
-    searched: &[PathBuf],
     mut changed: impl FnMut(&Path) -> bool,
 ) -> Option<PathBuf> {
-    if roots.is_empty() || roots.len() + searched.len() < 2 {
+    if roots.is_empty() {
         return None;
     }
     // Compilers can drop a leading "./" in depfiles. Keep ".." intact
@@ -165,6 +167,7 @@ pub(crate) fn shadowing_header<'a>(
         path.strip_prefix(".").unwrap_or(path)
     }
     let inputs = inputs.map(without_dot);
+    let mut local = None;
     for input in inputs.clone() {
         for origin in roots {
             let Ok(relative) = input.strip_prefix(without_dot(origin)) else {
@@ -176,7 +179,19 @@ pub(crate) fn shadowing_header<'a>(
             else {
                 continue;
             };
-            for root in roots.iter().chain(searched) {
+            let local = local.get_or_insert_with(|| {
+                let mut seen = HashSet::new();
+                inputs
+                    .clone()
+                    .filter_map(Path::parent)
+                    .filter(|dir| seen.insert(*dir))
+                    .collect::<Vec<_>>()
+            });
+            for root in roots
+                .iter()
+                .map(PathBuf::as_path)
+                .chain(local.iter().copied())
+            {
                 if root == origin || !component_changed(root, parent, &mut changed) {
                     continue;
                 }

@@ -794,10 +794,11 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   adding `first/pkg/value.h` can change the result. Easypp checks for the
   same relative path under other explicit search roots when deciding whether
   to recompile or repeat macro include discovery. This also covers headers
-  selected by macros, external headers, `-include` and `-imacros`. A quoted
-  macro include also checks the source's directory, and `-include` and
-  `-imacros` also check the working directory, because the compiler searches
-  them first.
+  selected by macros and external headers. A quoted macro include can
+  originate in a source file or in another header. Easypp checks the
+  directories of both. For `-include` and `-imacros` (also spelled
+  `--include` and `--imacros`), it checks the working directory first
+  and tracks redirected files under the include search roots.
 - The linker tracks explicit object and library paths and library candidates
   in directories supplied through `-L` or, for native builds, `LIBRARY_PATH`.
   This includes arguments passed through `-Wl,`, `-Xlinker` and response files.
@@ -881,7 +882,8 @@ without a prompt.
 Frozen mode also checks the resolved directories in `LD_LIBRARY_PATH` and
 records redirects in explicit include and library search paths, including
 `-rpath` and `-R` entries, `--sysroot` and `-isysroot`, and files passed to
-`-include` and `-imacros`. A relative run path is resolved from the project
+`-include` and `-imacros`, including files found through `-I`.
+A relative run path is resolved from the project
 root. Switching an SDK symlink can therefore invalidate a
 report even when the flag text stays the same. Missing paths outside the
 `build` directory are recorded too, so creating one of them also invalidates

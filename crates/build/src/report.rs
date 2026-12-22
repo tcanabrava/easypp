@@ -304,8 +304,21 @@ fn search_paths(project: &Project, opts: &Options, targets: &[&Target]) -> Searc
         dirs.extend(compile_paths(&build.cflags));
         dirs.extend(link_paths(&build.link_flags));
         for source in &build.sources {
-            let flags = project.compile_options(source).cloned().collect::<Vec<_>>();
+            let mut flags = project.compile_options(source).cloned().collect::<Vec<_>>();
             dirs.extend(compile_paths(&flags));
+            // A forced include and its search root can come from different
+            // layers, for example CFLAGS and a per-source compile rule.
+            if let Some(lang) = Lang::of(source) {
+                let mut args = crate::builder::source_flags(
+                    opts,
+                    source,
+                    &project.system_includes,
+                    &build.cflags,
+                );
+                args.append(&mut flags);
+                let roots = crate::cache::include_dirs(&args, Some(lang));
+                dirs.extend(crate::cache::forced_include_paths(&args, &roots));
+            }
         }
     }
     // Keep first-use order. Sorting absolute paths can reorder entries when

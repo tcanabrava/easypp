@@ -233,6 +233,10 @@ fn frozen_build_rejects_changed_sysroots_forced_includes_and_created_search_dirs
         ),
         ("sysroot", "--sysroot=current", "#include <sdk.h>"),
         ("forced", "-include current/sdk.h", ""),
+        ("long-forced", "--include=current/sdk.h", ""),
+        ("long-macros", "--imacros current/sdk.h", ""),
+        ("searched", "-include selected.h", ""),
+        ("searched-macros", "-Ifallback -imacros selected.h", ""),
         ("created", "-Ioptional -Ifallback", "#include <sdk.h>"),
     ];
     for (case, flags, include) in cases {
@@ -249,6 +253,13 @@ fn frozen_build_rejects_changed_sysroots_forced_includes_and_created_search_dirs
                 &format!("{include}\nint main(void) {{ return VALUE; }}\n"),
             );
             symlink("first", p.dir.join("current")).unwrap();
+            symlink("../current/sdk.h", p.dir.join("fallback/selected.h")).unwrap();
+            if case == "searched" {
+                p.write(
+                    "easypp.conf",
+                    "[[compile]]\npath = 'src/bin/main.c'\nflags = ['-Ifallback']\n",
+                );
+            }
         }
         let build = |p: &Project, args: &[&str]| {
             Command::new(easypp())
@@ -322,6 +333,7 @@ int main(void) {
         (format!("-Lfirst \"-Wl,-rpath,{current}\""), ""),
         // GNU ld treats -R DIR as -rpath DIR.
         (format!("-Lfirst \"-Wl,-R,{current}\""), ""),
+        ("-Lfirst -Wl,-Rcurrent".to_owned(), ""),
         // The loader resolves a relative run path from the working directory.
         ("-Lfirst -Wl,-rpath,current".to_owned(), ""),
     ] {

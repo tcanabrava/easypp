@@ -281,11 +281,23 @@ fn headers_outside_explicit_roots_shadow_macro_and_forced_includes() {
             r#", "-include", "pkg/config.h""#,
             "pkg/config.h",
         ),
+        ("flat-forced", "", r#", "-include", "config.h""#, "config.h"),
+        ("flat-macros", "", r#", "-imacros", "config.h""#, "config.h"),
+        ("long-forced", "", r#", "--include=config.h""#, "config.h"),
+        (
+            "header-macro",
+            "#include \"sub/driver.h\"",
+            "",
+            "src/bin/sub/pkg/config.h",
+        ),
     ] {
         let p = Project::temporary(case);
         p.write("first/placeholder", "")
             .write("pkg/placeholder", "")
             .write("src/bin/pkg/placeholder", "")
+            .write("src/bin/sub/pkg/placeholder", "")
+            .write("src/bin/sub/driver.h", "#define CONFIG \"pkg/config.h\"\n#include CONFIG\n")
+            .write("fallback/config.h", "#define VALUE 11\n")
             .write("fallback/pkg/config.h", "#define VALUE 11\n")
             .write(
                 "easypp.conf",
@@ -307,6 +319,35 @@ fn headers_outside_explicit_roots_shadow_macro_and_forced_includes() {
         assert!(changed.contains("42\n"), "{case}: {changed}");
         assert!(!run().contains("Compiling"), "{case}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn forced_header_follows_a_redirect_beyond_the_depfile_path() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::temporary("redirected-forced");
+    p.write("first/config.h", "#define VALUE 11\n")
+        .write("second/config.h", "#define VALUE 42\n")
+        .write("sdk/placeholder", "")
+        .write(
+            "easypp.conf",
+            "[[compile]]\npath = 'src/bin/main.c'\nflags = ['-Isdk', '-include', 'selected.h']\n",
+        )
+        .write(
+            "src/bin/main.c",
+            "#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+        );
+    let current = p.dir.join("current");
+    symlink("first", &current).unwrap();
+    symlink("../current/config.h", p.dir.join("sdk/selected.h")).unwrap();
+    let run = || p.ok(&["run", "--release"]);
+    assert!(run().contains("11\n"));
+    assert!(!run().contains("Compiling"));
+    fs::remove_file(&current).unwrap();
+    symlink("second", &current).unwrap();
+    assert!(run().contains("42\n"));
+    assert!(!run().contains("Compiling"));
 }
 
 /// Switching first/mid/current changes only the directory that holds the link.
