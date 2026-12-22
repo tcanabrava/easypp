@@ -75,8 +75,6 @@ jobs:
             libkdegames kcrash kdbusaddons kiconthemes vte4 fmt pcre2 python-pipx python-pillow \
             glib2-devel protobuf protobuf-c grpc \
             aarch64-linux-gnu-gcc qemu-user arm-none-eabi-gcc qemu-system-arm
-          /opt/cuda/bin/nvcc --version
-          zig version
           echo /opt/cuda/bin >> "$GITHUB_PATH"
 
       - *checkout
@@ -84,6 +82,29 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - *revision
       - *catalog
+
+      # Local tests can skip integrations that this job explicitly installs.
+      - name: Verify Linux integration prerequisites on the test PATH
+        run: |
+          zig version
+          for tool in clang clang++ clang-format clang-tidy clang-scan-deps gcc g++ \
+            cmake ninja make pkg-config python3 timeout ar readelf flex bison msgfmt protoc nvcc \
+            ld.lld llvm-objcopy aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ \
+            arm-none-eabi-gcc arm-none-eabi-g++ arm-none-eabi-objcopy qemu-system-arm; do
+            "$tool" --version
+          done
+          qemu-aarch64 --version || qemu-aarch64-static --version
+          test -d /usr/aarch64-linux-gnu
+          # Some generators do not accept --version. The tests run them on real inputs.
+          for tool in gdbus-codegen protoc-gen-c grpc_cpp_plugin ld64.lld lld-link \
+            llvm-ar llvm-lipo llvm-install-name-tool; do
+            test -x "$(command -v "$tool")" || { echo "Missing required tool: $tool" >&2; exit 1; }
+          done
+          pkg-config --print-errors --exists gio-2.0 protobuf libprotobuf-c grpc++ Qt6Core Qt6Test Qt6Widgets
+          qt_bin=$(pkg-config --variable=bindir Qt6Core)
+          for tool in lconvert lrelease; do
+            test -x "$qt_bin/$tool" || "$tool" --version || "$tool-qt6" --version
+          done
 
       - name: Formatting
         run: cargo fmt --all --check
@@ -138,7 +159,6 @@ jobs:
           echo 'c7e24b9986ec27740582a01b8ca6f86efcda105d0eaedb5faf10d9acf563ef14  mrdocs.tar.xz' | sha256sum --check
           mkdir mrdocs
           tar -xf mrdocs.tar.xz -C mrdocs --strip-components=1
-          "$RUNNER_TEMP/mrdocs/bin/mrdocs" --version
           echo "$RUNNER_TEMP/mrdocs/bin" >> "$GITHUB_PATH"
 
       - *checkout
@@ -148,7 +168,13 @@ jobs:
       - *catalog
 
       - name: Test extraction and recovery from generator failures
-        run: cargo test --locked --test cli "documentation::" -- --include-ignored
+        run: |
+          if [ "$(command -v mrdocs)" != "$RUNNER_TEMP/mrdocs/bin/mrdocs" ]; then
+            echo "Expected the pinned mrdocs on PATH" >&2
+            exit 1
+          fi
+          mrdocs --version
+          cargo test --locked --test cli "documentation::" -- --include-ignored
 
       - name: Verify the five example sites and their links
         run: |

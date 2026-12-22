@@ -53,6 +53,15 @@ at `../easypp-examples`, or point the tests at another checkout using
 Use `cargo test -- --include-ignored` to also run the focused integration
 tests that require additional tools.
 
+The Linux CI job checks its required tools and pkg-config modules before
+running tests that can skip unavailable integrations locally. To exercise
+the schema generators, run `cargo test --locked --release --test cli schema::`
+with `protoc`, `protoc-gen-c`, `grpc_cpp_plugin`, `gdbus-codegen`, CMake and
+Ninja on `PATH`. Check the libraries with
+`pkg-config --print-errors --exists protobuf libprotobuf-c grpc++ gio-2.0`.
+The two protoc plugins and `gdbus-codegen` reject `--version`, so the tests
+locate the executables and run them on sample inputs.
+
 To include the Windows zlib example on Linux, install the
 [MXE prerequisites](https://mxe.cc/#requirements) and point `MXE_ROOT` at a
 trusted checkout. For example, from the Easypp repository root, run
@@ -127,7 +136,9 @@ PATH="$PWD/target/debug:$PATH" bash .github/scripts/installed-smoke.sh documenta
 ```
 
 The CLI tests exercise MrDocs with headers alone and with Easypp's compilation
-database. They skip these cases when `mrdocs` is missing from `PATH`.
+database. They skip these cases locally when `mrdocs` is missing from `PATH`.
+CI checks that `PATH` selects the pinned executable and runs
+`mrdocs --version` in the same step as the tests.
 The installed command check builds Life, Asio KV and Qt Tasks documentation from fresh copies
 of the pinned catalog. It also builds the Life and Qt Tasks test references.
 It checks rendered code from tests, C++ symbols, linked files and local anchors.

@@ -244,7 +244,7 @@ fn an_empty_doxygen_run_keeps_the_last_successful_site() {
 fn sphinx_renders_cpp_and_preserves_previous_site_on_failure() {
     if !have("doxygen")
         || !have("sphinx-build")
-        || !Command::new("python")
+        || !Command::new("python3")
             .args(["-c", "import breathe"])
             .output()
             .is_ok_and(|out| out.status.success())
