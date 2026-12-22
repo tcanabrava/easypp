@@ -93,5 +93,6 @@
 - **GDBus**: name a D-Bus introspection file `weather.gdbus.xml` and put it in
   the program or library that owns the interface. Include `weather.gdbus.h`
   from C or C++. Easypp runs `gdbus-codegen`, compiles the generated C source,
-  and links `gio-2.0`. Native builds and CMake exports both support generation.
+  and links `gio-2.0`. Generation uses `--output-directory`, which requires
+  `gdbus-codegen` from GLib 2.52 or later. Native builds and CMake exports both support generation.
   Library installations include the generated header.
