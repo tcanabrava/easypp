@@ -176,6 +176,42 @@ fn upgrade_preserves_in_place_edits_made_after_staging() {
 
 #[test]
 #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn retrying_cleanup_keeps_an_edit_made_before_publication() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    let library = prefix.join("lib/libapp.so");
+    let journal = prefix.join(JOURNAL);
+    let backup = || {
+        let id = fstat(File::open(&journal).unwrap()).unwrap().st_ino;
+        prefix.join("lib").join(staging_names(id, 0).1)
+    };
+    let saved = prefix.join("saved");
+    let error = upgrade(prefix, owner, || {
+        if !journal.join("ready").exists() {
+            return false;
+        }
+        fs::write(&library, "local edit").unwrap();
+        // Force cleanup to stop at the backup unlink, then let it retry.
+        fs::rename(backup(), &saved).unwrap();
+        fs::create_dir(backup()).unwrap();
+        true
+    })
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("cannot finish transaction cleanup")
+    );
+    fs::remove_dir(backup()).unwrap();
+    fs::rename(saved, backup()).unwrap();
+    recover_pending(None, prefix).unwrap();
+    assert_eq!(fs::read_to_string(library).unwrap(), "local edit");
+    assert!(!journal.exists());
+    assert_eq!(fs::read_dir(prefix.join("lib")).unwrap().count(), 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
 fn interrupted_upgrade_keeps_both_a_post_publication_edit_and_the_backup() {
     let (temp, owner) = fixture();
     let prefix = temp.path();
@@ -504,6 +540,44 @@ fn uninstall_keeps_modified_transferred_and_untracked_files() {
         .unwrap();
     assert_eq!(result.removed, 1);
     assert!(!prefix.join("bin/transfer").exists());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn uninstall_restores_an_edit_through_an_open_file_after_removal() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    let path = Path::new("share/message");
+    let target = prefix.join(path);
+    install_into(
+        None,
+        prefix,
+        Managed(prefix),
+        [(path, Payload::Text("updated build"))],
+        owner,
+        false,
+        &|| false,
+    )
+    .unwrap();
+    let editor = File::options().write(true).open(&target).unwrap();
+    let modified = editor.metadata().unwrap().modified().unwrap();
+    let edited = std::cell::Cell::new(false);
+    let result = uninstall_from(None, prefix, prefix, owner, &|| {
+        if !target.exists() && !edited.replace(true) {
+            editor.write_all_at(b"changed", 0).unwrap();
+            editor.set_modified(modified).unwrap();
+        }
+        false
+    });
+    assert!(edited.get());
+    assert!(result.is_err_and(|e| e.to_string().contains("changed during removal")));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "changed build");
+    assert!(!prefix.join(JOURNAL).exists());
+    let count = uninstall_from(None, prefix, prefix, owner, &|| false)
+        .unwrap()
+        .unwrap();
+    assert_eq!((count.removed, count.preserved), (0, 1));
+    assert_eq!(fs::read_to_string(target).unwrap(), "changed build");
 }
 
 #[test]

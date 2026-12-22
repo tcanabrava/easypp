@@ -1420,7 +1420,9 @@ interrupted by Ctrl+C, SIGTERM, or SIGHUP rolls back new files and restores
 the backups. If an existing file is a symbolic link, only the link is
 replaced. A successful install removes its backups. If the installer is
 forcibly killed, the next install or uninstall in that prefix recovers the
-interrupted transaction before proceeding.
+interrupted transaction before proceeding. You can retry if recovery itself
+is interrupted. These guarantees cover process termination. A power loss
+can also discard filesystem writes that have yet to reach storage.
 
 Install and uninstall commands that share a prefix take turns. You can
 press Ctrl+C while waiting without interrupting the current installer.
@@ -1450,6 +1452,9 @@ file. Uninstall preserves files that have changed since installation and
 leaves the shared `launch.sh` in place. On upgrade, `easypp install --override`
 also removes unchanged files from that checkout that are absent from the
 new install. This includes libraries omitted by a change in `--linkage`.
+Before committing removals, Easypp verifies the files it moved aside. If
+it reports `changed during removal`, let the other writer finish, check
+the restored file and retry the command.
 Files from installations that predate this tracking can be removed manually
 or registered by reinstalling with `--override`.
 

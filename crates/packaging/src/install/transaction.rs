@@ -760,18 +760,7 @@ fn publish(
         check_cancelled(cancelled)?;
         let (path, dir, name) = record.destination(root, owner, false)?;
         let (new, backup) = staging_names(id, index);
-        if let Payload::Remove(signature) = payload {
-            let current = file_stat(&dir, name)?.ok_or_else(|| {
-                io::Error::other(format!("{} disappeared before removal", path.display()))
-            })?;
-            if Some(Identity::from(current)) != record.original
-                || !signature.matches(&dir, name, current)?
-            {
-                return Err(io::Error::other(format!(
-                    "{} changed before removal",
-                    path.display()
-                )));
-            }
+        if matches!(payload, Payload::Remove(_)) {
             move_new(&dir, name, &backup)?;
             continue;
         }
@@ -785,6 +774,27 @@ fn publish(
             renameat(&dir, &new, &dir, name)?;
         } else {
             move_new(&dir, &new, name)?;
+        }
+    }
+    // Verify what we actually moved. An editor can replace the path just
+    // before rename, or write through an open descriptor after the move.
+    for (index, (record, payload)) in planned.iter().enumerate() {
+        let Payload::Remove(signature) = payload else {
+            continue;
+        };
+        check_cancelled(cancelled)?;
+        let path = record.path()?;
+        let dir = destination_dir(root, path, false)?;
+        let (_, backup) = staging_names(id, index);
+        let expected = StagedFile {
+            identity: record.original.expect("removal requires an original file"),
+            signature: Some(*signature),
+        };
+        if !expected.unchanged(&dir, &backup, file_stat(&dir, &backup)?, None)? {
+            return Err(io::Error::other(format!(
+                "{} changed during removal",
+                path.display()
+            )));
         }
     }
     check_cancelled(cancelled)?;
@@ -939,8 +949,10 @@ fn recover(root: &File) -> io::Result<()> {
                     )));
                 }
             }
-            remove_file(&dir, &new)?;
+            // Until the backup is gone, the staged name proves that a
+            // replacement was never published if cleanup is interrupted.
             remove_file(&dir, &backup)?;
+            remove_file(&dir, &new)?;
         }
     }
     for filename in ["plan", "ready", "committed", "draft", "mount"] {
