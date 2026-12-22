@@ -1314,9 +1314,11 @@ destination machine.
 
 On macOS, Easypp follows the dylib references in each program and library.
 It copies non-system dylibs it can locate into `lib/`, including dependencies
-of those dylibs. It checks recorded runtime paths and explicit linker search
-directories. When paths need to change, Easypp rewrites the installed copies
-with `install_name_tool` and applies an ad hoc signature with `codesign`.
+of those dylibs. It checks runtime paths from the importing image and its
+callers before falling back to the linker search directories for that
+program or project library. When paths need to change, Easypp rewrites the
+installed copies with `install_name_tool` and applies an ad hoc signature
+with `codesign`.
 The original SDK and build files stay unchanged. Two different libraries
 that need the same installed filename stop the install.
 

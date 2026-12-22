@@ -9,6 +9,16 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// Keep the same order as builder::link for this output only.
+pub(super) fn search_dirs(global: &[String], target: &[String]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for flags in [global, target] {
+        let expanded = easypp_core::toolchain::expanded_link_flags(flags);
+        dirs.extend(easypp_deps::system::library_search_dirs(&expanded).map(Path::to_owned));
+    }
+    dirs
+}
+
 fn system(path: &Path) -> bool {
     path.starts_with("/usr/lib")
         || path.starts_with("/System")
@@ -68,71 +78,78 @@ fn resolve(
     Ok(None)
 }
 
+struct Image {
+    paths: MachOPaths,
+    // Original install name to the SDK directory that supplied it.
+    copied: BTreeMap<PathBuf, PathBuf>,
+}
+
 /// Follow the load commands of programs and project dylibs, including the
 /// dependencies of newly discovered SDK libraries. Keep the original paths
 /// until resolution finishes, so cycles and conflicting basenames are visible.
 pub(super) fn prepare(
     files: &mut BTreeMap<PathBuf, PathBuf>,
-    search: &[PathBuf],
+    search: &BTreeMap<PathBuf, Vec<PathBuf>>,
     bin: &Path,
 ) -> Result<Option<tempfile::TempDir>, String> {
-    let project: BTreeSet<_> = files
-        .keys()
-        .filter(|p| p.starts_with("bin") || p.extension().is_some_and(|s| s == "dylib"))
-        .cloned()
+    let project: BTreeMap<_, _> = files
+        .iter()
+        .filter(|(p, _)| p.starts_with("bin") || p.extension().is_some_and(|s| s == "dylib"))
+        .map(|(dest, source)| {
+            let dirs = search.get(source).map(Vec::as_slice).unwrap_or_default();
+            (dest.clone(), dirs)
+        })
         .collect();
     let mut pending: Vec<_> = project
         .iter()
-        .map(|path| (path.clone(), Vec::new()))
+        .map(|(path, &dirs)| (path.clone(), Vec::new(), dirs))
         .collect();
-    let mut edits = Vec::new();
-    while let Some((dest, inherited)) = pending.pop() {
+    let mut visited = BTreeSet::new();
+    let mut images = BTreeMap::new();
+    while let Some((dest, inherited, dirs)) = pending.pop() {
         let source = files[&dest].clone();
-        let paths = MachOPaths::read(&source)?;
-        let program = dest.starts_with("bin");
+        let image = match images.entry(dest.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Image {
+                paths: MachOPaths::read(&source)?,
+                copied: BTreeMap::new(),
+            }),
+        };
         let loader = source.parent().unwrap();
         // A child can use a run path declared by its caller. Expand each
         // @loader_path relative to the image that declared it.
-        let run_paths: Vec<_> = paths
+        let mut unique = BTreeSet::new();
+        let run_paths: Vec<_> = image
+            .paths
             .rpaths
             .iter()
             .map(|path| expand(path, loader, bin))
             .chain(inherited)
+            .filter(|path| unique.insert(path.clone()))
             .collect();
-        let mut tool = Command::new(if cfg!(target_os = "macos") {
-            "/usr/bin/install_name_tool"
-        } else {
-            "llvm-install-name-tool"
-        });
-        if !project.contains(&dest) {
-            if paths.ids.is_empty() {
-                return Err(format!("{} is not a Mach-O dylib", source.display()));
-            }
-            let id = Path::new("@rpath").join(dest.file_name().unwrap());
-            if paths.ids.iter().any(|old| *old != id) {
-                tool.arg("-id").arg(id);
-            }
+        // The same SDK dylib can resolve a child differently for each
+        // caller. Revisit distinct search orders, but stop on cycles.
+        if !visited.insert((dest.clone(), run_paths.clone(), dirs)) {
+            continue;
         }
-        let mut uses_rpath = false;
-        let mut copied_from = BTreeSet::new();
-        for import in &paths.imports {
+        for import in &image.paths.imports {
             if system(import) || import.extension().is_none_or(|s| s != "dylib") {
-                uses_rpath |= import.starts_with("@rpath");
                 continue;
             }
             let name = import.file_name().unwrap();
             let target = Path::new("lib").join(name);
-            if project.contains(&target) && import == &Path::new("@rpath").join(name) {
-                uses_rpath = true;
+            if let Some(&own_dirs) = project.get(&target)
+                && import == &Path::new("@rpath").join(name)
+            {
+                pending.push((target, run_paths.clone(), own_dirs));
                 continue;
             }
-            let Some(found) = resolve(import, loader, bin, &run_paths, search)? else {
+            let Some(found) = resolve(import, loader, bin, &run_paths, dirs)? else {
                 ui::warn(&format!(
                     "{} needs {}, which could not be located for installation",
                     source.display(),
                     import.display()
                 ));
-                uses_rpath |= import.starts_with("@rpath");
                 continue;
             };
             let original_dir = found.parent().unwrap().to_owned();
@@ -140,10 +157,9 @@ pub(super) fn prepare(
                 .canonicalize()
                 .map_err(|e| format!("cannot resolve {}: {e}", found.display()))?;
             if system(&found) {
-                uses_rpath |= import.starts_with("@rpath");
                 continue;
             }
-            copied_from.insert(original_dir);
+            image.copied.insert(import.clone(), original_dir);
             if let Some(previous) = files.get(&target) {
                 if previous
                     .canonicalize()
@@ -159,8 +175,39 @@ pub(super) fn prepare(
                 }
             } else {
                 files.insert(target.clone(), found);
-                pending.push((target, run_paths.clone()));
             }
+            let child_dirs = project.get(&target).copied().unwrap_or(dirs);
+            pending.push((target, run_paths.clone(), child_dirs));
+        }
+    }
+
+    // Merge resolutions from all callers before rewriting each image once.
+    let mut edits = Vec::new();
+    for (dest, Image { paths, copied }) in images {
+        let program = dest.starts_with("bin");
+        let mut tool = Command::new(if cfg!(target_os = "macos") {
+            "/usr/bin/install_name_tool"
+        } else {
+            "llvm-install-name-tool"
+        });
+        if !project.contains_key(&dest) {
+            if paths.ids.is_empty() {
+                return Err(format!("{} is not a Mach-O dylib", files[&dest].display()));
+            }
+            let id = Path::new("@rpath").join(dest.file_name().unwrap());
+            if paths.ids.iter().any(|old| *old != id) {
+                tool.arg("-id").arg(id);
+            }
+        }
+        let mut uses_rpath = false;
+        let mut copied_from = BTreeSet::new();
+        for import in &paths.imports {
+            let Some(dir) = copied.get(import) else {
+                uses_rpath |= import.starts_with("@rpath");
+                continue;
+            };
+            copied_from.insert(dir);
+            let name = import.file_name().unwrap();
             let base = if program {
                 "@loader_path/../lib"
             } else {

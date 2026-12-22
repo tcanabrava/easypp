@@ -120,11 +120,13 @@ pub fn run(
     folder::runtime_dlls(&built.plan, &mut files)?;
     #[cfg(target_os = "macos")]
     let _relocated = {
-        let search = std::iter::once(easypp_core::toolchain::link_flags())
-            .chain(project.build_inputs().map(|b| b.link_flags.as_slice()))
-            .flat_map(easypp_deps::system::library_search_dirs)
-            .map(Path::to_owned)
-            .collect::<Vec<_>>();
+        let mut search = BTreeMap::new();
+        for_each_binary(&built.plan, |path, flags| {
+            search.insert(
+                path,
+                macos::search_dirs(easypp_core::toolchain::link_flags(), flags),
+            );
+        });
         macos::prepare(&mut files, &search, &opts.dir().join("bin"))?
     };
     let data = Path::new("data");
@@ -287,6 +289,26 @@ fn add_file(
         Entry::Vacant(entry) => {
             entry.insert(source);
             Ok(())
+        }
+    }
+}
+
+// Keep linker search paths local to the installed output that used them.
+// Tests and unrelated targets must not supply fallback SDK directories.
+#[cfg(any(windows, target_os = "macos"))]
+fn for_each_binary(plan: &builder::BuildPlan<'_>, mut add: impl FnMut(PathBuf, &[String])) {
+    let project = plan.project();
+    for program in &project.bins {
+        add(
+            builder::exe_path(plan.options(), program),
+            &program.build.link_flags,
+        );
+    }
+    if plan.options().shared {
+        for name in package::libraries(project) {
+            if let Some(path) = plan.library_artifact(name) {
+                add(path, &project.libs[name].build.link_flags);
+            }
         }
     }
 }

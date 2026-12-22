@@ -424,29 +424,13 @@ pub(super) fn runtime_dlls(
             compilers.push(bin.to_owned());
         }
     }
-    // Match builder::link for each installed output. Tests and unrelated
-    // targets must not supply search paths for this binary.
-    let project = plan.project();
     let mut binaries = Vec::new();
-    let mut add = |path, flags: &[String]| {
+    super::for_each_binary(plan, |path, flags| {
         let mut search = easypp_deps::system::dll_search_dirs(toolchain::link_flags());
         search.extend(easypp_deps::system::dll_search_dirs(flags));
         search.extend_from_slice(&compilers);
         binaries.push((path, search));
-    };
-    for program in &project.bins {
-        add(
-            builder::exe_path(plan.options(), program),
-            &program.build.link_flags,
-        );
-    }
-    if plan.options().shared {
-        for name in super::package::libraries(project) {
-            if let Some(path) = plan.library_artifact(name) {
-                add(path, &project.libs[name].build.link_flags);
-            }
-        }
-    }
+    });
     for dll in builder::runtime_dlls(&binaries)? {
         super::add_file(files, Path::new("bin").join(dll.file_name().unwrap()), dll)?;
     }

@@ -71,10 +71,85 @@ fn relocates_transitive_sdk_imports_without_changing_originals() {
     let mut files = BTreeMap::from([(PathBuf::from("bin/client"), exe.clone())]);
     let mut conflict = files.clone();
     conflict.insert(PathBuf::from("lib/libleaf.1.dylib"), api.clone());
-    let error = prepare(&mut conflict, &[], root).unwrap_err();
+    let error = prepare(&mut conflict, &BTreeMap::new(), root).unwrap_err();
     assert!(error.contains("would both install"), "{error}");
 
-    let scratch = prepare(&mut files, &[], root).unwrap();
+    // Both clients use the same API and leaf, but the leaf's @rpath
+    // resolves to a different libbase for the second client.
+    let other_sdk = root.join("other SDK");
+    fs::create_dir(&other_sdk).unwrap();
+    compile(
+        "int base(void){return 90;}",
+        &other_sdk.join("libbase.dylib"),
+        &["-dynamiclib", "-Wl,-install_name,@rpath/libbase.dylib"],
+        &[],
+    );
+    let other = root.join("other");
+    compile(
+        "int api(void); int start(void){return api();}",
+        &other,
+        &["-Wl,-e,_start", "-rpath"],
+        &[&other_sdk, Path::new("-rpath"), &sdk, &api],
+    );
+    let mut clients = files.clone();
+    clients.insert(PathBuf::from("bin/other"), other);
+    let error = prepare(&mut clients, &BTreeMap::new(), root).unwrap_err();
+    assert!(
+        error.contains("would both install as lib/libbase.dylib"),
+        "{error}"
+    );
+
+    // Without recorded run paths, each client's own -L order must win.
+    let mut clients = BTreeMap::new();
+    let mut search = BTreeMap::new();
+    for (name, first, second) in [("one", &sdk, &other_sdk), ("two", &other_sdk, &sdk)] {
+        let client = root.join(name);
+        let flags = [
+            format!("-L{}", first.display()),
+            format!("-L{}", second.display()),
+        ];
+        compile(
+            "int base(void); int start(void){return base();}",
+            &client,
+            &["-Wl,-e,_start", &flags[0], &flags[1], "-lbase"],
+            &[],
+        );
+        search.insert(client.clone(), search_dirs(&[], &flags));
+        clients.insert(Path::new("bin").join(name), client);
+    }
+    let error = prepare(&mut clients.clone(), &search, root).unwrap_err();
+    assert!(
+        error.contains("would both install as lib/libbase.dylib"),
+        "{error}"
+    );
+    // Both clients now agree. A cycle through the shared SDK should
+    // terminate and result in exactly one relocated copy of each dylib.
+    search.insert(root.join("two"), search[&root.join("one")].clone());
+    let original_base = fs::read(&base).unwrap();
+    compile(
+        "int api(void); int base(void){return api();}",
+        &base,
+        &["-dynamiclib", "-Wl,-install_name,@rpath/libbase.dylib"],
+        &[&api],
+    );
+    let relocated = prepare(&mut clients, &search, root).unwrap();
+    assert_eq!(clients.len(), 5);
+    assert_eq!(
+        MachOPaths::read(&clients[Path::new("lib/libbase.dylib")])
+            .unwrap()
+            .imports,
+        [Path::new("@loader_path/libapi.2.dylib")]
+    );
+    drop(relocated);
+    fs::write(&base, &original_base).unwrap();
+
+    // The recorded run path wins over a conflicting linker fallback.
+    let fallback = BTreeMap::from([(exe.clone(), vec![other_sdk])]);
+    let scratch = prepare(&mut files, &fallback, root).unwrap();
+    assert_eq!(
+        fs::read(&files[Path::new("lib/libbase.dylib")]).unwrap(),
+        original_base
+    );
     assert_eq!([&exe, &api, &leaf].map(|p| fs::read(p).unwrap()), original);
     let installed = root.join("installed");
     for (dest, source) in &files {
