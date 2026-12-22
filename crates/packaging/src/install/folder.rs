@@ -273,7 +273,39 @@ fn move_new(from: &Path, to: &Path) -> io::Result<()> {
 struct Undo {
     target: PathBuf,
     backup: Option<PathBuf>,
-    installed: Option<String>,
+    installed: Option<PublishedFile>,
+}
+
+// Two checkouts can install identical bytes at the same path. Rollback may
+// discard only the file we published, even when the digests still match.
+struct PublishedFile {
+    id: (u64, u64),
+    digest: String,
+}
+
+impl PublishedFile {
+    fn check(&self, moved: &Path, target: &Path) -> io::Result<()> {
+        if file_id(moved)? != self.id {
+            return Err(io::Error::other(format!(
+                "{} was replaced during installation",
+                target.display()
+            )));
+        }
+        check_moved(moved, &self.digest, target)
+    }
+}
+
+#[cfg(unix)]
+fn file_id(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = path.symlink_metadata()?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(path: &Path) -> io::Result<(u64, u64)> {
+    let info = winapi_util::file::information(generated::open_regular(path)?)?;
+    Ok((info.volume_serial_number(), info.file_index()))
 }
 
 fn move_existing(path: &Path, backup: &Path) -> io::Result<()> {
@@ -303,7 +335,7 @@ impl Undo {
             // Move first so an edit between a digest check and an unlink
             // cannot be discarded. Keep both versions on a conflict.
             move_existing(&self.target, discarded)?;
-            if let Err(error) = check_moved(discarded, &expected, &self.target) {
+            if let Err(error) = expected.check(discarded, &self.target) {
                 move_new(discarded, &self.target)?;
                 return Err(error);
             }
@@ -349,8 +381,9 @@ fn publish(
                 check_moved(old, &expected, &step.target)?;
             }
             if let Some((copy, digest)) = replacement {
+                let id = file_id(&copy)?;
                 move_new(&copy, &step.target)?;
-                step.installed = Some(digest);
+                step.installed = Some(PublishedFile { id, digest });
             }
         }
         check_cancelled(cancelled)
@@ -597,6 +630,42 @@ mod tests {
         );
         assert!(!prefix.join("share/existing").exists());
         assert!(!prefix.join("share/second").exists());
+    }
+
+    #[test]
+    fn rollback_keeps_an_identical_file_published_by_another_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let prefix = root.join("install");
+        let dest = Destination {
+            prefix: Some(prefix.clone()),
+            staged: false,
+        };
+        let files = BTreeMap::new();
+        let metadata = BTreeMap::from([(PathBuf::from("share/message"), "data".to_owned())]);
+        let target = prefix.join("share/message");
+        let other = root.join("other");
+        let result = dest.update(&root, &files, &metadata, false, &|| {
+            if target.is_file() {
+                dest.update(&other, &files, &metadata, true, &|| false)
+                    .unwrap();
+                return true;
+            }
+            false
+        });
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("installation interrupted"), "{error}");
+        assert!(
+            error.contains("was replaced during installation"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"data");
+        assert_eq!(
+            dest.update(&other, &files, &BTreeMap::new(), true, &|| false)
+                .unwrap(),
+            1
+        );
+        assert!(!target.exists());
     }
 
     #[test]

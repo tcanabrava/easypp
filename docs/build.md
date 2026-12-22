@@ -1338,9 +1338,11 @@ reports both paths.
 
 On macOS and Windows, Easypp stages files before updating the destination.
 If a file appears unexpectedly or its contents change during the update,
-Easypp stops and tries to roll back. If it finds a local edit during rollback,
-it keeps the edit and reports where to find the backups. Inspect that folder
-before retrying. These hosts do not use the Linux crash recovery journal.
+Easypp stops and tries to roll back. During rollback, Easypp checks both
+the identity and contents of each file it published. It preserves local
+edits and replacements, even if another checkout installed identical bytes,
+and reports where to find the backups. Inspect that folder before retrying.
+These hosts do not use the Linux crash recovery journal.
 Uninstall leaves edited files in place and stops tracking them. A later
 uninstall will leave those files alone even if their original contents
 have been restored.

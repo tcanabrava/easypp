@@ -12,6 +12,9 @@ easypp-deps.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["process"] }
 serde = { version = "1", features = ["derive"] }
