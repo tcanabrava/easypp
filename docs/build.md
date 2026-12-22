@@ -1320,7 +1320,10 @@ program or project library. When paths need to change, Easypp rewrites the
 installed copies with `install_name_tool` and applies an ad hoc signature
 with `codesign`.
 The original SDK and build files stay unchanged. Two different libraries
-that need the same installed filename stop the install.
+that need the same installed filename stop the install. So does a shared
+dylib whose import one caller finds in the SDK while another caller finds
+it in the system or not at all, because rewriting that import would change
+what both callers load.
 
 Windows puts project DLLs beside the executables and their import libraries
 in `lib/`. Easypp follows each executable or project DLL's linker search
@@ -1340,10 +1343,13 @@ reports both paths.
 
 On macOS and Windows, Easypp stages files before updating the destination.
 If a file appears unexpectedly or its contents change during the update,
-Easypp stops and tries to roll back. During rollback, Easypp checks both
-the identity and contents of each file it published. It preserves local
+Easypp stops and tries to roll back. Before backing up or pruning a file,
+and during rollback, Easypp checks both the identity and contents of each
+file it inspected or published. It preserves local
 edits and replacements, even if another checkout installed identical bytes,
 and reports where to find the backups. Inspect that folder before retrying.
+On Windows, the identity is the 128-bit file ID. Volumes without stable
+file IDs, such as FAT and exFAT, are checked by contents only.
 These hosts do not use the Linux crash recovery journal.
 Uninstall leaves edited files in place and stops tracking them. A later
 uninstall will leave those files alone even if their original contents

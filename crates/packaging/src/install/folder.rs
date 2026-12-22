@@ -81,9 +81,13 @@ impl Destination {
         let (mut manifest, original_record) = if !self.staged && regular_file(&record)? {
             // Parse and fingerprint the same bytes even if another checkout
             // updates the shared manifest during staging.
+            let id = file_id(&record)?;
             let contents = generated::read_text(&record)?;
             let digest = generated::digest_file(contents.as_bytes())?;
-            (serde_json::from_str(&contents)?, Some(digest))
+            (
+                serde_json::from_str(&contents)?,
+                Some(KnownFile { id, digest }),
+            )
         } else {
             (Manifest::new(), None)
         };
@@ -100,7 +104,7 @@ impl Destination {
                         target.display()
                     )));
                 }
-                let original = exists.then(|| generated::digest(&target)).transpose()?;
+                let original = exists.then(|| KnownFile::observe(&target)).transpose()?;
                 let copy = work.path().join("new").join(relative);
                 fs::create_dir_all(copy.parent().unwrap())?;
                 // Two different project paths can alias on a case-insensitive volume.
@@ -146,13 +150,14 @@ impl Destination {
                 retired.push(relative.clone());
                 let path = destination(&prefix, relative)?;
                 if regular_file(&path)? {
-                    if generated::digest(&path)? != *digest {
+                    let observed = KnownFile::observe(&path)?;
+                    if observed.digest != *digest {
                         ui::warn(&format!("keeping modified file {}", path.display()));
                         continue;
                     }
                     changes.push(Change {
                         target: path,
-                        original: Some(digest.clone()),
+                        original: Some(observed),
                         replacement: None,
                     });
                 }
@@ -253,7 +258,7 @@ fn check_cancelled(cancelled: &impl Fn() -> bool) -> io::Result<()> {
 
 struct Change {
     target: PathBuf,
-    original: Option<String>,
+    original: Option<KnownFile>,
     replacement: Option<(PathBuf, String)>,
 }
 
@@ -273,19 +278,27 @@ fn move_new(from: &Path, to: &Path) -> io::Result<()> {
 struct Undo {
     target: PathBuf,
     backup: Option<PathBuf>,
-    installed: Option<PublishedFile>,
+    installed: Option<KnownFile>,
 }
 
-// Two checkouts can install identical bytes at the same path. Rollback may
-// discard only the file we published, even when the digests still match.
-struct PublishedFile {
-    id: (u64, u64),
+// Two checkouts can install identical bytes at the same path. Back up,
+// prune or discard on rollback only the file we inspected or published,
+// even when the digests still match.
+struct KnownFile {
+    id: Option<FileId>,
     digest: String,
 }
 
-impl PublishedFile {
+impl KnownFile {
+    /// Read the identity first, so a replacement during hashing fails the check.
+    fn observe(path: &Path) -> io::Result<Self> {
+        let id = file_id(path)?;
+        let digest = generated::digest(path)?;
+        Ok(Self { id, digest })
+    }
+
     fn check(&self, moved: &Path, target: &Path) -> io::Result<()> {
-        if file_id(moved)? != self.id {
+        if self.id.is_some() && file_id(moved)? != self.id {
             return Err(io::Error::other(format!(
                 "{} was replaced during installation",
                 target.display()
@@ -296,16 +309,65 @@ impl PublishedFile {
 }
 
 #[cfg(unix)]
-fn file_id(path: &Path) -> io::Result<(u64, u64)> {
+type FileId = (u64, u64);
+
+#[cfg(unix)]
+fn file_id(path: &Path) -> io::Result<Option<FileId>> {
     use std::os::unix::fs::MetadataExt;
     let meta = path.symlink_metadata()?;
-    Ok((meta.dev(), meta.ino()))
+    Ok(Some((meta.dev(), meta.ino())))
 }
 
 #[cfg(windows)]
-fn file_id(path: &Path) -> io::Result<(u64, u64)> {
-    let info = winapi_util::file::information(generated::open_regular(path)?)?;
-    Ok((info.volume_serial_number(), info.file_index()))
+type FileId = (u64, [u8; 16]);
+
+/// The 128-bit ID from FileIdInfo, which ReFS requires for uniqueness.
+/// FAT and exFAT derive IDs from directory entries, which change when a
+/// file is renamed. Without stable IDs, fall back to comparing digests.
+#[cfg(windows)]
+fn file_id(path: &Path) -> io::Result<Option<FileId>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    };
+    // From winnt.h. Set for volumes whose file IDs can reopen a file.
+    const FILE_SUPPORTS_OPEN_BY_FILE_ID: u32 = 0x0100_0000;
+    let file = generated::open_regular(path)?;
+    let handle = file.as_raw_handle();
+    let mut flags = 0;
+    // SAFETY: `file` keeps the handle open, and the only output is `flags`.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut flags,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if flags & FILE_SUPPORTS_OPEN_BY_FILE_ID == 0 {
+        return Ok(None);
+    }
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: the buffer is a FILE_ID_INFO of the size passed.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            (&raw mut info).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Some((info.VolumeSerialNumber, info.FileId.Identifier)))
 }
 
 fn move_existing(path: &Path, backup: &Path) -> io::Result<()> {
@@ -378,12 +440,12 @@ fn publish(
             // Check the file actually moved, including obsolete files and the
             // manifest. A failed check must also put the moved file back.
             if let (Some(old), Some(expected)) = (&step.backup, original) {
-                check_moved(old, &expected, &step.target)?;
+                expected.check(old, &step.target)?;
             }
             if let Some((copy, digest)) = replacement {
                 let id = file_id(&copy)?;
                 move_new(&copy, &step.target)?;
-                step.installed = Some(PublishedFile { id, digest });
+                step.installed = Some(KnownFile { id, digest });
             }
         }
         check_cancelled(cancelled)
@@ -683,6 +745,33 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn pruning_keeps_an_identical_replacement_from_another_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let work = tempfile::tempdir_in(&root).unwrap();
+        let obsolete = root.join("obsolete");
+        fs::write(&obsolete, "shared").unwrap();
+        let change = Change {
+            target: obsolete.clone(),
+            original: Some(KnownFile::observe(&obsolete).unwrap()),
+            replacement: None,
+        };
+        // Same bytes, different file: another checkout now owns the path.
+        let replacement = root.join("replacement");
+        fs::write(&replacement, "shared").unwrap();
+        fs::rename(&replacement, &obsolete).unwrap();
+        let error = publish(work, vec![change], &|| false).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("was replaced during installation"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&obsolete).unwrap(), b"shared");
+    }
+
+    #[test]
     fn interrupted_publication_restores_previous_files() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -695,7 +784,7 @@ mod tests {
         let cancelled = || started.replace(true);
         let change = Change {
             target: old.clone(),
-            original: Some(generated::digest(&old).unwrap()),
+            original: Some(KnownFile::observe(&old).unwrap()),
             replacement: Some((new.clone(), generated::digest(&new).unwrap())),
         };
         assert!(publish(work, vec![change], &cancelled).is_err());

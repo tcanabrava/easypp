@@ -1,5 +1,6 @@
 use super::*;
 use easypp_core::process::in_path;
+use std::ffi::OsStr;
 
 #[test]
 fn relocates_transitive_sdk_imports_without_changing_originals() {
@@ -183,5 +184,81 @@ fn relocates_transitive_sdk_imports_without_changing_originals() {
     assert_eq!(
         inspect("lib/libbase.dylib").ids,
         [Path::new("@rpath/libbase.dylib")]
+    );
+}
+
+#[test]
+fn a_shared_dylib_cannot_bundle_an_import_another_caller_cannot_find() {
+    if !["clang", "ld64.lld", "llvm-install-name-tool"]
+        .into_iter()
+        .all(in_path)
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let sdk = root.join("sdk");
+    let base_dir = root.join("base");
+    fs::create_dir(&sdk).unwrap();
+    fs::create_dir(&base_dir).unwrap();
+    let compile = |code: &str, output: &Path, args: &[&OsStr]| {
+        fs::write(root.join("input.c"), code).unwrap();
+        let out = Command::new("clang")
+            .current_dir(root)
+            .args([
+                "--target=arm64-apple-macos11",
+                "-nostdlib",
+                "-fuse-ld=lld",
+                "-Wl,-undefined,dynamic_lookup",
+                "input.c",
+            ])
+            .args(args)
+            .arg("-o")
+            .arg(output)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let base = base_dir.join("libbase.dylib");
+    let api = sdk.join("libapi.dylib");
+    compile(
+        "int base(void){return 41;}",
+        &base,
+        &["-dynamiclib", "-Wl,-install_name,@rpath/libbase.dylib"].map(OsStr::new),
+    );
+    compile(
+        "int base(void); int api(void){return base()+1;}",
+        &api,
+        &[
+            OsStr::new("-dynamiclib"),
+            OsStr::new("-Wl,-install_name,@rpath/libapi.dylib"),
+            base.as_os_str(),
+        ],
+    );
+    // Only the first client's run paths locate libbase. Bundling it would
+    // also change what the second client loads through the shared libapi.
+    let mut files = BTreeMap::new();
+    for (name, rpaths) in [("one", &[&sdk, &base_dir][..]), ("two", &[&sdk])] {
+        let client = root.join(name);
+        let mut args = vec![OsStr::new("-Wl,-e,_start")];
+        for rpath in rpaths {
+            args.extend([OsStr::new("-rpath"), rpath.as_os_str()]);
+        }
+        args.push(api.as_os_str());
+        compile(
+            "int api(void); int start(void){return api();}",
+            &client,
+            &args,
+        );
+        files.insert(Path::new("bin").join(name), client);
+    }
+    let error = prepare(&mut files, &BTreeMap::new(), root).unwrap_err();
+    assert!(
+        error.contains("@rpath/libbase.dylib") && error.contains("system or missing"),
+        "{error}"
     );
 }

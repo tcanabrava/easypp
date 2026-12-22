@@ -82,6 +82,18 @@ struct Image {
     paths: MachOPaths,
     // Original install name to the SDK directory that supplied it.
     copied: BTreeMap<PathBuf, PathBuf>,
+    // Imports left unchanged because a caller found them in the system or
+    // not at all. Rewriting one of them for another caller would change
+    // what every caller of this shared image loads.
+    external: BTreeSet<PathBuf>,
+}
+
+fn conflicting_resolution(image: &Path, import: &Path) -> String {
+    format!(
+        "{} resolves {} to a bundled copy for one caller and to a system or missing library for another",
+        image.display(),
+        import.display()
+    )
 }
 
 /// Follow the load commands of programs and project dylibs, including the
@@ -113,6 +125,7 @@ pub(super) fn prepare(
             std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Image {
                 paths: MachOPaths::read(&source)?,
                 copied: BTreeMap::new(),
+                external: BTreeSet::new(),
             }),
         };
         let loader = source.parent().unwrap();
@@ -145,6 +158,10 @@ pub(super) fn prepare(
                 continue;
             }
             let Some(found) = resolve(import, loader, bin, &run_paths, dirs)? else {
+                if image.copied.contains_key(import) {
+                    return Err(conflicting_resolution(&source, import));
+                }
+                image.external.insert(import.clone());
                 ui::warn(&format!(
                     "{} needs {}, which could not be located for installation",
                     source.display(),
@@ -157,7 +174,14 @@ pub(super) fn prepare(
                 .canonicalize()
                 .map_err(|e| format!("cannot resolve {}: {e}", found.display()))?;
             if system(&found) {
+                if image.copied.contains_key(import) {
+                    return Err(conflicting_resolution(&source, import));
+                }
+                image.external.insert(import.clone());
                 continue;
+            }
+            if image.external.contains(import) {
+                return Err(conflicting_resolution(&source, import));
             }
             image.copied.insert(import.clone(), original_dir);
             if let Some(previous) = files.get(&target) {
@@ -183,7 +207,7 @@ pub(super) fn prepare(
 
     // Merge resolutions from all callers before rewriting each image once.
     let mut edits = Vec::new();
-    for (dest, Image { paths, copied }) in images {
+    for (dest, Image { paths, copied, .. }) in images {
         let program = dest.starts_with("bin");
         let mut tool = Command::new(if cfg!(target_os = "macos") {
             "/usr/bin/install_name_tool"
