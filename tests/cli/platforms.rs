@@ -668,6 +668,10 @@ fn firmware_runs_cpp_constructors_and_allows_custom_startup() {
     );
     project.ok(&["build"]);
     assert!(run_qemu().starts_with('Y'));
+
+    // A compiler cache must not drop the assembler's dependency file.
+    project.ok(&["clean"]);
+    project.ok(&["build"]);
 }
 
 #[test]

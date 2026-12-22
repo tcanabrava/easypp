@@ -27,6 +27,11 @@ impl CompilerCaches {
     }
 
     pub(crate) fn launcher(&self, cmd: &[impl AsRef<OsStr>]) -> Option<&Launcher> {
+        // Compiler caches restore the depfiles written by -MD, but do not know
+        // about one requested from the assembler.
+        if cmd.iter().any(|arg| arg.as_ref() == "--MD") {
+            return None;
+        }
         // ccache does not support standard C++ modules. sccache can cache
         // Clang modules and defers to the compiler for unsupported options.
         let launcher = if uses_modules(cmd) {
