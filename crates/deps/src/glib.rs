@@ -49,17 +49,20 @@ impl DbusInput {
     }
 
     pub fn plan(&self, plan: &mut Plan, dir: &Path, program: &Path, input: PathBuf) {
-        let output = dir.join(format!("{}.gdbus", self.stem));
+        // gdbus-codegen also uses this name in the C source's #include.
+        // Keep the output directory out of the header name.
+        let basename = format!("{}.gdbus", self.stem);
         plan.push(
             Step::new(
                 Tool::GdbusCodegen.name(),
                 program,
                 &input,
-                output.with_added_extension("c"),
+                dir.join(format!("{basename}.c")),
             )
             .role(Role::Source)
-            .arg("--generate-c-code")
-            .arg(output)
+            .arg(format!("--generate-c-code={basename}"))
+            .arg("--output-directory")
+            .arg(dir)
             .arg(input)
             .also_writes(dir.join(self.header())),
         );

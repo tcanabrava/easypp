@@ -1,4 +1,5 @@
 use super::support::*;
+use easypp_core::process::in_path;
 
 const COMMON: &str = "syntax = \"proto3\"; package weather; message Reading { int32 value = 1; }\n";
 const FORECAST: &str = r#"
@@ -95,7 +96,9 @@ int main() {
 
 #[test]
 fn protobuf_c_uses_the_c_plugin_and_runtime() {
-    if !have("protoc") || !have("protoc-gen-c") || !package("libprotobuf-c") {
+    // The protoc plugins and gdbus-codegen reject --version. Let the
+    // actual generation step report failures once the executable is present.
+    if !have("protoc") || !in_path("protoc-gen-c") || !package("libprotobuf-c") {
         return;
     }
     let p = Project::temporary("protobuf-c");
@@ -132,7 +135,8 @@ int main(void) {
 
 #[test]
 fn grpc_header_selects_the_cpp_service_plugin() {
-    if !have("protoc") || !have("grpc_cpp_plugin") || !package("protobuf") || !package("grpc++") {
+    if !have("protoc") || !in_path("grpc_cpp_plugin") || !package("protobuf") || !package("grpc++")
+    {
         return;
     }
     let p = Project::temporary("grpc");
@@ -152,7 +156,7 @@ fn grpc_header_selects_the_cpp_service_plugin() {
 
 #[test]
 fn gdbus_xml_generates_glib_bindings() {
-    if !have("gdbus-codegen") || !package("gio-2.0") {
+    if !in_path("gdbus-codegen") || !package("gio-2.0") {
         return;
     }
     let p = Project::temporary("gdbus");
@@ -166,6 +170,8 @@ fn gdbus_xml_generates_glib_bindings() {
     let run = || p.ok(&["run", "--release"]);
     assert!(run().contains("Generating gdbus-codegen"));
     assert!(!run().contains("Generating"));
+    p.remove("build/release/gen/bin/demo/gdbus/weather.gdbus.h");
+    assert!(run().contains("Generating gdbus-codegen"));
     p.write(xml, &format!("{interface}\n<!-- changed -->\n"));
     assert!(run().contains("Generating gdbus-codegen"));
     export_and_run(&p, "demo");
