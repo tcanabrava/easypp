@@ -66,11 +66,17 @@ jobs:
     container: archlinux:latest
     env:
       EASYPP_EXAMPLES_DIR: ${{ github.workspace }}/catalog
+      # The tests compile many identical fixtures, and Zig builds its C and
+      # C++ libraries from source for each target. Other jobs run uncached.
+      CCACHE_DIR: /tmp/test-ccache
+      ZIG_GLOBAL_CACHE_DIR: /tmp/test-zig-cache
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - name: Install toolchain and example dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git rust clang llvm gcc lld lldb zig openmp openmpi pkgconf cmake make ninja flex bison gettext diffutils cuda fftw hdf5 xxhash \
+            git rust ccache clang llvm gcc lld lldb zig openmp openmpi pkgconf cmake make ninja flex bison gettext diffutils cuda fftw hdf5 xxhash \
             zlib sdl2-compat gtk4 boost boost-libs qt6-base qt6-declarative qt6-shadertools qt6-tools qt6-wayland wayland gtest catch2 \
             libkdegames kcrash kdbusaddons kiconthemes vte4 fmt pcre2 python-pipx python-pillow \
             glib2-devel protobuf protobuf-c grpc \
@@ -91,6 +97,36 @@ jobs:
       - name: Lints
         run: cargo clippy --release --workspace --all-targets -- -D warnings
 
+      - name: Identify the compilers used by the tests
+        id: compilers
+        run: |
+          echo "key=$(pacman -Q clang llvm-libs gcc arm-none-eabi-gcc aarch64-linux-gnu-gcc | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "zig=$(zig version)" >> "$GITHUB_OUTPUT"
+
+      # Each run saves its own copy, and starts from the latest one.
+      - uses: actions/cache@v6
+        with:
+          path: /tmp/test-ccache
+          key: test-ccache-${{ steps.compilers.outputs.key }}-${{ github.run_id }}
+          restore-keys: test-ccache-${{ steps.compilers.outputs.key }}-
+
+      - uses: actions/cache@v6
+        with:
+          path: /tmp/test-zig-cache
+          key: test-zig-${{ steps.compilers.outputs.zig }}-${{ hashFiles('tests/cli/zig.rs') }}
+          restore-keys: test-zig-${{ steps.compilers.outputs.zig }}-
+
+      # Tests use random folders in /tmp. Always run the preprocessor so
+      # changed headers are seen. Tests check the matching environment
+      # variables, so use the configuration file.
+      - name: Configure the compiler cache
+        run: |
+          ccache --set-config base_dir=/tmp
+          ccache --set-config hash_dir=false
+          ccache --set-config direct_mode=false
+          ccache --set-config max_size=500M
+          ccache --zero-stats
+
       - name: Unit, integration, and clean example builds
         run: cargo test --locked --release --workspace -- --include-ignored --skip "documentation::" --skip "reframe::"
 
@@ -98,6 +134,9 @@ jobs:
         run: |
           python3 paper/eval/visibility/check.py target/release/easypp
           python3 paper/eval/visibility/check.py target/release/easypp --backend cmake
+
+      - name: Report compiler cache use
+        run: ccache --show-stats
 
   reframe:
     name: ReFrame integration

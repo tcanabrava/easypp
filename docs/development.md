@@ -51,6 +51,9 @@ at `../easypp-examples`, or point the tests at another checkout using
 `EASYPP_EXAMPLES_DIR`.
 Use `cargo test -- --include-ignored` to also run the focused integration
 tests that require additional tools.
+The main CI test job keeps its ccache and Zig caches between runs. Without
+them, most of the test time goes to compiling the same Qt fixtures and Zig's
+C and C++ libraries again.
 
 The beginner CI job also installs easypp into a temporary prefix. It uses
 that executable to create, run, and test a new project, then runs the Conan

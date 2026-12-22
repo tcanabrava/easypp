@@ -135,6 +135,13 @@ fn zig_driver_arguments_cross_compile() {
         assert_eq!(text(&out), "ok\n");
     }
 
+    // The driver arguments decide the format. With C, Zig does not have to
+    // build libc++ from source for two more targets.
+    p.remove("src/bin/cross.cpp");
+    p.write(
+        "src/bin/cross.c",
+        "#include <stdio.h>\nint main(void) { puts(\"ok\"); return 0; }\n",
+    );
     zig_run(
         &p,
         &["build"],

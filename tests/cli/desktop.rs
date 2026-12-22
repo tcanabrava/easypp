@@ -690,12 +690,27 @@ int main(int argc, char **argv) {
             .unwrap();
         assert!(output.status.success(), "{}", text(&output));
         assert!(!build().contains("Generating"));
+        // Request only the generated files. The final build compiles them.
+        let generate = || {
+            let sources = ["echo_proxy.cpp", "echo_adaptor.cpp"]
+                .map(|file| format!("src/bin/echo/easypp-qt-dbus/echo/dbus/{file}"));
+            run_cmake(
+                &project,
+                &[
+                    "--build",
+                    "build-cmake",
+                    "--target",
+                    &sources[0],
+                    &sources[1],
+                ],
+            )
+        };
         for (path, body) in [
             (types_header, format!("{types}// Updated again.\n")),
             (schema, xml.to_owned()),
         ] {
             project.write(path, &body);
-            let output = build();
+            let output = generate();
             assert!(
                 output.contains("Generating easypp-qt-dbus/echo/dbus/echo_proxy.cpp"),
                 "{output}"
@@ -715,6 +730,10 @@ int main(int argc, char **argv) {
             !output.contains("Generating easypp-qt-dbus/echo/dbus/echo_adaptor.cpp"),
             "{output}"
         );
+        let output = Command::new(project.dir.join("build-cmake/echo"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
     }
 }
 
