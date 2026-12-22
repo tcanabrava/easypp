@@ -778,18 +778,26 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   record the paths and SHA-256 digests so `--frozen` detects edits.
 - Adding a header can change which file the compiler selects even if the
   previous depfile omitted it. Easypp checks explicit include directories
-  supplied directly, through `-Wp,` or `-Xpreprocessor`, in response
-  files, or through `CPATH`, `C_INCLUDE_PATH`
+  supplied directly (including `--include-directory`), through `-Wp,` or
+  `-Xpreprocessor`, in response files, or through `CPATH`, `C_INCLUDE_PATH`
   and `CPLUS_INCLUDE_PATH`. For quoted includes it checks the directory
   containing the including file, even for an external header. For literal
   paths in scanned project files, such as `#include <pkg/value.h>` and
   `__has_include("pkg/optional.h")`, Easypp also checks the corresponding
-  subdirectories. A presence check alone does not add a link dependency.
+  subdirectories, including every directory between the search root and the
+  header, so switching an intermediate symlink is visible. Removing a whole
+  search directory also triggers a rebuild. A presence check alone does not
+  add a link dependency, except with Clang in a file that also needs macro
+  include discovery. Clang reports existing headers tested by `__has_include`
+  as dependencies, and Easypp cannot tell them apart from a macro include.
 - If the compiler recorded `fallback/pkg/value.h` with `-Ifirst -Ifallback`,
   adding `first/pkg/value.h` can change the result. Easypp checks for the
   same relative path under other explicit search roots when deciding whether
   to recompile or repeat macro include discovery. This also covers headers
-  selected by macros, external headers, `-include` and `-imacros`.
+  selected by macros, external headers, `-include` and `-imacros`. A quoted
+  macro include also checks the source's directory, and `-include` and
+  `-imacros` also check the working directory, because the compiler searches
+  them first.
 - The linker tracks explicit object and library paths and library candidates
   in directories supplied through `-L` or, for native builds, `LIBRARY_PATH`.
   This includes arguments passed through `-Wl,`, `-Xlinker` and response files.
@@ -817,7 +825,9 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   direct mode, `sccache` preprocessor cache mode), so preprocessing runs again
   and a header that becomes visible later cannot hit a stale object.
   If a cache launcher returns a dependency file listing a missing input,
-  Easypp retries that compilation directly.
+  Easypp retries that compilation directly. When the compiler name itself
+  points to the cache, Easypp retries once with `CCACHE_RECACHE` or
+  `SCCACHE_RECACHE` set, which replaces the cache entry.
   When a compiler name on `PATH` points to a ccache or sccache executable,
   Easypp tracks both the cache and the underlying compiler. For ccache,
   a nonempty `CCACHE_PATH` selects the compiler search path.

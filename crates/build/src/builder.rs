@@ -973,6 +973,30 @@ fn run_command(
         })
     };
 
+    // A cache hit for identical preprocessed text can restore an old
+    // depfile after a header tested by __has_include moved. Stamping that
+    // result would force another rebuild on every invocation.
+    let stale_depfile = |out: &Output| {
+        if !out.status.success() {
+            return false;
+        }
+        let Some(missing) = additional_outputs
+            .first()
+            .and_then(|depfile| easypp_core::depfile::read(depfile).ok())
+            .and_then(|inputs| {
+                inputs
+                    .into_iter()
+                    .find(|path| matches!(path.try_exists(), Ok(false)))
+            })
+        else {
+            return false;
+        };
+        opts.explain_rebuild(
+            output,
+            format_args!("cached dependency no longer exists: {}", missing.display()),
+        );
+        true
+    };
     prepare_outputs(output, additional_outputs)?;
     if compiling && let Some(launcher) = opts.compiler_launcher(cmd) {
         let mut command = opts.build_command(&launcher.path);
@@ -981,22 +1005,9 @@ fn run_command(
             .configure(&mut command, cmd)
             .and_then(|()| run(command));
         match result {
+            // Retry just this job directly.
             Ok(out) if out.status.success() => {
-                // A cache hit for identical preprocessed text can restore an
-                // old depfile after a header tested by __has_include moved.
-                // Retry just this job directly instead of stamping a result
-                // that would force another rebuild on every invocation.
-                if let Some(depfile) = additional_outputs.first()
-                    && let Ok(inputs) = easypp_core::depfile::read(depfile)
-                    && let Some(missing) = inputs
-                        .iter()
-                        .find(|path| matches!(path.try_exists(), Ok(false)))
-                {
-                    opts.explain_rebuild(
-                        output,
-                        format_args!("cached dependency no longer exists: {}", missing.display()),
-                    );
-                } else {
+                if !stale_depfile(&out) {
                     return Ok(out);
                 }
             }
@@ -1007,7 +1018,19 @@ fn run_command(
         // Clear all cached or partial outputs before retrying directly.
         prepare_outputs(output, additional_outputs)?;
     }
-    run(opts.build_command(compiler)).map_err(|e| spawn_failure(&compiler.to_string_lossy(), &e))
+    let out = run(opts.build_command(compiler))
+        .map_err(|e| spawn_failure(&compiler.to_string_lossy(), &e))?;
+    // A masquerading cache cannot be bypassed. Recompile and replace its entry.
+    if let Some(driver) = cache_driver
+        && compiler_cache::is_cache_driver(driver)
+        && stale_depfile(&out)
+    {
+        prepare_outputs(output, additional_outputs)?;
+        let mut command = opts.build_command(compiler);
+        compiler_cache::force_recache(driver, &mut command);
+        return run(command).map_err(|e| spawn_failure(&compiler.to_string_lossy(), &e));
+    }
+    Ok(out)
 }
 
 fn spawn_failure(program: &str, e: &std::io::Error) -> String {
@@ -1192,6 +1215,8 @@ fn command_stamp(cmd: &[impl AsRef<OsStr>]) -> String {
     stamp_with_program(cmd, &process::program_identity(cmd[0].as_ref()))
 }
 
+const MISSING_SEARCH_DIRS: &str = "missing-search-dirs=";
+
 fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
     // Keep existing stamps for plain UTF-8 commands, and escape any native
     // arguments that cannot be represented unambiguously one per line.
@@ -1212,6 +1237,34 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
         let mut hash = DefaultHasher::new();
         files.hash(&mut hash);
         stamp.push_str(&format!("\nresponses={:016x}", hash.finish()));
+    }
+    // Deleting a whole search root leaves no changed directory to compare
+    // with the previous run, so record which roots were missing. Generated
+    // directories in the build tree, such as moc's own output directory,
+    // appear while the build runs.
+    let args: Vec<_> = cmd[1..]
+        .iter()
+        .map(|arg| arg.as_ref().to_string_lossy().into_owned())
+        .collect();
+    let build_tree = std::env::current_dir()
+        .map(|dir| dir.join(easypp_core::layout::BUILD_DIR))
+        .ok();
+    let missing: Vec<_> = crate::cache::include_dirs(&args, None)
+        .into_iter()
+        .filter(|dir| {
+            !dir.strip_prefix(".")
+                .unwrap_or(dir)
+                .starts_with(easypp_core::layout::BUILD_DIR)
+                && !build_tree
+                    .as_ref()
+                    .is_some_and(|tree| dir.starts_with(tree))
+                && matches!(dir.try_exists(), Ok(false))
+        })
+        .collect();
+    if !missing.is_empty() {
+        let mut hash = DefaultHasher::new();
+        missing.hash(&mut hash);
+        stamp.push_str(&format!("\n{MISSING_SEARCH_DIRS}{:016x}", hash.finish()));
     }
     stamp
 }
@@ -1298,7 +1351,21 @@ fn check_freshness<'a>(
                     let matches = |v: &&str| v.starts_with(prefix);
                     (before.next_if(matches) != after.next_if(matches)).then_some(message)
                 })
-                .unwrap_or("command changed");
+                .unwrap_or_else(|| {
+                    let other = |stamp: &str| {
+                        let mut hash = DefaultHasher::new();
+                        stamp
+                            .lines()
+                            .filter(|line| !line.starts_with(MISSING_SEARCH_DIRS))
+                            .for_each(|line| line.hash(&mut hash));
+                        hash.finish()
+                    };
+                    if other(recorded) == other(&stamp) {
+                        "include search directory created or removed"
+                    } else {
+                        "command changed"
+                    }
+                });
                 opts.explain_rebuild(output, reason);
             }
         }
@@ -1435,11 +1502,14 @@ impl<'a> Freshness<'a> {
             );
             return false;
         }
-        if let Some(header) =
-            crate::cache::shadowing_header(inputs.iter().map(PathBuf::as_path), &roots, |dir| {
-                self.modified(dir).is_some_and(|time| time > cutoff)
-            })
-        {
+        let searched =
+            crate::cache::implicit_search_dirs(inputs.first().map(PathBuf::as_path), cmd);
+        if let Some(header) = crate::cache::shadowing_header(
+            inputs.iter().map(PathBuf::as_path),
+            &roots,
+            &searched,
+            |dir| self.modified(dir).is_some_and(|time| time > cutoff),
+        ) {
             opts.explain_rebuild(
                 output,
                 format_args!("new header candidate: {}", header.display()),

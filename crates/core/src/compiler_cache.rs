@@ -70,6 +70,24 @@ pub fn disable_fast_modes(name: &OsStr, command: &mut Command) {
     }
 }
 
+pub fn is_cache_driver(name: &OsStr) -> bool {
+    matches!(name.to_str(), Some("ccache" | "sccache"))
+}
+
+/// Compile without reading the cache and store the fresh result, for a
+/// masquerading cache that easypp cannot bypass by calling the compiler.
+pub fn force_recache(name: &OsStr, command: &mut Command) {
+    match name.to_str() {
+        Some("ccache") => {
+            command.env("CCACHE_RECACHE", "1");
+        }
+        Some("sccache") => {
+            command.env("SCCACHE_RECACHE", "1");
+        }
+        _ => {}
+    }
+}
+
 pub struct Launcher {
     pub path: PathBuf,
     executable: PathBuf,

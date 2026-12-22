@@ -255,7 +255,7 @@ impl Discovery<'_> {
                         .or_insert_with(|| Input::read(&input.path));
                     actual.as_ref() == Some(input)
                 })
-                && !entry.search_changed(&roots, &self.index.borrow(), &mut directories)
+                && !entry.search_changed(src, args, &roots, &self.index.borrow(), &mut directories)
             {
                 headers[index].extend(entry.inputs.iter().map(|input| input.resolved.clone()));
             } else {
@@ -388,6 +388,8 @@ struct Entry {
 impl Entry {
     fn search_changed(
         &self,
+        source: &Path,
+        args: &[String],
         roots: &[PathBuf],
         index: &crate::cache::IncludeIndex,
         directories: &mut HashMap<PathBuf, Option<SystemTime>>,
@@ -422,6 +424,7 @@ impl Entry {
         crate::cache::shadowing_header(
             self.inputs.iter().map(|input| input.path.as_path()),
             roots,
+            &crate::cache::implicit_search_dirs(Some(source), args),
             |dir| modified(dir).is_some_and(|time| time > self.started),
         )
         .is_some()

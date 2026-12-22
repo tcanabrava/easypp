@@ -40,23 +40,46 @@ pub(crate) fn hash_scan_context(snapshot: &Snapshot, key: &mut impl std::hash::H
 }
 
 pub(crate) fn explicit_include_dirs(args: &[String]) -> Vec<PathBuf> {
+    // Clang and GCC accept these long spellings of -I and -idirafter.
+    const LONG: [&str; 2] = ["--include-directory", "--include-directory-after"];
     let expanded = toolchain::expanded_compile_flags(args);
     let mut args = expanded.iter().map(String::as_str);
     let mut dirs = Vec::new();
     while let Some(arg) = args.next() {
-        if let Some(dir) = ["-I", "-isystem", "-iquote", "-idirafter", "-F"]
+        let dir = match arg.split_once('=') {
+            Some((name, value)) if LONG.contains(&name) => Some(value),
+            _ if LONG.contains(&arg) => args.next(),
+            _ => match ["-I", "-isystem", "-iquote", "-idirafter", "-F"]
+                .iter()
+                .find_map(|prefix| arg.strip_prefix(prefix))
+            {
+                Some("") => Some(args.next().unwrap_or(".")),
+                Some(dir) => Some(dir),
+                None => continue,
+            },
+        };
+        dirs.extend(dir.map(PathBuf::from));
+    }
+    dirs
+}
+
+/// Files that `-include` and `-imacros` read before the main source.
+pub(crate) fn forced_includes(args: &[String]) -> Vec<PathBuf> {
+    let expanded = toolchain::expanded_compile_flags(args);
+    let mut args = expanded.iter().map(String::as_str);
+    let mut files = Vec::new();
+    while let Some(arg) = args.next() {
+        let file = match ["-include", "-imacros"]
             .iter()
             .find_map(|prefix| arg.strip_prefix(prefix))
         {
-            let dir = if dir.is_empty() {
-                args.next().unwrap_or(".")
-            } else {
-                dir
-            };
-            dirs.push(PathBuf::from(dir));
-        }
+            Some("") => args.next(),
+            Some(file) => Some(file),
+            None => continue,
+        };
+        files.extend(file.map(PathBuf::from));
     }
-    dirs
+    files
 }
 
 /// Track directories that can start providing a header absent from the depfile.
@@ -82,28 +105,58 @@ pub(crate) fn include_dirs(args: &[String], lang: Option<Lang>) -> Vec<PathBuf> 
     dirs
 }
 
-/// Removing an entire subtree updates the nearest surviving parent.
+/// Directories a compiler can search before the explicit roots: the
+/// source's own directory for a quoted include, even one spelled through a
+/// macro, and the working directory for `-include` and `-imacros`.
+pub(crate) fn implicit_search_dirs(source: Option<&Path>, args: &[String]) -> Vec<PathBuf> {
+    let mut dirs: Vec<_> = source
+        .and_then(Path::parent)
+        .map(|dir| {
+            if dir.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                dir.to_owned()
+            }
+        })
+        .into_iter()
+        .collect();
+    if !forced_includes(args).is_empty() && !dirs.iter().any(|dir| dir == Path::new(".")) {
+        dirs.push(PathBuf::from("."));
+    }
+    dirs
+}
+
+/// Removing an entire subtree updates the nearest surviving parent, and
+/// replacing an intermediate symlink updates only the directory holding it.
+/// Check every component below the root, not just the deepest one.
 pub(crate) fn nested_dir_changed(
     root: &Path,
     subdir: &Path,
     cutoff: SystemTime,
     mut modified: impl FnMut(&Path) -> Option<SystemTime>,
 ) -> bool {
-    subdir
-        .ancestors()
-        .find_map(|dir| modified(&root.join(dir)))
-        .is_some_and(|time| time > cutoff)
+    component_changed(root, subdir, |dir| {
+        modified(dir).is_some_and(|time| time > cutoff)
+    })
+}
+
+fn component_changed(root: &Path, subdir: &Path, mut changed: impl FnMut(&Path) -> bool) -> bool {
+    subdir.ancestors().any(|dir| changed(&root.join(dir)))
 }
 
 /// A depfile records the selected file even when the include came from
 /// a macro, a driver option or an SDK header. Check the same suffix in
 /// other explicit search roots without walking their directory trees.
+/// `searched` lists further directories the compiler can try first, such
+/// as the including file's directory for a quoted macro include or the
+/// working directory for `-include`.
 pub(crate) fn shadowing_header<'a>(
     inputs: impl Iterator<Item = &'a Path> + Clone,
     roots: &[PathBuf],
+    searched: &[PathBuf],
     mut changed: impl FnMut(&Path) -> bool,
 ) -> Option<PathBuf> {
-    if roots.len() < 2 {
+    if roots.is_empty() || roots.len() + searched.len() < 2 {
         return None;
     }
     // Compilers can drop a leading "./" in depfiles. Keep ".." intact
@@ -123,8 +176,8 @@ pub(crate) fn shadowing_header<'a>(
             else {
                 continue;
             };
-            for root in roots {
-                if root == origin || !changed(&root.join(parent)) {
+            for root in roots.iter().chain(searched) {
+                if root == origin || !component_changed(root, parent, &mut changed) {
                     continue;
                 }
                 let candidate = root.join(relative);
@@ -182,15 +235,53 @@ struct SourceScan {
 /// `#include` lists of project files, keyed by canonical path.
 #[derive(Default)]
 pub struct IncludeIndex {
-    entries: HashMap<String, (i64, i64, SourceScan)>,
-    changed: HashSet<String>,
-    seen: HashSet<String>,
+    entries: HashMap<PathBuf, (i64, i64, SourceScan)>,
+    changed: HashSet<PathBuf>,
+    seen: HashSet<PathBuf>,
+}
+
+// The sources table stores native paths in a TEXT column. Keep UTF-8 paths
+// readable and hex-encode the others, including any that start with the marker.
+const HEX_PATH: &str = "hex:";
+
+fn encode_path(path: &Path) -> String {
+    match path.to_str() {
+        Some(text) if !text.starts_with(HEX_PATH) => text.to_owned(),
+        _ => {
+            let bytes = path.as_os_str().as_encoded_bytes();
+            let mut text = String::with_capacity(HEX_PATH.len() + 2 * bytes.len());
+            text.push_str(HEX_PATH);
+            for byte in bytes {
+                text.push_str(&format!("{byte:02x}"));
+            }
+            text
+        }
+    }
+}
+
+#[cfg(unix)]
+fn decode_path(text: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(hex) = text.strip_prefix(HEX_PATH) else {
+        return Some(PathBuf::from(text));
+    };
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| {
+            hex.get(i..i + 2)
+                .and_then(|byte| u8::from_str_radix(byte, 16).ok())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)))
 }
 
 impl IncludeIndex {
     pub(crate) fn presence_tests(&self, path: &Path) -> &[String] {
-        path.to_str()
-            .and_then(|path| self.entries.get(path))
+        self.entries
+            .get(path)
             .map_or(&[], |(_, _, scan)| &scan.presence)
     }
 
@@ -218,8 +309,7 @@ impl IncludeIndex {
             if !parents.is_empty() {
                 parents.sort_unstable();
                 parents.dedup();
-                let path = Path::new(key);
-                dirs.insert(path.strip_prefix(root).unwrap_or(path).to_owned(), parents);
+                dirs.insert(key.strip_prefix(root).unwrap_or(key).to_owned(), parents);
             }
         }
         dirs
@@ -231,7 +321,7 @@ impl IncludeIndex {
         path: &Path,
         parse: impl FnOnce(&str) -> Vec<String>,
     ) -> Vec<String> {
-        let key = path.to_string_lossy().into_owned();
+        let key = path.to_path_buf();
         let Ok(meta) = fs::metadata(path) else {
             return Vec::new();
         };
@@ -392,7 +482,7 @@ impl Cache {
     #[cfg(unix)]
     fn load(&mut self) -> Result<(), String> {
         // Bump when the tables or the saved source-scan results change.
-        const SCHEMA_VERSION: &str = "12"; // Checksummed discovery records.
+        const SCHEMA_VERSION: &str = "13"; // Presence tests and native source paths.
 
         self.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
         if self.meta("schema")?.as_deref() != Some(SCHEMA_VERSION) {
@@ -432,11 +522,12 @@ impl Cache {
                 .query("SELECT path, mtime, size, includes FROM sources", ())
                 .await?;
             while let Some(row) = rows.next().await? {
-                let path: String = row.get(0)?;
+                let key: String = row.get(0)?;
                 let modified: i64 = row.get(1)?;
                 let size: i64 = row.get(2)?;
-                if let Some(includes) =
-                    generated::decode_cache((&path, modified, size), &row.get::<String>(3)?)
+                if let Some(path) = decode_path(&key)
+                    && let Some(includes) =
+                        generated::decode_cache((&key, modified, size), &row.get::<String>(3)?)
                 {
                     self.index.entries.insert(path, (modified, size, includes));
                 }
@@ -521,18 +612,13 @@ impl Cache {
                 .await?;
             for path in &index.changed {
                 let (mtime, size, includes) = &index.entries[path];
-                upsert
-                    .execute((
-                        path.as_str(),
-                        *mtime,
-                        *size,
-                        generated::encode_cache((path, mtime, size), includes)?,
-                    ))
-                    .await?;
+                let key = encode_path(path);
+                let record = generated::encode_cache((&key, mtime, size), includes)?;
+                upsert.execute((key, *mtime, *size, record)).await?;
             }
             let mut delete = tx.prepare("DELETE FROM sources WHERE path = ?1").await?;
             for path in removed {
-                delete.execute([path.as_str()]).await?;
+                delete.execute([encode_path(path)]).await?;
             }
             tx.commit().await?;
             Ok::<_, Box<dyn std::error::Error>>(())

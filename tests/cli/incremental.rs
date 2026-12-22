@@ -215,11 +215,151 @@ int main(void) { printf("%d\n", VALUE); }
     }
 }
 
+/// Removing a whole search root leaves no changed directory below it.
+/// A checkout path that is not UTF-8 must keep the presence-test record.
+#[cfg(unix)]
+#[test]
+fn removed_search_roots_and_native_checkout_paths_keep_presence_tests_fresh() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    for cc in ["clang", "gcc"].into_iter().filter(|cc| have(cc)) {
+        for native in [false, true] {
+            let mut p = Project::temporary("removed-search-root");
+            if native {
+                p.dir.set_file_name(OsStr::from_bytes(b"checkout-\xff"));
+            }
+            p.write("sdk/pkg/config/placeholder", "").write(
+                "src/bin/main.c",
+                r#"#include <stdio.h>
+#if __has_include(<pkg/config/optional.h>)
+#define VALUE 42
+#else
+#define VALUE 11
+#endif
+int main(void) { printf("%d\n", VALUE); }
+"#,
+            );
+            let run = || {
+                let result = Command::new(easypp())
+                    .current_dir(&p.dir)
+                    .env("CC", cc)
+                    .env("CPPFLAGS", "-Isdk")
+                    .env("CCACHE_DIR", p.dir.join("ccache"))
+                    .args(["run", "--release"])
+                    .output()
+                    .unwrap();
+                assert!(result.status.success(), "{}", text(&result));
+                text(&result)
+            };
+            assert!(run().contains("11\n"));
+            p.write("sdk/pkg/config/optional.h", "#error never included\n");
+            let added = run();
+            assert!(added.contains("42\n"), "{cc} native={native}: {added}");
+            p.remove("sdk");
+            let removed = run();
+            assert!(removed.contains("11\n"), "{cc} native={native}: {removed}");
+            let warm = run();
+            assert!(!warm.contains("Compiling"), "{cc} native={native}: {warm}");
+        }
+    }
+}
+
+/// A quoted include searches the source's directory and `-include` searches
+/// the working directory before any explicit root.
+#[test]
+fn headers_outside_explicit_roots_shadow_macro_and_forced_includes() {
+    for (case, includes, flags, added) in [
+        (
+            "quoted-macro",
+            "#define CONFIG \"pkg/config.h\"\n#include CONFIG",
+            "",
+            "src/bin/pkg/config.h",
+        ),
+        (
+            "forced",
+            "",
+            r#", "-include", "pkg/config.h""#,
+            "pkg/config.h",
+        ),
+    ] {
+        let p = Project::temporary(case);
+        p.write("first/placeholder", "")
+            .write("pkg/placeholder", "")
+            .write("src/bin/pkg/placeholder", "")
+            .write("fallback/pkg/config.h", "#define VALUE 11\n")
+            .write(
+                "easypp.conf",
+                &format!(
+                    "[[compile]]\npath = 'src/bin/main.c'\nflags = ['-I./first', '-I./fallback'{flags}]\n"
+                ),
+            )
+            .write(
+                "src/bin/main.c",
+                &format!(
+                    "{includes}\n#include <stdio.h>\nint main(void) {{ printf(\"%d\\n\", VALUE); }}\n"
+                ),
+            );
+        let run = || p.ok(&["run", "--release"]);
+        assert!(run().contains("11\n"), "{case}");
+        assert!(!run().contains("Compiling"), "{case}");
+        p.write(added, "#define VALUE 42\n");
+        let changed = run();
+        assert!(changed.contains("42\n"), "{case}: {changed}");
+        assert!(!run().contains("Compiling"), "{case}");
+    }
+}
+
+/// Switching first/mid/current changes only the directory that holds the link.
+#[cfg(unix)]
+#[test]
+fn switching_an_intermediate_symlink_in_a_search_root_selects_new_headers() {
+    use std::os::unix::fs::symlink;
+
+    for (case, include) in [
+        ("literal", "#include <mid/current/pkg/config.h>"),
+        (
+            "macro",
+            "#define CONFIG <mid/current/pkg/config.h>\n#include CONFIG",
+        ),
+    ] {
+        let p = Project::temporary(case);
+        p.write("v1/pkg/placeholder", "")
+            .write("v2/pkg/config.h", "#define VALUE 42\n")
+            .write("first/mid/placeholder", "")
+            .write("fallback/mid/current/pkg/config.h", "#define VALUE 11\n")
+            .write(
+                "easypp.conf",
+                "[[compile]]\npath = 'src/bin/main.c'\nflags = ['-Ifirst', '-Ifallback']\n",
+            )
+            .write(
+                "src/bin/main.c",
+                &format!(
+                    "{include}\n#include <stdio.h>\nint main(void) {{ printf(\"%d\\n\", VALUE); }}\n"
+                ),
+            );
+        let link = p.dir.join("first/mid/current");
+        symlink("../../v1", &link).unwrap();
+        let run = || p.ok(&["run", "--release"]);
+        assert!(run().contains("11\n"), "{case}");
+        assert!(!run().contains("Compiling"), "{case}");
+        fs::remove_file(&link).unwrap();
+        symlink("../../v2", &link).unwrap();
+        let changed = run();
+        assert!(changed.contains("42\n"), "{case}: {changed}");
+        assert!(!run().contains("Compiling"), "{case}");
+    }
+}
+
 #[test]
 fn newly_visible_headers_in_response_files_and_environment_paths() {
     for (variable, extension, value) in [
         ("CPPFLAGS", "c", "@flags.rsp"),
         ("CPPFLAGS", "c", "'-Wp,-I,first dir,-Ifallback'"),
+        (
+            "CPPFLAGS",
+            "c",
+            "'--include-directory=first dir' --include-directory fallback",
+        ),
         (
             "CPPFLAGS",
             "cpp",
@@ -1057,6 +1197,62 @@ exit 3
     assert_eq!(
         fs::read_to_string(p.dir.join("tools/cache-calls")).unwrap(),
         "hit\n"
+    );
+    let warm = build();
+    assert!(!warm.contains("Compiling"), "{warm}");
+}
+
+/// A compiler name that points to the cache cannot bypass it. Recompile
+/// once with the cache told to replace its entry.
+#[test]
+fn a_masqueraded_cache_recompiles_a_depfile_that_names_deleted_headers() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let p = Project::temporary("masquerade-depfile");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n");
+    p.write(
+        "tools/ccache",
+        r#"#!/bin/sh
+set -eu
+"$TEST_REAL_CC" "$@"
+if [ "${CCACHE_RECACHE:-}" = 1 ]; then
+    printf 'recache\n' >> tools/cache-calls
+    exit 0
+fi
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -MF ]; then
+        printf 'main.o: src/bin/main.c deleted.h\n' > "$2"
+        printf 'hit\n' >> tools/cache-calls
+        exit 0
+    fi
+    shift
+done
+"#,
+    );
+    let path = p.dir.join("tools");
+    fs::set_permissions(path.join("ccache"), fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("ccache", path.join("clang")).unwrap();
+    symlink(real_tool("ld"), path.join("ld")).unwrap();
+    let build = || {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("PATH", &path)
+            .env("CC", "clang")
+            .env("TEST_REAL_CC", real_tool("clang"))
+            .args(["build", "--release", "--explain"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let first = build();
+    assert!(
+        first.contains("cached dependency no longer exists"),
+        "{first}"
+    );
+    assert_eq!(
+        fs::read_to_string(p.dir.join("tools/cache-calls")).unwrap(),
+        "hit\nrecache\n"
     );
     let warm = build();
     assert!(!warm.contains("Compiling"), "{warm}");
