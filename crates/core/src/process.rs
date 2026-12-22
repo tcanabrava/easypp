@@ -215,17 +215,45 @@ pub fn input_time(meta: &fs::Metadata) -> io::Result<SystemTime> {
     Ok(modified)
 }
 
+/// Track links reached inside a link target, e.g. stable -> current/include.
+/// Ignore ordinary directory times so unrelated siblings don't invalidate inputs.
+pub fn symlink_time(path: &Path, link: &fs::Metadata) -> io::Result<SystemTime> {
+    let mut changed = input_time(link)?;
+    let mut target = path.with_file_name(fs::read_link(path)?);
+    // Bound the walk even if a link is replaced with a cycle during the check.
+    'resolve: for _ in 0..64 {
+        let mut prefix = PathBuf::new();
+        let mut parts = target.components();
+        while let Some(part) = parts.next() {
+            prefix.push(part);
+            if !matches!(part, std::path::Component::Normal(_)) {
+                continue;
+            }
+            let entry = fs::symlink_metadata(&prefix)?;
+            if entry.is_symlink() {
+                changed = changed.max(input_time(&entry)?);
+                target = prefix
+                    .with_file_name(fs::read_link(&prefix)?)
+                    .join(parts.as_path());
+                continue 'resolve;
+            }
+        }
+        return Ok(changed);
+    }
+    Err(io::Error::other("too many symbolic links in build input"))
+}
+
 /// Replacing a symlink can select a target older than the last build.
 /// Ordinary inputs still need only one metadata lookup.
 pub fn input_metadata(path: &Path) -> io::Result<(fs::Metadata, SystemTime)> {
     let entry = fs::symlink_metadata(path)?;
-    let changed = input_time(&entry)?;
     if !entry.is_symlink() {
+        let changed = input_time(&entry)?;
         return Ok((entry, changed));
     }
     let target = fs::metadata(path)?;
     let modified = input_time(&target)?;
-    Ok((target, changed.max(modified)))
+    Ok((target, symlink_time(path, &entry)?.max(modified)))
 }
 
 /// Input time and size of a file or folder, or "missing".
@@ -243,6 +271,16 @@ pub fn file_stamp(path: Option<&Path>) -> String {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn symlink_time_rejects_cycles() {
+        let temp = tempfile::tempdir().unwrap();
+        let stable = temp.path().join("stable");
+        symlink("current", &stable).unwrap();
+        symlink("stable", temp.path().join("current")).unwrap();
+        let entry = fs::symlink_metadata(&stable).unwrap();
+        assert!(symlink_time(&stable, &entry).is_err());
+    }
 
     #[test]
     fn compiler_lookup_skips_non_executables_and_caches_but_keeps_driver_name() {

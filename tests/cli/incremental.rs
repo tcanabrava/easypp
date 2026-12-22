@@ -831,9 +831,13 @@ fn relinks_when_a_parent_symlink_selects_an_older_sdk() {
     external_archive(&p, "sdk/a/lib", 11);
     external_archive(&p, "sdk/b/lib", 42);
     let current = p.dir.join("sdk/current");
+    symlink(&current, p.dir.join("sdk/stable")).unwrap();
+    symlink("current/lib/libexternal.a", p.dir.join("sdk/libexternal.a")).unwrap();
     for flags in [
         "sdk/current/lib/libexternal.a",
         "-Lsdk/current/lib -lexternal",
+        "sdk/stable/lib/libexternal.a",
+        "sdk/libexternal.a",
     ] {
         for (sdk, expected) in [("a", "11\n"), ("b", "42\n")] {
             symlink(sdk, &current).unwrap();
@@ -925,10 +929,11 @@ fn recompiles_when_an_sdk_symlink_selects_older_headers() {
     .write("sdk/empty/include/placeholder", "")
     .write("fallback/value.h", "#define VALUE 73\n");
     let current = p.dir.join("sdk/current");
-    let run = || {
+    symlink("current", p.dir.join("sdk/stable")).unwrap();
+    let run = |flags| {
         let out = Command::new(easypp())
             .current_dir(&p.dir)
-            .env("CPPFLAGS", "-Isdk/current/include -Ifallback")
+            .env("CPPFLAGS", flags)
             .args(["run", "--release"])
             .output()
             .unwrap();
@@ -937,18 +942,57 @@ fn recompiles_when_an_sdk_symlink_selects_older_headers() {
     };
     // All headers predate the first build. The last switch shadows a
     // fallback header, so the old depfile has no path through current.
-    for (sdk, expected) in [
-        ("a", "11\n"),
-        ("b", "42\n"),
-        ("empty", "73\n"),
-        ("a", "11\n"),
+    for flags in [
+        "-Isdk/current/include -Ifallback",
+        "-Isdk/stable/include -Ifallback",
     ] {
-        symlink(sdk, &current).unwrap();
-        let out = run();
-        assert_eq!(out.stdout, expected.as_bytes(), "{sdk}: {}", text(&out));
-        assert!(!text(&run()).contains("Compiling"));
-        fs::remove_file(&current).unwrap();
+        for (sdk, expected) in [
+            ("a", "11\n"),
+            ("b", "42\n"),
+            ("empty", "73\n"),
+            ("a", "11\n"),
+        ] {
+            symlink(sdk, &current).unwrap();
+            let out = run(flags);
+            assert_eq!(
+                out.stdout,
+                expected.as_bytes(),
+                "{flags} {sdk}: {}",
+                text(&out)
+            );
+            assert!(!text(&run(flags)).contains("Compiling"));
+            fs::remove_file(&current).unwrap();
+        }
     }
+}
+
+#[test]
+fn recompiles_when_a_relative_header_link_changes_indirectly() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::temporary("header-link-chain");
+    p.write(
+        "src/bin/app.c",
+        "#include <config.h>\n#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+    )
+    .write("sdk/first/config.h", "#define VALUE 11\n")
+    .write("sdk/second/config.h", "#define VALUE 42\n")
+    .write("view/placeholder", "")
+    .write(
+        "easypp.conf",
+        "[[compile]]\npath = 'src/bin/app.c'\nflags = ['-Iview']\n",
+    );
+    let current = p.dir.join("sdk/current");
+    symlink("first", &current).unwrap();
+    symlink("../sdk/current/config.h", p.dir.join("view/config.h")).unwrap();
+    let run = || p.ok(&["run", "--release"]);
+    assert!(run().contains("11\n"));
+    p.write("sdk/unrelated", "");
+    assert!(!run().contains("Compiling"));
+    fs::remove_file(&current).unwrap();
+    symlink("second", &current).unwrap();
+    assert!(run().contains("42\n"));
+    assert!(!run().contains("Compiling"));
 }
 
 #[test]

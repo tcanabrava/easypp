@@ -810,9 +810,10 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   `INPUT`, `GROUP`, `STARTUP` or `SEARCH_DIR`, or Easypp cannot read it
   as UTF-8, Easypp reruns the linker on each build. Unchanged object
   files can still be reused.
-- When you switch SDKs by replacing a symlink such as `sdk/current`,
-  Easypp checks the symlink time in header and library paths. This can
-  trigger recompilation or relinking even when the new SDK files are older.
+- Easypp checks symlinks in header and library paths, including links
+  reached through other links. For example, if `sdk/stable` points to
+  `current`, replacing `sdk/current` can trigger recompilation or relinking
+  even when the new SDK files are older.
 - If you suspect a stale result after changing implicit toolchain search paths
   or replacing a sysroot, run `easypp clean`. This can also be necessary when
   an optional nested header has no matching path in the previous depfile and

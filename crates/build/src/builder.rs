@@ -397,7 +397,9 @@ fn changed_symlink_parent<'a>(
             let Ok(meta) = fs::symlink_metadata(parent) else {
                 return Some(parent);
             };
-            if meta.is_symlink() && !process::input_time(&meta).is_ok_and(|time| time <= started) {
+            if meta.is_symlink()
+                && !process::symlink_time(parent, &meta).is_ok_and(|time| time <= started)
+            {
                 return Some(parent);
             }
         }
