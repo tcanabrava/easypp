@@ -880,9 +880,12 @@ without a prompt.
 
 Frozen mode also checks the resolved directories in `LD_LIBRARY_PATH` and
 records redirects in explicit include and library search paths, including
-absolute `-rpath` entries. Switching an SDK symlink can therefore invalidate a
-report even when the flag text stays the same. Regenerate older reports that
-lack these directory records.
+`-rpath` and `-R` entries, `--sysroot` and `-isysroot`, and files passed to
+`-include` and `-imacros`. A relative run path is resolved from the project
+root. Switching an SDK symlink can therefore invalidate a
+report even when the flag text stays the same. Missing paths outside the
+`build` directory are recorded too, so creating one of them also invalidates
+the report. Regenerate older reports that lack these records.
 
 Frozen mode supports user-space builds and compares recorded metadata. Some
 dependencies only report their provider and flags. A directory check cannot

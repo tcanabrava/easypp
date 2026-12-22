@@ -206,7 +206,13 @@ pub fn preprocessor_include_dirs() -> Vec<std::path::PathBuf> {
     let mut args = flags.iter().peekable();
     let mut directories = Vec::new();
     while let Some(flag) = args.next() {
-        if let Some(path) = flag.strip_prefix("-I") {
+        // Clang and GCC also accept --include-directory as a spelling of -I.
+        let path = match flag.split_once('=') {
+            Some(("--include-directory", path)) => Some(path),
+            _ if flag == "--include-directory" => Some(""),
+            _ => flag.strip_prefix("-I"),
+        };
+        if let Some(path) = path {
             let path = if path.is_empty() {
                 args.next_if(|next| !next.starts_with('-'))
                     .map(String::as_str)
@@ -395,12 +401,19 @@ fn expanded_flags<'a>(
         } else if let Some(path) = arg.strip_prefix('@').filter(|path| !path.is_empty()) {
             // An input only needs watching once, even in cyclic response files.
             let path = PathBuf::from(path);
-            if seen.insert(path.clone())
-                && let Ok(file) = crate::generated::open_regular(&path)
+            if seen.contains(&path) {
+                continue;
+            }
+            if let Ok(file) = crate::generated::open_regular(&path)
                 && let Ok(text) = std::io::read_to_string(file)
                 && let Some(nested) = shlex::split(&text)
             {
+                seen.insert(path);
                 pending.extend(nested.into_iter().rev());
+            } else {
+                // Like the drivers, keep an unreadable @name as a literal
+                // argument, such as -rpath @loader_path/../lib.
+                expanded.push(arg);
             }
         } else if forwarded(&arg) {
             if let Some((_, value)) = arg.split_once('=') {

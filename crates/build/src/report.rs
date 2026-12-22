@@ -237,26 +237,63 @@ pub fn write(
     Ok(())
 }
 
+/// Sysroots passed to the driver, which resolve the default search paths.
+fn sysroots(args: &[String]) -> Vec<PathBuf> {
+    let expanded = toolchain::expanded_compile_flags(args);
+    let mut args = expanded.iter().map(String::as_str);
+    let mut dirs = Vec::new();
+    while let Some(arg) = args.next() {
+        let dir = if let Some(dir) = arg.strip_prefix("--sysroot=") {
+            Some(dir)
+        } else if arg == "--sysroot" || arg == "-isysroot" {
+            args.next()
+        } else {
+            arg.strip_prefix("-isysroot")
+        };
+        dirs.extend(dir.filter(|dir| !dir.is_empty()).map(PathBuf::from));
+    }
+    dirs
+}
+
+/// Search roots, sysroots and forced includes. The compiler reads through
+/// each of them without the flag text revealing where it points.
+fn compile_paths(args: &[String]) -> Vec<PathBuf> {
+    let mut paths = crate::cache::explicit_include_dirs(args);
+    paths.extend(sysroots(args));
+    paths.extend(crate::cache::forced_includes(args));
+    paths
+}
+
+fn link_paths(args: &[String]) -> Vec<PathBuf> {
+    let mut paths = system::reported_link_dirs(args);
+    paths.extend(sysroots(args));
+    paths
+}
+
+#[derive(Default)]
+struct SearchPaths {
+    redirected: Vec<(PathBuf, PathBuf)>,
+    missing: Vec<PathBuf>,
+}
+
 /// The same flags can select a different SDK after a symlink switch. Keep
 /// the original directory alongside its destination so both can be rebased
-/// when comparing reports from two checkouts.
-fn redirected_search_paths(
-    project: &Project,
-    opts: &Options,
-    targets: &[&Target],
-) -> Vec<(PathBuf, PathBuf)> {
+/// when comparing reports from two checkouts. A missing path can start
+/// providing headers or libraries once created, so record it as well.
+/// Generated directories in the build tree appear during the build.
+fn search_paths(project: &Project, opts: &Options, targets: &[&Target]) -> SearchPaths {
     let mut dirs = Vec::new();
     for lang in [Lang::C, Lang::Cpp] {
         let args = toolchain::driver(opts, lang).args();
-        dirs.extend(crate::cache::explicit_include_dirs(args));
-        dirs.extend(system::reported_link_dirs(args));
+        dirs.extend(compile_paths(args));
+        dirs.extend(link_paths(args));
         if opts.cross.is_none() {
             let flags = toolchain::compile_flags(lang).cloned().collect::<Vec<_>>();
-            dirs.extend(crate::cache::explicit_include_dirs(&flags));
+            dirs.extend(compile_paths(&flags));
         }
     }
     if opts.cross.is_none() {
-        dirs.extend(system::reported_link_dirs(toolchain::link_flags()));
+        dirs.extend(link_paths(toolchain::link_flags()));
     }
     let components = project
         .libs
@@ -264,26 +301,36 @@ fn redirected_search_paths(
         .map(|lib| &lib.build)
         .chain(targets.iter().map(|target| &target.build));
     for build in components {
-        dirs.extend(crate::cache::explicit_include_dirs(&build.cflags));
-        dirs.extend(system::reported_link_dirs(&build.link_flags));
+        dirs.extend(compile_paths(&build.cflags));
+        dirs.extend(link_paths(&build.link_flags));
         for source in &build.sources {
             let flags = project.compile_options(source).cloned().collect::<Vec<_>>();
-            dirs.extend(crate::cache::explicit_include_dirs(&flags));
+            dirs.extend(compile_paths(&flags));
         }
     }
     // Keep first-use order. Sorting absolute paths can reorder entries when
     // the checkout moves relative to an external SDK.
+    let build_dir = project.root.join(layout::BUILD_DIR);
     let mut seen = BTreeSet::new();
-    dirs.into_iter()
-        .filter_map(|dir| {
-            let path = project.root.join(&dir);
-            if !seen.insert(path.clone()) {
-                return None;
+    let mut paths = SearchPaths::default();
+    for dir in dirs {
+        let path = project.root.join(&dir);
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        match path.canonicalize() {
+            Ok(resolved) if resolved != path => paths.redirected.push((dir, resolved)),
+            Ok(_) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && !path.starts_with(&build_dir) =>
+            {
+                paths.missing.push(dir)
             }
-            let resolved = path.canonicalize().ok()?;
-            (resolved != path).then_some((dir, resolved))
-        })
-        .collect()
+            Err(_) => {}
+        }
+    }
+    paths
 }
 
 pub fn snapshot(
@@ -368,10 +415,14 @@ pub fn snapshot(
         report["toolchain_search_paths"] = serde_json::to_value(paths)
             .map_err(|error| format!("cannot record toolchain search paths: {error}"))?;
     }
-    let redirected = redirected_search_paths(project, opts, targets);
-    if !redirected.is_empty() {
-        report["redirected_search_paths"] = serde_json::to_value(redirected)
+    let search = search_paths(project, opts, targets);
+    if !search.redirected.is_empty() {
+        report["redirected_search_paths"] = serde_json::to_value(search.redirected)
             .map_err(|error| format!("cannot record redirected search paths: {error}"))?;
+    }
+    if !search.missing.is_empty() {
+        report["missing_search_paths"] = serde_json::to_value(search.missing)
+            .map_err(|error| format!("cannot record missing search paths: {error}"))?;
     }
     if let Some(cluster) = toolchain::cluster::current() {
         report["hpc"] = json!(cluster);

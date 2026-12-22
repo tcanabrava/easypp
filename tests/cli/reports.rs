@@ -219,6 +219,72 @@ fn frozen_build_rejects_redirected_include_flags_after_relocation() {
     }
 }
 
+/// The flag text stays the same while the compiler reads different files.
+#[test]
+fn frozen_build_rejects_changed_sysroots_forced_includes_and_created_search_dirs() {
+    use std::os::unix::fs::symlink;
+
+    // Each case either switches `current` to `second` or creates `optional`.
+    let cases = [
+        (
+            "long-include",
+            "--include-directory=current",
+            "#include <sdk.h>",
+        ),
+        ("sysroot", "--sysroot=current", "#include <sdk.h>"),
+        ("forced", "-include current/sdk.h", ""),
+        ("created", "-Ioptional -Ifallback", "#include <sdk.h>"),
+    ];
+    for (case, flags, include) in cases {
+        let original = Project::temporary("record-paths");
+        let moved = Project::temporary("replay-paths");
+        for p in [&original, &moved] {
+            for (dir, value) in [("first", 11), ("second", 42)] {
+                let header = format!("#define VALUE {value}\n");
+                p.write(&format!("{dir}/sdk.h"), &header)
+                    .write(&format!("{dir}/usr/include/sdk.h"), &header);
+            }
+            p.write("fallback/sdk.h", "#define VALUE 11\n").write(
+                "src/bin/main.c",
+                &format!("{include}\nint main(void) {{ return VALUE; }}\n"),
+            );
+            symlink("first", p.dir.join("current")).unwrap();
+        }
+        let build = |p: &Project, args: &[&str]| {
+            Command::new(easypp())
+                .current_dir(&p.dir)
+                .env("CC", "clang")
+                .env("CFLAGS", flags)
+                .args(["build", "--release"])
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let recorded = build(&original, &["--report"]);
+        assert!(recorded.status.success(), "{case}: {}", text(&recorded));
+        fs::copy(
+            original.dir.join("build/release/build-report.json"),
+            moved.dir.join("expected.json"),
+        )
+        .unwrap();
+        let replay = || build(&moved, &["--frozen", "expected.json"]);
+        let same = replay();
+        assert!(same.status.success(), "{case}: {}", text(&same));
+        if case == "created" {
+            moved.write("optional/sdk.h", "#define VALUE 42\n");
+        } else {
+            let current = moved.dir.join("current");
+            fs::remove_file(&current).unwrap();
+            symlink("second", &current).unwrap();
+        }
+        let changed = replay();
+        let message = text(&changed);
+        assert!(!changed.status.success(), "{case}: {message}");
+        assert!(message.contains("frozen build"), "{case}: {message}");
+        assert!(!message.contains("Compiling"), "{case}: {message}");
+    }
+}
+
 #[test]
 fn frozen_tests_reject_a_redirected_library_directory_before_execution() {
     use std::os::unix::fs::symlink;
@@ -254,6 +320,10 @@ int main(void) {
         ("-Lfirst".to_owned(), current),
         ("-Wl,-L,current".to_owned(), "first"),
         (format!("-Lfirst \"-Wl,-rpath,{current}\""), ""),
+        // GNU ld treats -R DIR as -rpath DIR.
+        (format!("-Lfirst \"-Wl,-R,{current}\""), ""),
+        // The loader resolves a relative run path from the working directory.
+        ("-Lfirst -Wl,-rpath,current".to_owned(), ""),
     ] {
         let run = |args: &[&str]| {
             Command::new(easypp())

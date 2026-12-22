@@ -1160,12 +1160,14 @@ fn linker_arguments(flags: &[String]) -> impl Iterator<Item = LinkInput<'_>> {
                 }
                 "--library-path" => LinkInput::Search(Path::new(value.or_else(|| flags.next())?)),
                 "--library" => LinkInput::Library(value.or_else(|| flags.next())?),
-                "-rpath" | "--rpath" | "-rpath-link" | "--rpath-link" => {
+                // GNU ld treats -R DIR like -rpath DIR. Recording a
+                // --just-symbols file as a run path only adds a report entry.
+                "-rpath" | "--rpath" | "-rpath-link" | "--rpath-link" | "-R" => {
                     LinkInput::RunPath(value.or_else(|| flags.next())?)
                 }
                 // Section address options also start with -T.
                 "-Ttext" | "-Tdata" | "-Tbss" | "-Ttext-segment" | "-Trodata-segment"
-                | "-Tldata-segment" | "-F" | "-R" | "-u" | "-framework" | "-Xlinker" | "-o"
+                | "-Tldata-segment" | "-F" | "-u" | "-framework" | "-Xlinker" | "-o"
                 | "-soname" | "--soname" | "-install_name" | "--out-implib" | "-Map" => {
                     value.or_else(|| flags.next())?;
                     continue;
@@ -1194,15 +1196,20 @@ pub fn library_search_dirs(flags: &[String]) -> impl Iterator<Item = &Path> {
 
 /// Directories named by linker flags for build reports. Runtime paths must
 /// not participate in the linker's search for a direct -l dependency.
+/// A relative run path names a directory below the working directory.
+/// Loader tokens such as $ORIGIN and @loader_path are not directories.
 pub fn reported_link_dirs(flags: &[String]) -> Vec<PathBuf> {
     let flags = toolchain::expanded_link_flags(flags);
     let mut dirs = Vec::new();
     for input in linker_arguments(&flags) {
         match input {
             LinkInput::Search(dir) => dirs.push(dir.to_owned()),
-            LinkInput::RunPath(paths) => {
-                dirs.extend(std::env::split_paths(paths).filter(|path| path.is_absolute()))
-            }
+            LinkInput::RunPath(paths) => dirs.extend(std::env::split_paths(paths).filter(|path| {
+                !path.as_os_str().is_empty()
+                    && !path
+                        .to_str()
+                        .is_some_and(|path| path.starts_with(['$', '@']))
+            })),
             _ => {}
         }
     }
@@ -1474,6 +1481,33 @@ mod tests {
         );
         assert!(dll_search_dirs(&flags).is_empty());
         assert!(declared_library_names(&flags).is_empty());
+    }
+
+    #[test]
+    fn reports_run_path_aliases_and_relative_run_paths() {
+        let flags = [
+            "-Wl,-R,/opt/sdk/current",
+            "-Wl,-rpath,current",
+            "-Wl,-rpath,$ORIGIN/../lib:/opt/runtime",
+            "-Wl,-rpath,@loader_path/../lib",
+            "-L/opt/sdk/lib",
+        ];
+        assert_eq!(
+            reported_link_dirs(&flags.map(str::to_owned)),
+            [
+                PathBuf::from("/opt/sdk/current"),
+                PathBuf::from("current"),
+                PathBuf::from("/opt/runtime"),
+                PathBuf::from("/opt/sdk/lib"),
+            ]
+        );
+        // A loader token after -rpath is a value, not a response file.
+        let flags = ["-Wl,-rpath,@loader_path/../lib", "-L/opt/sdk/lib"].map(str::to_owned);
+        let expanded = toolchain::expanded_link_flags(&flags);
+        assert_eq!(
+            library_search_dirs(&expanded).collect::<Vec<_>>(),
+            [Path::new("/opt/sdk/lib")]
+        );
     }
 
     #[test]

@@ -58,7 +58,23 @@ fn abi_options(flags: &[String]) -> Vec<String> {
     let mut options = Vec::new();
     while let Some(mut arg) = args.next() {
         let joined;
-        if matches!(arg, "-D" | "-U") {
+        // Clang and GCC accept --define-macro and --undefine-macro, with the
+        // value after = or in the next argument.
+        let (name, value) = arg
+            .split_once('=')
+            .map_or((arg, None), |(n, v)| (n, Some(v)));
+        let short = match name {
+            "--define-macro" => Some("-D"),
+            "--undefine-macro" => Some("-U"),
+            _ => None,
+        };
+        if let Some(short) = short {
+            let Some(value) = value.or_else(|| args.next()) else {
+                break;
+            };
+            joined = format!("{short}{value}");
+            arg = &joined;
+        } else if matches!(arg, "-D" | "-U") {
             let Some(value) = args.next() else { break };
             joined = format!("{arg}{value}");
             arg = &joined;
@@ -205,6 +221,8 @@ mod tests {
             &["-D", "_GLIBCXX_USE_CXX11_ABI"][..],
             &["-Wp,-DPRIVATE_SETTING=1,-D,_GLIBCXX_USE_CXX11_ABI=1"],
             &["-Xpreprocessor", "-D_GLIBCXX_USE_CXX11_ABI=1"],
+            &["--define-macro=_GLIBCXX_USE_CXX11_ABI=1"],
+            &["--define-macro", "_GLIBCXX_USE_CXX11_ABI"],
         ] {
             let args = flags.iter().map(|s| s.to_string()).collect::<Vec<_>>();
             assert_eq!(abi_options(&args), ["-D_GLIBCXX_USE_CXX11_ABI=1"]);
@@ -271,6 +289,11 @@ mod tests {
             &["-D_GLIBCXX_USE_CXX11_ABI=0L"],
             &["-D_GLIBCXX_USE_CXX11_ABI=(0)"],
             &["-D_GLIBCXX_USE_CXX11_ABI=SELECTED_ABI"],
+            &["--define-macro=_GLIBCXX_USE_CXX11_ABI=0"],
+            &["--define-macro", "_GLIBCXX_USE_CXX11_ABI=0"],
+            &["--undefine-macro=_GLIBCXX_USE_CXX11_ABI"],
+            &["--undefine-macro", "_GLIBCXX_USE_CXX11_ABI"],
+            &["-Wp,--undefine-macro=_GLIBCXX_USE_CXX11_ABI"],
             &[
                 "-Xpreprocessor",
                 "-U",
