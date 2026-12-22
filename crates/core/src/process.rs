@@ -216,7 +216,8 @@ pub fn input_time(meta: &fs::Metadata) -> io::Result<SystemTime> {
 }
 
 /// Track links reached inside a link target, e.g. stable -> current/include.
-/// Ignore ordinary directory times so unrelated siblings don't invalidate inputs.
+/// For a dangling link, the directory containing the first missing component
+/// records its removal. Otherwise ignore ordinary directory times.
 pub fn symlink_time(path: &Path, link: &fs::Metadata) -> io::Result<SystemTime> {
     let mut changed = input_time(link)?;
     let mut target = path.with_file_name(fs::read_link(path)?);
@@ -229,7 +230,13 @@ pub fn symlink_time(path: &Path, link: &fs::Metadata) -> io::Result<SystemTime> 
             if !matches!(part, std::path::Component::Normal(_)) {
                 continue;
             }
-            let entry = fs::symlink_metadata(&prefix)?;
+            let entry = match fs::symlink_metadata(&prefix) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    let parent = prefix.with_file_name(".");
+                    return Ok(changed.max(input_time(&fs::metadata(parent)?)?));
+                }
+                result => result?,
+            };
             if entry.is_symlink() {
                 changed = changed.max(input_time(&entry)?);
                 target = prefix

@@ -691,6 +691,15 @@ int main(void) { printf("%d\n", VALUE); }
     assert!(!run().contains("Compiling"));
     p.remove("sdk/pkg/optional.h");
     assert!(run().contains("11\n"));
+    std::os::unix::fs::symlink("../../store/flag", p.dir.join("sdk/pkg/optional.h")).unwrap();
+    p.write("store/placeholder", "");
+    assert!(run().contains("11\n"));
+    assert!(!run().contains("Compiling"));
+    p.write("store/flag", "");
+    assert!(run().contains("42\n"));
+    p.remove("store/flag");
+    assert!(run().contains("11\n"));
+    assert!(!run().contains("Compiling"));
 }
 
 #[test]

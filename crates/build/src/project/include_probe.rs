@@ -240,7 +240,7 @@ impl Discovery<'_> {
                 .borrow_mut()
         });
         let mut inputs = HashMap::new();
-        let mut directories = HashMap::new();
+        let mut directories = crate::cache::IncludeTimes::default();
         let mut jobs = Vec::new();
         for (index, request) in requests.iter().enumerate() {
             let src = request.source.as_path();
@@ -390,30 +390,20 @@ impl Entry {
         &self,
         roots: &[PathBuf],
         index: &crate::cache::IncludeIndex,
-        directories: &mut HashMap<PathBuf, Option<SystemTime>>,
+        directories: &mut crate::cache::IncludeTimes,
     ) -> bool {
-        let mut modified = |dir: &Path| {
-            *directories
-                .entry(dir.to_owned())
-                .or_insert_with(|| process::input_metadata(dir).ok().map(|(_, time)| time))
-        };
         // A presence test can change which macro expands to an include
         // without ever opening the tested file.
         for input in &self.inputs {
             for token in index.presence_tests(&input.resolved) {
                 let (name, quoted) = easypp_core::source::include_target(token);
-                let Some(parent) = Path::new(name).parent() else {
-                    continue;
-                };
                 if input
                     .path
                     .parent()
                     .filter(|_| quoted)
                     .into_iter()
                     .chain(roots.iter().map(PathBuf::as_path))
-                    .any(|root| {
-                        crate::cache::nested_dir_changed(root, parent, self.started, &mut modified)
-                    })
+                    .any(|root| directories.path_changed(root, Path::new(name), self.started))
                 {
                     return true;
                 }
@@ -422,7 +412,7 @@ impl Entry {
         crate::cache::shadowing_header(
             self.inputs.iter().map(|input| input.path.as_path()),
             roots,
-            |dir| modified(dir).is_some_and(|time| time > self.started),
+            |dir| directories.changed(dir, self.started),
         )
         .is_some()
     }

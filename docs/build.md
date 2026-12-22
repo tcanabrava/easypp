@@ -785,9 +785,11 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   paths in scanned project files, such as `#include <pkg/value.h>` and
   `__has_include("pkg/optional.h")`, Easypp also checks the corresponding
   subdirectories, including every directory between the search root and the
-  header, so switching an intermediate symlink is visible. Removing a whole
-  search directory also triggers a rebuild. A presence check alone does not
-  add a link dependency, except with Clang in a file that also needs macro
+  header, so switching an intermediate symlink is visible. For relative
+  literal paths in `__has_include`, Easypp also detects when a symlink
+  target appears or disappears outside the search directory. Removing a
+  whole search directory also triggers a rebuild. A presence check alone
+  does not add a link dependency, except with Clang in a file that needs macro
   include discovery. Clang reports existing headers tested by `__has_include`
   as dependencies, and Easypp cannot tell them apart from a macro include.
 - If the compiler recorded `fallback/pkg/value.h` with `-Ifirst -Ifallback`,

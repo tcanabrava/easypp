@@ -1290,6 +1290,7 @@ pub fn up_to_date(
 #[derive(Default)]
 pub struct Freshness<'a> {
     project: Option<&'a Project>,
+    include_times: crate::cache::IncludeTimes,
     programs: HashMap<OsString, String>,
     inputs: HashMap<PathBuf, Option<SystemTime>>,
 }
@@ -1482,21 +1483,20 @@ impl<'a> Freshness<'a> {
                     return Some(dir.to_owned());
                 }
                 let project = project?;
-                if project.nested_include_dirs.is_empty() {
+                if project.include_watch_paths.is_empty() {
                     return None;
                 }
                 let relative = input.strip_prefix(&project.root).unwrap_or(input);
-                let dirs = project.nested_include_dirs.get(relative)?;
-                dirs.iter().find_map(|(subdir, quoted)| {
+                let watched = project.include_watch_paths.get(relative)?;
+                watched.iter().find_map(|(path, quoted)| {
                     quoted
                         .then_some(dir)
                         .into_iter()
                         .chain(roots.iter().map(PathBuf::as_path))
                         .find_map(|root| {
-                            (crate::cache::nested_dir_changed(root, subdir, cutoff, |path| {
-                                self.modified(path)
-                            }) && header_may_have_changed(input, root, Some(subdir), inputs))
-                            .then(|| root.join(subdir))
+                            (self.include_times.path_changed(root, path, cutoff)
+                                && header_may_have_changed(input, root, Some(path), inputs))
+                            .then(|| root.join(path))
                         })
                 })
             })
@@ -1510,7 +1510,7 @@ impl<'a> Freshness<'a> {
         }
         if let Some(header) =
             crate::cache::shadowing_header(inputs.iter().map(PathBuf::as_path), &roots, |dir| {
-                self.modified(dir).is_some_and(|time| time > cutoff)
+                self.include_times.changed(dir, cutoff)
             })
         {
             opts.explain_rebuild(

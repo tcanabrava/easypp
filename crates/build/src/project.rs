@@ -253,8 +253,8 @@ pub struct Project {
     /// The compiler's implicit header search paths, needed by standalone preprocessors.
     pub(crate) compiler_include_dirs: Vec<PathBuf>,
     pub(crate) compiler_lib_dirs: Vec<PathBuf>,
-    /// Nested include directories per input, with whether to search locally too.
-    pub(crate) nested_include_dirs: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
+    /// Nested include directories and presence tests per input, with the local search mode.
+    pub(crate) include_watch_paths: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
     pub cmake_packages: BTreeMap<String, String>,
     pub package_abi: BTreeMap<String, Vec<String>>,
     pub generated: Generated,
@@ -713,7 +713,7 @@ fn discover(
     }
 
     discovery.save();
-    let nested_include_dirs = discovery.index.borrow().nested_include_dirs(root);
+    let include_watch_paths = discovery.index.borrow().include_watch_paths(root);
     if let Some(c) = cache
         && let Err(e) = c.save(&system, discovery.index.take())
     {
@@ -862,7 +862,7 @@ fn discover(
         system_includes,
         compiler_include_dirs: snapshot.include_dirs,
         compiler_lib_dirs: snapshot.lib_dirs,
-        nested_include_dirs,
+        include_watch_paths,
         cmake_packages: snapshot.cmake_packages,
         package_abi,
         generated,

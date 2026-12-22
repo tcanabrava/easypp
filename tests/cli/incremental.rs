@@ -212,6 +212,25 @@ int main(void) { printf("%d\n", VALUE); }
         assert!(!run().contains("Compiling"));
         p.remove("sdk/pkg/config");
         assert!(run().contains("11\n"), "{cc}");
+
+        // A dangling header link can become usable without any change
+        // to the directory containing the link.
+        p.write("sdk/pkg/config/placeholder", "")
+            .write("store/empty/placeholder", "")
+            .write("store/full/optional.h", "#error never included\n");
+        let current = p.dir.join("store/current");
+        std::os::unix::fs::symlink(
+            "../../../store/current/optional.h",
+            p.dir.join("sdk/pkg/config/optional.h"),
+        )
+        .unwrap();
+        for (dir, expected) in [("empty", "11\n"), ("full", "42\n"), ("empty", "11\n")] {
+            std::os::unix::fs::symlink(dir, &current).unwrap();
+            let changed = run();
+            assert!(changed.contains(expected), "{cc} {dir}: {changed}");
+            assert!(!run().contains("Compiling"), "{cc} {dir}");
+            fs::remove_file(&current).unwrap();
+        }
     }
 }
 

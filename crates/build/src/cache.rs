@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::future::Future;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
@@ -131,18 +132,39 @@ pub(crate) fn include_dirs(args: &[String], lang: Option<Lang>) -> Vec<PathBuf> 
     dirs
 }
 
-/// Removing an entire subtree updates the nearest surviving parent, and
-/// replacing an intermediate symlink updates only the directory holding it.
-/// Check every component below the root, not just the deepest one.
-pub(crate) fn nested_dir_changed(
-    root: &Path,
-    subdir: &Path,
-    cutoff: SystemTime,
-    mut modified: impl FnMut(&Path) -> Option<SystemTime>,
-) -> bool {
-    component_changed(root, subdir, |dir| {
-        modified(dir).is_some_and(|time| time > cutoff)
-    })
+/// Search paths can be absent or dangling. Keep their observations separate
+/// from mandatory depfile inputs, where either case requires a rebuild.
+#[derive(Default)]
+pub(crate) struct IncludeTimes(HashMap<PathBuf, io::Result<SystemTime>>);
+
+impl IncludeTimes {
+    pub(crate) fn changed(&mut self, path: &Path, cutoff: SystemTime) -> bool {
+        fn observe(path: &Path) -> io::Result<SystemTime> {
+            use easypp_core::process::{input_time, symlink_time};
+            let entry = fs::symlink_metadata(path)?;
+            if !entry.is_symlink() {
+                return input_time(&entry);
+            }
+            let changed = symlink_time(path, &entry)?;
+            match fs::metadata(path) {
+                Ok(target) => Ok(changed.max(input_time(&target)?)),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(changed),
+                Err(e) => Err(e),
+            }
+        }
+        match self
+            .0
+            .entry(path.to_owned())
+            .or_insert_with(|| observe(path))
+        {
+            Ok(time) => *time > cutoff,
+            Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+        }
+    }
+
+    pub(crate) fn path_changed(&mut self, root: &Path, path: &Path, cutoff: SystemTime) -> bool {
+        component_changed(root, path, |candidate| self.changed(candidate, cutoff))
+    }
 }
 
 fn component_changed(root: &Path, subdir: &Path, mut changed: impl FnMut(&Path) -> bool) -> bool {
@@ -300,34 +322,41 @@ impl IncludeIndex {
             .map_or(&[], |(_, _, scan)| &scan.presence)
     }
 
-    /// Adding `pkg/value.h` updates `pkg`, not the include root. Reuse the
-    /// discovery scan so warm builds need neither a tree walk nor source reads.
-    pub(crate) fn nested_include_dirs(
+    /// Depfiles already track included files, so watch their nested directories
+    /// for shadowing. For __has_include the file itself may be absent from
+    /// the depfile even when it exists.
+    pub(crate) fn include_watch_paths(
         &self,
         root: &Path,
     ) -> HashMap<PathBuf, Vec<(PathBuf, bool)>> {
-        let mut dirs = HashMap::new();
+        let mut paths = HashMap::new();
         for key in &self.seen {
             let Some((_, _, scan)) = self.entries.get(key) else {
                 continue;
             };
-            let mut parents = Vec::new();
-            for token in scan.includes.iter().chain(&scan.presence) {
+            let mut watched = Vec::new();
+            for token in &scan.includes {
                 let (name, quoted) = easypp_core::source::include_target(token);
                 if let Some(parent) = Path::new(name).parent()
                     && !parent.as_os_str().is_empty()
                     && parent.is_relative()
                 {
-                    parents.push((parent.to_owned(), quoted));
+                    watched.push((parent.to_owned(), quoted));
                 }
             }
-            if !parents.is_empty() {
-                parents.sort_unstable();
-                parents.dedup();
-                dirs.insert(key.strip_prefix(root).unwrap_or(key).to_owned(), parents);
+            for token in &scan.presence {
+                let (name, quoted) = easypp_core::source::include_target(token);
+                if Path::new(name).is_relative() {
+                    watched.push((PathBuf::from(name), quoted));
+                }
+            }
+            if !watched.is_empty() {
+                watched.sort_unstable();
+                watched.dedup();
+                paths.insert(key.strip_prefix(root).unwrap_or(key).to_owned(), watched);
             }
         }
-        dirs
+        paths
     }
 
     /// The includes of `path`, from the index if the file is unchanged.
