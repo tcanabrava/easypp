@@ -24,7 +24,8 @@ build_cmd() {
   case $1 in
     easypp) echo "$EASYPP build && $EASYPP test" ;;
     cmake)  echo "cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build" ;;
-    meson)  echo "meson setup build && meson test -C build" ;;
+    # `meson test` builds only what the tests need, never the game itself.
+    meson)  echo "meson setup build && meson compile -C build && meson test -C build --no-rebuild" ;;
     make)   echo "make -j$(nproc) all && make test" ;;
   esac
 }
@@ -34,6 +35,13 @@ noop_cmd() {
     cmake)  echo "cmake --build build" ;;
     meson)  echo "meson compile -C build" ;;
     make)   echo "make -j$(nproc) all" ;;
+  esac
+}
+
+game() { # tool -> the game executable its clean build must produce
+  case $1 in
+    easypp) echo build/debug/bin/blockfall ;;
+    *)      echo build/blockfall ;;
   esac
 }
 
@@ -71,7 +79,10 @@ for tool in easypp cmake meson make; do
   for _ in $(seq $RUNS); do
     dir=$(fresh_copy $tool); cd "$dir"
     t0=$(now); quiet bash -c "$(build_cmd $tool)" || ok=no; t1=$(now)
-    quiet bash -c "$(noop_cmd $tool)"; t2=$(now); quiet bash -c "$(noop_cmd $tool)"; t3=$(now)
+    [ -x "$(game $tool)" ] || ok=no
+    # The first rebuild must find nothing left to do, so it is not timed.
+    quiet bash -c "$(noop_cmd $tool)" || ok=no; t2=$(now)
+    quiet bash -c "$(noop_cmd $tool)" || ok=no; t3=$(now)
     clean+=("$(echo "$t1 - $t0" | bc)"); noop+=("$(echo "$t3 - $t2" | bc)")
   done
   echo -e "$tool\tok=$ok\tclean=$(printf '%s\n' "${clean[@]}" | median)\tnoop=$(printf '%s\n' "${noop[@]}" | median)\tcmd=$(build_cmd $tool | sed "s|$EASYPP|easypp|g")"
@@ -95,7 +106,7 @@ for tool in easypp cmake meson make; do
   echo -e "$tool\texit=$status\t${first:-builds and tests pass}"
 done
 
-echo; echo "# the edit each tool needs for the new library (lines added/changed)"
+echo; echo "# the edit each tool needs for the new library (diff lines inserted/deleted)"
 fix_cmake() { sed -i 's|^add_library(game STATIC|add_library(score STATIC src/libs/score/score.cpp)\ntarget_include_directories(score PUBLIC src/libs)\n\nadd_library(game STATIC|; s|target_link_libraries(game PUBLIC bag board)|target_link_libraries(game PUBLIC bag board score)|' CMakeLists.txt; }
 fix_meson() { sed -i "s|^game = static_library|score = static_library('score', 'src/libs/score/score.cpp')\nscore_dep = declare_dependency(link_with: score, include_directories: inc)\n\ngame = static_library|; s|dependencies: \[bag_dep, board_dep\])|dependencies: [bag_dep, board_dep, score_dep])|g" meson.build; }
 fix_make() { sed -i 's|^GAME_LIBS := $(call lib,game)|GAME_LIBS := $(call lib,game) $(call lib,score)|; s|^$(call lib,game):   |$(call lib,score):  $(call obj,src/libs/score/score.cpp)\n$(call lib,game):   |' Makefile; }

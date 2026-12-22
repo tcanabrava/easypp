@@ -530,7 +530,7 @@ file, as a student would.
   table(
     columns: (auto, 1.6fr, auto, auto),
     align: (left, left, center, center),
-    table.header[*Tool*][*Result before editing the build*][*Fix: lines added*][*changed*],
+    table.header[*Tool*][*Result before editing the build*][*Fix: lines inserted*][*deleted*],
     [CMake], [link error: #raw("undefined reference to `blockfall::line_score(int, int)'")], [3], [1],
     [Meson], [same link error], [4], [2],
     [Make], [same link error], [2], [1],
@@ -543,10 +543,10 @@ The failure is the same in all three tools, and it is the one that confuses
 beginners most. The code compiles, because the header is found through an include
 path the project already has, and then fails at link time with a message about an
 undefined symbol in an object file. The student did nothing wrong in C++. They broke
-a rule of a second language they may not know exists. The fix is small (three to
-six lines) but needs the right words: the new library's name in the
-`game` link line, in the correct position for Make. With #easypp, creating the
-folder is the whole change. `easypp info` shows the new edge in the graph:
+a rule of a second language they may not know exists. The fix is small (one or
+two new lines and one or two changed ones) but needs the right words: the new
+library's name in the `game` link line, in the correct position for Make. With
+#easypp, creating the folder is the whole change. `easypp info` shows the new edge in the graph:
 `game uses: bag, board, score`.
 
 == What minimal set-up gives you <sec-defaults>

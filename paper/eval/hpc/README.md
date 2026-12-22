@@ -34,6 +34,28 @@ Record the binary's source revision separately if supplying another executable.
 Use `builds.py --cycles 0` for a smoke test with no recorded trials.
 Keep the default two cycles to reproduce the sample size in the paper.
 
+These commands measure the current checkout. Label their results as
+current-version reruns. The current scripts do not drive the 18 December
+binary, so replaying the published series needs the harness, catalog and
+binary from that date together. Run the harness from a detached checkout,
+which also records its revision, with the catalog at that checkout's
+`catalog.rev`:
+
+```sh
+replay=$(mktemp -d)
+git worktree add --detach "$replay/harness" 89401c2
+git worktree add --detach "$replay/easypp" 83b869f
+cargo build --locked --release --manifest-path "$replay/easypp/Cargo.toml" \
+  --target-dir "$replay/target"
+git clone https://github.com/tcanabrava/easypp-examples "$replay/examples"
+git -C "$replay/examples" checkout --detach "$(cat "$replay/harness/catalog.rev")"
+old=(--easypp "$replay/target/release/easypp" --examples "$replay/examples")
+python3 -B "$replay/harness/paper/eval/hpc/builds.py" "${old[@]}" > "$replay/builds.json"
+python3 -B "$replay/harness/paper/eval/hpc/storage.py" "${old[@]}" > "$replay/storage.json"
+git worktree remove "$replay/harness"
+git worktree remove "$replay/easypp"
+```
+
 ## Interpret the observations
 
 - The original host ran Arch Linux with Python 3.14.10 and tmpfs under
@@ -171,13 +193,15 @@ for rev in 83b869f 94bb577; do
   git worktree remove "$work/$rev"
 done
 # Use the measurement scripts and fixture format from the published comparison.
-git archive 4340e75 paper/eval/hpc | tar -x -C "$work"
+# The driver records the revision of its own checkout, so it needs Git metadata.
+git worktree add --detach "$work/harness" 4340e75
 pair=(--baseline "$work/easypp-83b869f" --easypp "$work/easypp-94bb577")
-python3 -B "$work/paper/eval/hpc/modules.py" "${pair[@]}" --archive "$sources/7f2371b.tar.gz" \
+python3 -B "$work/harness/paper/eval/hpc/modules.py" "${pair[@]}" --archive "$sources/7f2371b.tar.gz" \
   > "$work/philox-paired.json"
-python3 -B "$work/paper/eval/hpc/modules.py" "${pair[@]}" --case roundtrip \
+python3 -B "$work/harness/paper/eval/hpc/modules.py" "${pair[@]}" --case roundtrip \
   --archive "$sources/zlib-1.3.2.tar.gz" --config-guess "$sources/config.guess" \
   > "$work/roundtrip-paired.json"
+git worktree remove "$work/harness"
 ```
 
 Each package has one discarded warm-up block and 12 measured blocks.
@@ -204,7 +228,9 @@ for rev in 7b2e844 c36040d; do
     cargo build --locked --release --manifest-path "$out/$rev/Cargo.toml" --target-dir "$out/$rev/target"
     cp "$out/$rev/target/release/easypp" "$out/easypp-$rev"
 done
-python3 -B paper/eval/hpc/arrays.py "$out/easypp-7b2e844" "$out/easypp-c36040d" > "$out/arrays.json"
+# Both revisions predate `easypp jobs`. Use the driver from the same period.
+git archive 05d05cf paper/eval/hpc | tar -x -C "$out"
+python3 -B "$out/paper/eval/hpc/arrays.py" "$out/easypp-7b2e844" "$out/easypp-c36040d" > "$out/arrays.json"
 ```
 
 This experiment needs Python 3, Clang and an executable temporary
