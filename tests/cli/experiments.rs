@@ -58,7 +58,8 @@ fn local_jobs_preserve_arguments_logs_and_exit_codes() {
     p.write(
         "src/bin/check.c",
         r#"#include <stdio.h>
-int main(int argc, char **argv){printf("%s/%d\n",argv[1],argc);return 7;}"#,
+int main(int argc, char **argv){printf("%s/%d\n",argv[1],argc);return 7;}
+"#,
     );
     let id = submit(
         &p,
@@ -87,7 +88,8 @@ int main(void){
    printf("task %d\n",i);
    fflush(stdout);
    if (!i) sleep(60);
-}"#,
+}
+"#,
     );
     let id = submit(
         &p,
@@ -128,7 +130,7 @@ int main(void){
 #[test]
 fn slurm_errors_never_fall_back_to_local_execution() {
     let p = Project::temporary("backend");
-    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
     let missing = |args: &[&str]| {
         let out = Command::new(easypp())
             .current_dir(&p.dir)
@@ -162,7 +164,8 @@ int main(void){
     FILE *f = fopen("data/input", "r");
     printf("input=%c env=%s\n", fgetc(f), getenv("FROM_FILE"));
     fclose(f);
-}"#,
+}
+"#,
     );
     p.write("data/input", "A");
     p.write("build/stale", "ignore");
@@ -191,7 +194,7 @@ int main(void){
             .readonly()
     );
     wait(&p, &format!("{id}_0"), "RUNNING");
-    p.write("src/bin/check.c", "#error changed after submit");
+    p.write("src/bin/check.c", "#error changed after submit\n");
     p.write("settings", "FROM_FILE=after\n");
     p.write("data/input", "B");
     p.ok(&["jobs", "cancel", &format!("{id}_0")]);
@@ -204,7 +207,7 @@ int main(void){
 
     p.write(
         "src/bin/check.c",
-        "#include <unistd.h>\nint main(void){ sleep(60); }",
+        "#include <unistd.h>\nint main(void){ sleep(60); }\n",
     );
     let id = submit(&p, &["--release", "--backend", "local", "--array", "0-1%1"]);
     let first = format!("{id}_0");
@@ -231,7 +234,7 @@ fn queued_tasks_reject_replaced_launch_files() {
     let p = Project::temporary("launch-integrity");
     p.write(
         "src/bin/check.c",
-        "#include <unistd.h>\nint main(void){ sleep(60); }",
+        "#include <unistd.h>\nint main(void){ sleep(60); }\n",
     );
     let id = submit(&p, &["--release", "--backend", "local", "--array", "0-1%1"]);
     let first = format!("{id}_0");
@@ -264,7 +267,7 @@ fn queued_tasks_reject_replaced_launch_files() {
 #[test]
 fn broken_source_links_fail_before_queueing() {
     let p = Project::temporary("linked-input");
-    p.write("src/bin/test.c", "int main(void){}");
+    p.write("src/bin/test.c", "int main(void){}\n");
     std::os::unix::fs::symlink("/missing", p.dir.join("src/external")).unwrap();
     assert!(
         p.fails(&["jobs", "submit", "--backend", "local"])
@@ -276,7 +279,7 @@ fn broken_source_links_fail_before_queueing() {
 fn worker_snapshot_failure_never_publishes_a_job() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("snapshot-worker");
-    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
     let id = submit(&p, &["--backend", "local", "--release", "--jobs", "1"]);
     wait(&p, &id, "COMPLETED");
     wait_for_idle(&p);
@@ -306,7 +309,7 @@ fn worker_snapshot_failure_never_publishes_a_job() {
 #[test]
 fn provenance_tracks_actual_build_and_source_changes() {
     let p = Project::temporary("provenance");
-    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
     let inspect = || {
         let id = submit(
             &p,
@@ -350,7 +353,7 @@ fn provenance_tracks_actual_build_and_source_changes() {
     };
     let original = inspect();
     assert_eq!(original, inspect());
-    p.write("src/bin/check.c", "int main(void){return 0;} // update");
+    p.write("src/bin/check.c", "int main(void){return 0;} // update\n");
     assert_ne!(original, inspect());
     p.ok(&["clean"]);
     let history: serde_json::Value =
@@ -366,7 +369,7 @@ fn slurm_accounting_separates_repeated_job_ids_by_cluster() {
         "easypp.conf",
         "[environment.hpc.slurm]\nnodes = 3\ncpus_per_task = 6\n",
     );
-    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
     p.write(
         "tools/sbatch",
         r#"#!/bin/sh
@@ -454,7 +457,7 @@ echo '51_0.0|COMPLETED|0:0|10|0|11K|1|easypp|iris'
 fn slurm_cancel_checks_the_project_cluster_before_invoking_scancel() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("cancel-cluster");
-    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
     p.write(
         "tools/sbatch",
         "#!/bin/sh\ncase $* in *--array=*) echo '89;iris';; *) echo '88;iris';; esac\n",
@@ -513,7 +516,7 @@ fn slurm_cancel_checks_the_project_cluster_before_invoking_scancel() {
 fn slurm_provenance_keeps_scheduler_accounting_after_the_queue_disappears() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("batch-accounting");
-    p.write("src/bin/check.c", "#error no login-node build");
+    p.write("src/bin/check.c", "#error no login-node build\n");
     p.write(
         "tools/sbatch",
         "#!/bin/sh\ncase $* in *--array=*) echo 321;; *) echo 320;; esac\n",
@@ -601,7 +604,7 @@ echo '321_300|COMPLETED|0:0|23|00:00:10||2|easypp|iris'
 #[test]
 fn automatic_local_selection_and_interrupted_worker_history() {
     let p = Project::temporary("local-auto");
-    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
     // No scheduler or compiler is available on this simulated laptop.
     let output = Command::new(easypp())
         .current_dir(&p.dir)
@@ -649,7 +652,7 @@ fn automatic_local_selection_and_interrupted_worker_history() {
 fn ambiguous_sbatch_success_retains_the_queued_snapshot() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("batch-wrapper");
-    p.write("src/bin/check.c", "int main(void){}");
+    p.write("src/bin/check.c", "int main(void){}\n");
     p.write(
         "tools/sbatch",
         "#!/bin/sh\necho called >> ../calls\nprintf '%s\\n' \"$RESPONSE\"\n",
@@ -712,7 +715,8 @@ int main(void) {
     int i = atoi(getenv("SLURM_ARRAY_TASK_ID"));
     printf("index %d\n", i);
     return i == 256 ? 7 : 0;
-}"#,
+}
+"#,
     );
     let id = submit(
         &p,
@@ -761,7 +765,7 @@ fn concurrent_local_tasks_plan_generators_only_once() {
         return;
     }
     let p = Project::temporary("batch-generator");
-    p.write("src/bin/check.c", "int main(void) { return 0; }");
+    p.write("src/bin/check.c", "int main(void) { return 0; }\n");
     // An untracked plan runs on every discovery. Only the worker building
     // the shared launch plan should discover this project.
     p.write(
@@ -794,7 +798,8 @@ int main(void) {
     if (!f || !out) return 2;
     fprintf(out, "%c-%s",fgetc(f),getenv("SLURM_ARRAY_TASK_ID"));
     return fclose(out);
-}"#,
+}
+"#,
     );
     p.write("data/input", "A");
     for i in 0..64 {
@@ -864,7 +869,7 @@ int main(void) {
 fn history_and_log_readers_reject_symlinks() {
     use std::os::unix::fs::symlink;
     let p = Project::temporary("batch-read");
-    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
     p.write("private", "unrelated output");
     symlink("private", p.dir.join("slurm-42.out")).unwrap();
     assert!(
@@ -887,7 +892,7 @@ fn history_and_log_readers_reject_symlinks() {
 fn slurm_logs_are_private_to_each_submission_even_when_ids_repeat() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("batch-logs");
-    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
     p.write("slurm-123.out", "old log");
     p.write(
         "tools/sbatch",
@@ -976,7 +981,7 @@ echo "123;$SITE"
 fn slurm_groups_finished_ranges_without_touching_live_tasks_or_older_jobs() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("batch-records");
-    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
     p.write(
         "tools/sbatch",
         "#!/bin/sh\ncase $* in *--array=*) echo '89;iris';; *) echo '88;iris';; esac\n",
@@ -1066,7 +1071,8 @@ int main(void) {
     const char *restart=getenv("SLURM_RESTART_COUNT");
     fprintf(result,"%s",restart ? restart : "0");
     fclose(result);
-}"#,
+}
+"#,
     );
     p.write(
         "tools/sbatch",
@@ -1337,7 +1343,7 @@ exec "$@"
     );
     let archive = p.ok(&["jobs", "archive", "102"]);
     let restored = Project::temporary("archive-slurm");
-    restored.write("src/bin/check.c", "int main(void){}");
+    restored.write("src/bin/check.c", "int main(void){}\n");
     let imported = restored.ok(&["jobs", "restore", archive.trim()]);
     assert_eq!(restored.ok(&["jobs", "logs", "102_1"]), log("102_1"));
     assert!(
@@ -1431,11 +1437,11 @@ fn cached_build_inputs_must_match_the_frozen_submission() {
 #[test]
 fn experiment_build_work_distinguishes_compiling_reusing_and_relinking() {
     let p = Project::temporary("batch-work");
-    p.write("src/libs/answer/answer.h", "int answer(void);");
-    p.write("src/libs/answer/answer.c", "int answer(void){return 42;}");
+    p.write("src/libs/answer/answer.h", "int answer(void);\n");
+    p.write("src/libs/answer/answer.c", "int answer(void){return 42;}\n");
     p.write(
         "src/bin/check.c",
-        "#include <answer/answer.h>\nint main(void){return answer()!=42;}",
+        "#include <answer/answer.h>\nint main(void){return answer()!=42;}\n",
     );
     let start = || submit(&p, &["--backend", "local", "--release"]);
     let work = |id: String| {
@@ -1492,11 +1498,11 @@ fn experiment_build_work_distinguishes_compiling_reusing_and_relinking() {
 fn submissions_share_frozen_executables_and_libraries_but_never_build_outputs() {
     use std::os::unix::fs::MetadataExt;
     let p = Project::temporary("launch-sharing");
-    p.write("src/libs/answer/answer.h", "int answer(void);");
-    p.write("src/libs/answer/answer.c", "int answer(void){return 42;}");
+    p.write("src/libs/answer/answer.h", "int answer(void);\n");
+    p.write("src/libs/answer/answer.c", "int answer(void){return 42;}\n");
     p.write(
         "src/bin/check.c",
-        "#include <answer/answer.h>\nint main(void){return answer()!=42;}",
+        "#include <answer/answer.h>\nint main(void){return answer()!=42;}\n",
     );
     let history = p.dir.join(".easypp-experiments");
     let run = |arg: &str| {
@@ -1560,7 +1566,7 @@ fn submissions_share_frozen_executables_and_libraries_but_never_build_outputs() 
 fn first_workspace_link_is_included_in_large_input_verification() {
     use std::os::unix::fs::MetadataExt;
     let p = Project::temporary("batch-initial-link");
-    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
     p.write("data/input", &"x".repeat(1024 * 1024));
     fs::copy(p.dir.join("data/input"), p.dir.join("data/duplicate")).unwrap();
     let id = submit(&p, &["--backend", "local", "--release"]);
@@ -1579,7 +1585,7 @@ fn first_workspace_link_is_included_in_large_input_verification() {
 fn submissions_share_unchanged_files_without_linking_the_checkout() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let p = Project::temporary("batch-content");
-    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
     p.write("data/observations", "unchanged");
     p.write("tool", "unchanged");
     fs::set_permissions(p.dir.join("tool"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -1590,7 +1596,7 @@ fn submissions_share_unchanged_files_without_linking_the_checkout() {
     };
     let inode = |path: PathBuf| fs::metadata(path).unwrap().ino();
     let first = run();
-    p.write("src/bin/check.c", "int main(void){return 0;} // update");
+    p.write("src/bin/check.c", "int main(void){return 0;} // update\n");
     let second = run();
     let data = "data/observations";
     let worker = first.parent().unwrap().join("easypp");
@@ -1618,7 +1624,7 @@ fn submissions_share_unchanged_files_without_linking_the_checkout() {
 fn storage_counts_unique_files_and_ignores_symlinks() {
     use std::os::unix::fs::{MetadataExt, symlink};
     let p = Project::temporary("storage");
-    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
     let history = p.dir.join(".easypp-experiments");
     let usage = || -> serde_json::Value {
         serde_json::from_slice(&p.run(&["jobs", "--storage", "--json"]).stdout).unwrap()
@@ -1669,7 +1675,8 @@ fn unused_cleanup_preserves_active_workers_results_and_unrelated_paths() {
 int main(void) {
     fclose(fopen("result","w"));
     sleep(60);
-}"#,
+}
+"#,
     );
     let id = submit(&p, &["--release", "--backend", "local"]);
     let history = p.dir.join(".easypp-experiments");
@@ -1724,7 +1731,7 @@ int main(void) {
 #[test]
 fn automatic_collection_expires_only_old_disposable_builds() {
     let p = Project::temporary("auto-collection");
-    p.write("src/bin/check.c", "int main(void){return 0;}");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
     let run = || {
         let id = submit(&p, &["--release", "--backend", "local"]);
         wait(&p, &id, "COMPLETED");
@@ -1734,7 +1741,7 @@ fn automatic_collection_expires_only_old_disposable_builds() {
     let history = p.dir.join(".easypp-experiments");
     let first = run();
     let old = cache_dirs(&history).pop().unwrap();
-    p.write("src/bin/check.c", "int main(void){return 0;} // second");
+    p.write("src/bin/check.c", "int main(void){return 0;} // second\n");
     let recent = run();
     let age = |path: &Path| {
         fs::File::open(path)
@@ -1769,7 +1776,8 @@ int main(void) {
     char *i = getenv("SLURM_ARRAY_TASK_ID");
     puts(i);
     fprintf(fopen("result", "w"), "task %s", i);
-}"#,
+}
+"#,
     );
     let id = submit(&p, &["--backend", "local", "--array", "0-1%1", "--release"]);
     let last = format!("{id}_1");
@@ -1846,7 +1854,7 @@ int main(void) {
     assert!(!dir.exists());
     p.ok(&["jobs", "clean"]);
     let other = Project::temporary("restored");
-    other.write("src/bin/other.c", "int main(void){}");
+    other.write("src/bin/other.c", "int main(void){}\n");
     let mut broken = fs::read(archive).unwrap();
     broken.pop();
     fs::write(other.dir.join("broken"), broken).unwrap();

@@ -1895,11 +1895,13 @@ fn replacing_a_compiler_behind_a_cache_symlink_invalidates_objects() {
         "#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
     );
     // Model ccache's compiler lookup without depending on an installed daemon.
+    // CCACHE_PATH selects the compiler only. The compiler keeps the caller's
+    // PATH, where some drivers look for the linker.
     p.write(
         "cache/ccache",
         r#"#!/bin/sh
-export PATH="${CCACHE_PATH:-${PATH#*:}}"
-exec clang "$@"
+compiler=$(PATH="${CCACHE_PATH:-${PATH#*:}}"; command -v clang) || exit 1
+exec "$compiler" "$@"
 "#,
     );
     let executable = |path: &str| {
