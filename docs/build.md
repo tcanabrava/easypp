@@ -1437,10 +1437,12 @@ on the original node and upgrade all writers together. Older releases use
 a different lock. See the [Iris and Aion tests](compatibility.md#shared-gpfs-storage-on-december-19-2026).
 
 If a destination changes while Easypp stages an upgrade, the install stops.
-If rollback detects an edit to a file Easypp just replaced, it preserves the
-edited file and reports the location of the backup. Save the edits elsewhere,
-move the backup back to the original path, then retry the command to finish
-recovery.
+During rollback, Easypp checks the contents of published files against the
+recovery journal, even if an edit preserved the file size and modification
+time. Older journals lack this check. Rollback leaves edited new files in
+place. If you edited a replacement, Easypp keeps both versions and reports
+the location of the backup. Save the edits elsewhere, move the backup back
+to the original path, then retry the command to finish recovery.
 
 Run `easypp uninstall` from the original checkout to remove its installed
 files without rebuilding. Each prefix records which checkout installed each

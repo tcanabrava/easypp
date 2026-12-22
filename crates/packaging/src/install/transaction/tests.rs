@@ -224,6 +224,72 @@ fn interrupt_upgrade(prefix: &Path, owner: u32) {
     assert!(added.is_file());
 }
 
+fn edit_preserving_size_and_mtime(path: &Path) {
+    let file = File::options().write(true).open(path).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    file.write_all_at(b"changed", 0).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn staged_rollback_preserves_edits_without_an_installation_manifest() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path().join("usr");
+    let path = Path::new("share/message");
+    let added = prefix.join(path);
+    let error = install_into(
+        None,
+        Path::new("usr"),
+        Installation::Staged(temp.path()),
+        [(path, Payload::Text("updated build"))],
+        owner,
+        false,
+        &|| {
+            if !added.exists() {
+                return false;
+            }
+            edit_preserving_size_and_mtime(&added);
+            true
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(fs::read_to_string(added).unwrap(), "changed build");
+    assert!(!prefix.join(manifest::NAME).exists());
+    assert!(!prefix.join(JOURNAL).exists());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+fn recovery_preserves_same_size_edits_with_restored_timestamps() {
+    let (temp, owner) = fixture();
+    let prefix = temp.path();
+    interrupt_upgrade(prefix, owner);
+    let library = prefix.join("lib/libapp.so");
+    let added = prefix.join("bin/added");
+    for path in [&library, &added] {
+        edit_preserving_size_and_mtime(path);
+    }
+
+    let error = recover_pending(None, prefix).unwrap_err();
+    assert!(
+        error.to_string().contains("changed after publication"),
+        "{error}"
+    );
+    for path in [&library, &added] {
+        assert_eq!(fs::read_to_string(path).unwrap(), "changed build");
+    }
+    let journal = File::open(prefix.join(JOURNAL)).unwrap();
+    let (_, backup) = staging_names(fstat(journal).unwrap().st_ino, 0);
+    let backup = prefix.join("lib").join(backup);
+    assert_eq!(fs::read_to_string(&backup).unwrap(), "previous build");
+    fs::rename(backup, &library).unwrap();
+    recover_pending(None, prefix).unwrap();
+    assert_eq!(fs::read_to_string(added).unwrap(), "changed build");
+    assert!(!prefix.join(JOURNAL).exists());
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
 fn recovery_accepts_a_new_device_number_only_for_the_same_filesystem() {
@@ -234,9 +300,9 @@ fn recovery_accepts_a_new_device_number_only_for_the_same_filesystem() {
     let mut mount = Mount::read(&File::open(prefix).unwrap()).unwrap();
     mount.device ^= 1;
     let ready = journal.join("ready");
-    let mut entries: Vec<Identity> = serde_json::from_slice(&fs::read(&ready).unwrap()).unwrap();
+    let mut entries: Vec<StagedFile> = serde_json::from_slice(&fs::read(&ready).unwrap()).unwrap();
     for entry in &mut entries {
-        entry.device = mount.device;
+        entry.identity.device = mount.device;
     }
     fs::write(ready, serde_json::to_vec(&entries).unwrap()).unwrap();
     let save_mount = |value: &Mount| {
@@ -266,6 +332,7 @@ fn next_install_recovers_a_partially_published_transaction() {
         serde_json::from_slice(&fs::read(&ready).unwrap()).unwrap();
     for entry in &mut entries {
         entry.as_object_mut().unwrap().remove("version");
+        entry.as_object_mut().unwrap().remove("signature");
     }
     fs::write(ready, serde_json::to_vec(&entries).unwrap()).unwrap();
     recover_pending(None, prefix).unwrap();

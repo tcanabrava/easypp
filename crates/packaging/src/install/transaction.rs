@@ -500,6 +500,40 @@ impl From<Stat> for Identity {
     }
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct StagedFile {
+    // Keep the identity fields at the top level for older recovery journals.
+    #[serde(flatten)]
+    identity: Identity,
+    #[serde(default)]
+    signature: Option<Signature>,
+}
+
+impl StagedFile {
+    fn unchanged(
+        self,
+        dir: &OwnedFd,
+        name: &OsStr,
+        current: Option<Stat>,
+        devices: Option<(u64, u64)>,
+    ) -> io::Result<bool> {
+        let Some(stat) = current else {
+            return Ok(false);
+        };
+        let identity = Identity::from(stat);
+        if !self.identity.matches_published(identity, devices) {
+            return Ok(false);
+        }
+        // A same-size edit can preserve mtime. Recheck the directory entry
+        // after hashing in case the path changed while the file was open.
+        if let Some(signature) = self.signature {
+            return Ok(signature.matches(dir, name, stat)?
+                && file_stat(dir, name)?.map(Identity::from) == Some(identity));
+        }
+        Ok(true)
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct Record {
     path: Vec<u8>,
@@ -704,23 +738,25 @@ fn publish(
         };
         file.set_permissions(fs::Permissions::from_mode(mode))?;
         let stat = fstat(&file)?;
+        let signature = Signature::read(&dir, &new, stat)?
+            .ok_or_else(|| io::Error::other("staged file changed while recording its contents"))?;
         if let (Payload::File(_) | Payload::Text(_), Some((project, manifest))) =
             (payload, &mut registry)
         {
-            let signature = Signature::read(&dir, &new, stat)?.ok_or_else(|| {
-                io::Error::other("staged file changed while recording its contents")
-            })?;
             manifest.files.push(Installed {
                 project: project.to_vec(),
                 path: record.path.clone(),
                 signature,
             });
         }
-        staged.push(Some(stat.into()));
+        staged.push(Some(StagedFile {
+            identity: stat.into(),
+            signature: Some(signature),
+        }));
     }
     save(journal, "ready", &staged)?;
 
-    for (index, ((record, payload), identity)) in planned.iter().zip(staged).enumerate() {
+    for (index, ((record, payload), staged)) in planned.iter().zip(staged).enumerate() {
         check_cancelled(cancelled)?;
         let (path, dir, name) = record.destination(root, owner, false)?;
         let (new, backup) = staging_names(id, index);
@@ -739,7 +775,7 @@ fn publish(
             move_new(&dir, name, &backup)?;
             continue;
         }
-        if file_stat(&dir, &new)?.map(Identity::from) != identity {
+        if file_stat(&dir, &new)?.map(Identity::from) != staged.map(|file| file.identity) {
             return Err(io::Error::other(format!(
                 "staged copy of {} changed before publication",
                 path.display()
@@ -845,7 +881,7 @@ fn recover(root: &File) -> io::Result<()> {
     };
     let id = fstat(&journal)?.st_ino;
     if let Some(records) = load::<Vec<Record>>(&journal, "plan")? {
-        let ready = load::<Vec<Option<Identity>>>(&journal, "ready")?;
+        let ready = load::<Vec<Option<StagedFile>>>(&journal, "ready")?;
         let devices = load::<Mount>(&journal, "mount")?
             .map(|mount| mount.recovery_devices(root))
             .transpose()?;
@@ -865,7 +901,8 @@ fn recover(root: &File) -> io::Result<()> {
             let (new, backup) = staging_names(id, index);
             if let Some(ready) = &ready {
                 let name = path.file_name().unwrap();
-                let current = file_stat(&dir, name)?.map(Identity::from);
+                let stat = file_stat(&dir, name)?;
+                let current = stat.map(Identity::from);
                 let matches = |saved: Identity| {
                     current.is_some_and(|now| saved.matches_published(now, devices))
                 };
@@ -883,7 +920,9 @@ fn recover(root: &File) -> io::Result<()> {
                             )));
                         }
                     }
-                } else if ready[index].is_some_and(matches) {
+                } else if let Some(staged) = ready[index]
+                    && staged.unchanged(&dir, name, stat, devices)?
+                {
                     if record.original.is_some() {
                         renameat(&dir, &backup, &dir, name)?;
                     } else {
