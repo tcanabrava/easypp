@@ -145,11 +145,17 @@ case "${1-}" in
         unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
         export HOME="$workspace" XDG_RUNTIME_DIR="$workspace"
         export WINEPREFIX="$workspace/prefix" WINEDLLOVERRIDES='mscoree,mshtml='
-        status=0
+        status=0 server=0
         timeout 100s wine "$PWD/version.exe" >"$workspace/output" || status=$?
-        timeout 35s wineserver -w
+        timeout 35s wineserver -w || server=$?
         cat "$workspace/output"
+        if ((server)); then
+            # Stop the prefix's processes before the exit trap removes it.
+            printf 'wineserver -w failed with status %d\n' "$server" >&2
+            timeout 10s wineserver -k || printf 'wineserver -k failed\n' >&2
+        fi
         if ((status)); then exit "$status"; fi
+        if ((server)); then exit "$server"; fi
         diff --strip-trailing-cr - "$workspace/output" <<<"Windows zlib $version"
         ;;
     documentation)
