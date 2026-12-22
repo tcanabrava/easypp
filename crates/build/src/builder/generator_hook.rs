@@ -449,6 +449,7 @@ fn generation_job(
         cmd,
         stdout: false,
         track_auxiliary: false,
+        inputs: Some(inputs),
     }))
 }
 

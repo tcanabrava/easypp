@@ -258,7 +258,14 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
     objects.extend(linker);
     if !builder::up_to_date(opts, &image, &[], &cmd, &objects) {
         ui::status("Linking", &image.display().to_string());
-        builder::run_step(&image, &[], &cmd, opts, builder::Step::Link(None))?;
+        builder::run_step(
+            &image,
+            &[],
+            &cmd,
+            opts,
+            builder::Step::Link(None),
+            Some(&objects),
+        )?;
     }
     for output in &board.outputs {
         let converted = image.with_extension(&output.extension);
@@ -273,9 +280,17 @@ fn build_board(project: &Project, board: &Board, opts: &Options) -> Result<PathB
             path_string(&image),
             path_string(&converted),
         ];
-        if !builder::up_to_date(opts, &converted, &[], &cmd, std::slice::from_ref(&image)) {
+        let inputs = std::slice::from_ref(&image);
+        if !builder::up_to_date(opts, &converted, &[], &cmd, inputs) {
             ui::status("Converting", &converted.display().to_string());
-            builder::run_step(&converted, &[], &cmd, opts, builder::Step::Link(None))?;
+            builder::run_step(
+                &converted,
+                &[],
+                &cmd,
+                opts,
+                builder::Step::Link(None),
+                Some(inputs),
+            )?;
         }
     }
     ui::status("Built", &image.display().to_string());
@@ -389,7 +404,7 @@ fn compile(
     if raw_clang {
         opts.explain_rebuild(object, "raw assembly has no dependency file");
         ui::status("Compiling", &source.display().to_string());
-        builder::run_step(object, &[], &cmd, opts, builder::Step::Compile)?;
+        builder::run_step(object, &[], &cmd, opts, builder::Step::Compile, Some(&[]))?;
         return Ok(Vec::new());
     }
     let additional = std::slice::from_ref(&depfile);
@@ -410,7 +425,7 @@ fn compile(
         _ => {}
     }
     ui::status("Compiling", &source.display().to_string());
-    builder::run_step(object, additional, &cmd, opts, builder::Step::Compile)?;
+    builder::run_step(object, additional, &cmd, opts, builder::Step::Compile, None)?;
     depfile::read(&depfile).map_err(|e| format!("cannot read {}: {e}", depfile.display()))
 }
 

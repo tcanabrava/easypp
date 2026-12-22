@@ -112,6 +112,7 @@ fn compiler_job(
         cmd: cmd.into_iter().map(Into::into).collect(),
         stdout: false,
         track_auxiliary: false,
+        inputs: None,
     })
 }
 

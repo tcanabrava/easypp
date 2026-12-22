@@ -476,6 +476,7 @@ fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
         &s.additional_outputs,
         &s.cmd,
         &s.inputs,
+        &[],
         None,
     ) {
         if s.depfile
@@ -501,6 +502,7 @@ fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
         cmd: s.cmd.iter().map(Into::into).collect(),
         stdout: s.stdout,
         track_auxiliary: s.track_auxiliary,
+        inputs: Some(s.inputs.clone()),
     })
 }
 

@@ -884,6 +884,162 @@ fn relinks_when_a_parent_symlink_selects_an_older_sdk() {
     }
 }
 
+/// Moving a prepared tree into place keeps every pathname and the older
+/// timestamps of its files. No symlinks are involved.
+#[test]
+fn recompiles_and_relinks_when_an_sdk_tree_is_moved_into_place() {
+    let p = Project::temporary("sdk-replaced");
+    p.write(
+        "src/bin/app.c",
+        "#include <value.h>\n#include <stdio.h>\nint value(void);\n\
+         int main(void) { printf(\"%d %d\\n\", VALUE, value()); }\n",
+    );
+    for (sdk, header, archive) in [("sdk", "1", 2), ("next", "3", 4)] {
+        p.write(
+            &format!("{sdk}/include/value.h"),
+            &format!("#define VALUE {header}\n"),
+        );
+        external_archive(&p, &format!("{sdk}/lib"), archive);
+    }
+    // These only take effect when an earlier root starts to provide them.
+    p.write("fallback/include/value.h", "#define VALUE 5\n")
+        .write("empty/include/placeholder", "")
+        .write("later/include/value.h", "#define VALUE 6\n");
+    external_archive(&p, "fallback/lib", 7);
+    external_archive(&p, "empty/lib", 0);
+    p.remove("empty/lib/libexternal.a");
+    external_archive(&p, "later/lib", 8);
+    let run = |cppflags: &str, ldflags: &str| {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("CPPFLAGS", cppflags)
+            .env("LDFLAGS", ldflags)
+            .args(["run", "--release"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        out
+    };
+    let swap = |from: &str, to: &str, aside: &str| {
+        fs::rename(p.dir.join(from), p.dir.join(aside)).unwrap();
+        fs::rename(p.dir.join(to), p.dir.join(from)).unwrap();
+    };
+    let header = ("-Isdk/include", "-Lfallback/lib -lexternal");
+    assert_eq!(run(header.0, header.1).stdout, b"1 7\n");
+    swap("sdk", "next", "previous");
+    let out = run(header.0, header.1);
+    assert_eq!(out.stdout, b"3 7\n", "{}", text(&out));
+    assert!(!text(&run(header.0, header.1)).contains("Compiling"));
+    swap("sdk", "previous", "next");
+
+    let archive = ("-Ifallback/include", "-Lsdk/lib -lexternal");
+    assert_eq!(run(archive.0, archive.1).stdout, b"5 2\n");
+    swap("sdk", "next", "previous");
+    let out = run(archive.0, archive.1);
+    assert_eq!(out.stdout, b"5 4\n", "{}", text(&out));
+    assert!(text(&out).contains("Linking"), "{}", text(&out));
+    assert!(!text(&out).contains("Compiling"), "{}", text(&out));
+    assert!(!text(&run(archive.0, archive.1)).contains("Linking"));
+
+    // An earlier search root that held no candidate is replaced by one that does.
+    let shadow = (
+        "-Iempty/include -Ilater/include",
+        "-Lempty/lib -Llater/lib -lexternal",
+    );
+    assert_eq!(run(shadow.0, shadow.1).stdout, b"6 8\n");
+    swap("empty", "fallback", "spare");
+    let out = run(shadow.0, shadow.1);
+    assert_eq!(out.stdout, b"5 7\n", "{}", text(&out));
+    assert!(!text(&run(shadow.0, shadow.1)).contains("Compiling"));
+}
+
+/// Creating the target of a dangling header link changes neither the link
+/// nor any directory on its path. This also applies to top-level names.
+#[cfg(unix)]
+#[test]
+fn a_dangling_header_link_in_an_earlier_root_selects_its_new_target() {
+    use std::os::unix::fs::symlink;
+    for cc in ["clang", "gcc"].into_iter().filter(|cc| have(cc)) {
+        for name in ["pkg/value.h", "value.h"] {
+            let p = Project::temporary("dangling-header");
+            p.write(
+                "src/bin/main.c",
+                &format!(
+                    "#include <{name}>\n#include <stdio.h>\n\
+                     int main(void) {{ printf(\"%d\\n\", VALUE); }}\n"
+                ),
+            )
+            .write(&format!("fallback/{name}"), "#define VALUE 11\n");
+            let link = p.dir.join("first").join(name);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            let target = p.dir.join("optional.h");
+            symlink(&target, &link).unwrap();
+            let run = || {
+                let out = Command::new(easypp())
+                    .current_dir(&p.dir)
+                    .env("CC", cc)
+                    .env("CPPFLAGS", "-Ifirst -Ifallback")
+                    .env("CCACHE_DISABLE", "1")
+                    .args(["run", "--release"])
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{}", text(&out));
+                out
+            };
+            assert_eq!(run().stdout, b"11\n", "{cc} {name}");
+            assert!(!text(&run()).contains("Compiling"), "{cc} {name}");
+            p.write("optional.h", "#define VALUE 42\n");
+            let out = run();
+            assert_eq!(out.stdout, b"42\n", "{cc} {name}: {}", text(&out));
+            assert!(!text(&run()).contains("Compiling"), "{cc} {name}");
+        }
+    }
+}
+
+/// `CC='cc -Lsdk/lib'` is a supported fixed driver argument. The archive it
+/// selects must be tracked exactly like one selected through LDFLAGS.
+#[test]
+fn fixed_driver_library_paths_track_the_selected_archive() {
+    for cc in ["clang", "gcc"].into_iter().filter(|cc| have(cc)) {
+        let p = Project::temporary("driver-search");
+        p.write(
+            "src/bin/app.c",
+            "#include <stdio.h>\nint value(void);\nint main(void) { printf(\"%d\\n\", value()); }\n",
+        );
+        external_archive(&p, "sdk/lib", 11);
+        external_archive(&p, "next", 42);
+        let driver = if cc == "clang" {
+            "clang -Lsdk/lib -Qunused-arguments"
+        } else {
+            "gcc -Lsdk/lib"
+        };
+        let run = || {
+            let out = Command::new(easypp())
+                .current_dir(&p.dir)
+                .env("CC", driver)
+                .env("LDFLAGS", "-lexternal")
+                .env("CCACHE_DISABLE", "1")
+                .args(["run", "--release"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+            out
+        };
+        assert_eq!(run().stdout, b"11\n", "{cc}");
+        assert!(!text(&run()).contains("Linking"), "{cc}");
+        fs::copy(
+            p.dir.join("next/libexternal.a"),
+            p.dir.join("sdk/lib/libexternal.a"),
+        )
+        .unwrap();
+        let out = run();
+        assert_eq!(out.stdout, b"42\n", "{cc}: {}", text(&out));
+        assert!(text(&out).contains("Linking"), "{cc}: {}", text(&out));
+        assert!(!text(&out).contains("Compiling"), "{cc}: {}", text(&out));
+        assert!(!text(&run()).contains("Linking"), "{cc}");
+    }
+}
+
 #[test]
 fn escaped_depfile_paths_stay_incremental() {
     let p = Project::temporary("escaped-depfile");

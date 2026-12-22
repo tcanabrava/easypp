@@ -18,6 +18,9 @@ pub(super) struct Job {
     pub(super) cmd: Vec<OsString>,
     pub(super) stdout: bool,
     pub(super) track_auxiliary: bool,
+    /// The inputs given to the freshness check, or `None` for a compiler,
+    /// whose inputs are in the depfile it writes.
+    pub(super) inputs: Option<Vec<PathBuf>>,
 }
 
 pub(super) fn run_jobs(
@@ -111,7 +114,7 @@ impl<'a> JobRunner<'a> {
         if job.track_auxiliary {
             record_auxiliary(&job.output, &job.additional_outputs)?;
         }
-        invocation.record(&job.output, &job.additional_outputs)?;
+        invocation.record(&job.output, &job.additional_outputs, job.inputs.as_deref())?;
         Ok(true)
     }
 

@@ -418,6 +418,8 @@ fn link(
 ) -> Result<bool, String> {
     let opts = plan.opts;
     let project = plan.project;
+    // Fixed driver arguments, such as `CC='gcc -Lsdk/lib'`, also search for libraries.
+    let driver_end = cmd.len();
     cmd.extend(inputs.iter().map(|path| path_str(path)));
     let start = inputs.len();
     inputs.extend(plan.linked_libraries(build));
@@ -433,7 +435,12 @@ fn link(
     }
     cmd.extend_from_slice(&build.link_flags);
     let external_start = inputs.len();
-    let tracked = easypp_deps::system::link_inputs(&cmd[flags_start..], opts.cross.is_none())
+    let searched: Vec<_> = cmd[1..driver_end]
+        .iter()
+        .chain(&cmd[flags_start..])
+        .cloned()
+        .collect();
+    let tracked = easypp_deps::system::link_inputs(&searched, opts.cross.is_none())
         .map(|files| inputs.extend(files));
     if let LinkKind::Program(runtime) = &kind {
         if let Some(runtime) = runtime {
@@ -465,7 +472,7 @@ fn link(
         LinkKind::Program(_) => &[],
     };
     let needed =
-        check_freshness(opts, output, additional, &cmd, &inputs, None).is_none_or(|started| {
+        check_freshness(opts, output, additional, &cmd, &inputs, &[], None).is_none_or(|started| {
             if let Err(script) = tracked {
                 opts.explain_rebuild(
                     output,
@@ -491,6 +498,7 @@ fn link(
             &cmd,
             opts,
             Step::Link(Some((project, build))),
+            Some(&inputs),
         )?;
     }
     // Check cached outputs too. The SDK library can change independently
@@ -592,7 +600,7 @@ fn link_cuda_device_code(
     let needed = !up_to_date(opts, &output, &[], &cmd, &inputs);
     if needed {
         ui::status("Device linking", &target.name);
-        run_step(&output, &[], &cmd, opts, Step::Link(None))?;
+        run_step(&output, &[], &cmd, opts, Step::Link(None), Some(&inputs))?;
     }
     Ok((output, needed))
 }
@@ -876,6 +884,7 @@ pub fn run_step(
     cmd: &[String],
     opts: &Options,
     step: Step<'_>,
+    inputs: Option<&[PathBuf]>,
 ) -> Result<(), String> {
     let invocation = Invocation::start(cmd);
     let out = run_command(
@@ -903,13 +912,14 @@ pub fn run_step(
             output.display()
         ));
     }
-    invocation.record(output, additional_outputs)
+    invocation.record(output, additional_outputs, inputs)
 }
 
 /// Publish a byte-for-byte copy using the same output and stamp checks as other steps.
 pub fn copy_output(opts: &Options, source: &Path, output: &Path) -> Result<(), String> {
     let cmd = [OsStr::new("copy"), source.as_os_str()];
-    if up_to_date(opts, output, &[], &cmd, &[source.to_path_buf()]) {
+    let inputs = [source.to_path_buf()];
+    if up_to_date(opts, output, &[], &cmd, &inputs) {
         return Ok(());
     }
     ui::status("Copying", &output.display().to_string());
@@ -923,7 +933,7 @@ pub fn copy_output(opts: &Options, source: &Path, output: &Path) -> Result<(), S
             output.display()
         )
     })?;
-    invocation.record(output, &[])
+    invocation.record(output, &[], Some(&inputs))
 }
 
 fn print_diagnostics(out: &Output, capture_stdout: bool) {
@@ -1151,9 +1161,17 @@ impl<'a> Invocation<'a> {
         }
     }
 
-    fn record(self, output: &Path, additional_outputs: &[PathBuf]) -> Result<(), String> {
+    /// `inputs` must match the list later passed to the freshness check.
+    /// `None` reads a compiler's inputs from the depfile in `additional_outputs`.
+    fn record(
+        self,
+        output: &Path,
+        additional_outputs: &[PathBuf],
+        inputs: Option<&[PathBuf]>,
+    ) -> Result<(), String> {
         let state = output_state(output, additional_outputs)
             .map_err(|e| format!("`{}` {e}", self.program.to_string_lossy()))?;
+        let identities = recorded_identities(inputs, additional_outputs);
         // A header edited during compilation can be older than the object.
         let started = self
             .started
@@ -1163,7 +1181,7 @@ impl<'a> Invocation<'a> {
         let path = stamp_path(output);
         generated::publish(
             &path,
-            &format!("{state:016x} {started}\n{}", self.stamp),
+            &format!("{state:016x} {started} {identities:016x}\n{}", self.stamp),
             true,
         )
         .map_err(|e| format!("cannot record command stamp {}: {e}", path.display()))
@@ -1200,16 +1218,82 @@ fn output_state(output: &Path, additional: &[PathBuf]) -> Result<u64, String> {
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
+    observe(p).map(|(time, _)| time)
+}
+
+#[cfg(unix)]
+type FileId = (u64, u64);
+#[cfg(not(unix))]
+type FileId = ();
+
+fn file_id(path: &Path, meta: &fs::Metadata) -> Option<FileId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((generated::cache_device(path, meta.dev()), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, meta);
+        None
+    }
+}
+
+/// The input time and the file a path currently selects, following symlinks.
+fn observe(p: &Path) -> Option<(SystemTime, Option<FileId>)> {
     let (meta, changed) = process::input_metadata(p).ok()?;
+    let id = file_id(p, &meta);
     // The test runner hard-links shared libraries, changing their ctime.
     // Generated inputs still need ctime when a generator preserves mtime.
     if p.starts_with(easypp_core::layout::BUILD_DIR)
         && p.parent().is_some_and(|dir| dir.ends_with("lib"))
         && p.extension().is_some_and(|ext| ext == "so")
     {
-        meta.modified().ok()
+        Some((meta.modified().ok()?, id))
     } else {
-        Some(changed)
+        Some((changed, id))
+    }
+}
+
+/// Generated files and directories appear or get replaced while the build
+/// runs, and their timestamps already show it.
+fn in_build_tree(path: &Path, build_tree: Option<&Path>) -> bool {
+    path.strip_prefix(".")
+        .unwrap_or(path)
+        .starts_with(easypp_core::layout::BUILD_DIR)
+        || build_tree.is_some_and(|tree| path.starts_with(tree))
+}
+
+fn build_tree() -> Option<PathBuf> {
+    std::env::current_dir()
+        .map(|dir| dir.join(easypp_core::layout::BUILD_DIR))
+        .ok()
+}
+
+/// Moving a prepared SDK tree into place keeps every pathname and the older
+/// timestamps of the files inside it. Record which files the inputs outside
+/// the build tree selected, so a replacement is visible on the next check.
+fn input_identities(inputs: &[PathBuf], mut identity: impl FnMut(&Path) -> Option<FileId>) -> u64 {
+    let tree = build_tree();
+    let mut hash = DefaultHasher::new();
+    for path in inputs {
+        if !in_build_tree(path, tree.as_deref()) {
+            path.hash(&mut hash);
+            identity(path).hash(&mut hash);
+        }
+    }
+    hash.finish()
+}
+
+fn recorded_identities(inputs: Option<&[PathBuf]>, additional: &[PathBuf]) -> u64 {
+    let identity = |path: &Path| observe(path).and_then(|(_, id)| id);
+    match inputs {
+        Some(inputs) => input_identities(inputs, identity),
+        // Compilers report their inputs in the depfile they just wrote.
+        None => additional
+            .first()
+            .and_then(|depfile| easypp_core::depfile::read(depfile).ok())
+            .map_or(0, |inputs| input_identities(&inputs, identity)),
     }
 }
 
@@ -1218,6 +1302,7 @@ fn command_stamp(cmd: &[impl AsRef<OsStr>]) -> String {
 }
 
 const MISSING_SEARCH_DIRS: &str = "missing-search-dirs=";
+const SEARCH_DIRS: &str = "search-dirs=";
 
 fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
     // Keep existing stamps for plain UTF-8 commands, and escape any native
@@ -1241,36 +1326,42 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
         stamp.push_str(&format!("\nresponses={:016x}", hash.finish()));
     }
     // Deleting a whole search root leaves no changed directory to compare
-    // with the previous run, so record which roots were missing. Generated
-    // directories in the build tree, such as moc's own output directory,
-    // appear while the build runs.
+    // with the previous run, so record which roots were missing. Replacing
+    // one with an older tree keeps its timestamps, so record which directory
+    // each root selected. Generated directories in the build tree, such as
+    // moc's own output directory, appear while the build runs.
     let args: Vec<_> = cmd[1..]
         .iter()
         .map(|arg| arg.as_ref().to_string_lossy().into_owned())
         .collect();
-    let build_tree = std::env::current_dir()
-        .map(|dir| dir.join(easypp_core::layout::BUILD_DIR))
-        .ok();
+    let tree = build_tree();
     let roots = crate::cache::include_dirs(&args, None);
     if let Some(hash) = crate::cache::forced_include_stamp(&args, &roots) {
         stamp.push_str(&format!("\nforced-includes={hash:016x}"));
     }
-    let missing: Vec<_> = roots
-        .into_iter()
-        .filter(|dir| {
-            !dir.strip_prefix(".")
-                .unwrap_or(dir)
-                .starts_with(easypp_core::layout::BUILD_DIR)
-                && !build_tree
-                    .as_ref()
-                    .is_some_and(|tree| dir.starts_with(tree))
-                && matches!(dir.try_exists(), Ok(false))
-        })
-        .collect();
+    let mut missing = Vec::new();
+    let mut existing = DefaultHasher::new();
+    let mut any = false;
+    for dir in roots
+        .iter()
+        .filter(|dir| !in_build_tree(dir, tree.as_deref()))
+    {
+        match fs::metadata(dir) {
+            Ok(meta) => {
+                any = true;
+                (dir, file_id(dir, &meta)).hash(&mut existing);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(dir),
+            Err(_) => {}
+        }
+    }
     if !missing.is_empty() {
         let mut hash = DefaultHasher::new();
         missing.hash(&mut hash);
         stamp.push_str(&format!("\n{MISSING_SEARCH_DIRS}{:016x}", hash.finish()));
+    }
+    if any && cfg!(unix) {
+        stamp.push_str(&format!("\n{SEARCH_DIRS}{:016x}", existing.finish()));
     }
     stamp
 }
@@ -1282,7 +1373,7 @@ pub fn up_to_date(
     cmd: &[impl AsRef<OsStr>],
     inputs: &[PathBuf],
 ) -> bool {
-    check_freshness(opts, output, additional, cmd, inputs, None).is_some()
+    check_freshness(opts, output, additional, cmd, inputs, &[], None).is_some()
 }
 
 /// Reuse input observations while planning ordinary compilation. Code
@@ -1292,15 +1383,18 @@ pub struct Freshness<'a> {
     project: Option<&'a Project>,
     include_times: crate::cache::IncludeTimes,
     programs: HashMap<OsString, String>,
-    inputs: HashMap<PathBuf, Option<SystemTime>>,
+    inputs: HashMap<PathBuf, Option<(SystemTime, Option<FileId>)>>,
 }
 
-fn check_freshness<'a>(
+/// Check timestamps for `inputs` and `untracked`, and also which files
+/// `inputs` selected when the command last ran.
+fn check_freshness(
     opts: &Options,
     output: &Path,
     additional: &[PathBuf],
     cmd: &[impl AsRef<OsStr>],
-    inputs: impl IntoIterator<Item = &'a PathBuf>,
+    inputs: &[PathBuf],
+    untracked: &[PathBuf],
     mut cache: Option<&mut Freshness>,
 ) -> Option<SystemTime> {
     let Ok(state) = output_state(output, additional) else {
@@ -1313,11 +1407,13 @@ fn check_freshness<'a>(
     };
     let parse_stamp = || {
         let (header, command) = recorded.split_once('\n')?;
-        let (state, nanos) = header.split_once(' ')?;
+        let (state, rest) = header.split_once(' ')?;
+        let (nanos, identities) = rest.split_once(' ')?;
         let started = UNIX_EPOCH.checked_add(Duration::from_nanos(nanos.parse().ok()?))?;
-        Some((state, started, command))
+        let identities = u64::from_str_radix(identities, 16).ok()?;
+        Some((state, started, identities, command))
     };
-    let Some((saved, started, recorded)) = parse_stamp() else {
+    let Some((saved, started, identities, recorded)) = parse_stamp() else {
         opts.explain_rebuild(output, "invalid command stamp");
         return None;
     };
@@ -1363,12 +1459,15 @@ fn check_freshness<'a>(
                         let mut hash = DefaultHasher::new();
                         stamp
                             .lines()
-                            .filter(|line| !line.starts_with(MISSING_SEARCH_DIRS))
+                            .filter(|line| {
+                                !line.starts_with(MISSING_SEARCH_DIRS)
+                                    && !line.starts_with(SEARCH_DIRS)
+                            })
                             .for_each(|line| line.hash(&mut hash));
                         hash.finish()
                     };
                     if other(recorded) == other(&stamp) {
-                        "include search directory created or removed"
+                        "include search directory created, removed or replaced"
                     } else {
                         "command changed"
                     }
@@ -1379,19 +1478,23 @@ fn check_freshness<'a>(
         return None;
     }
     // A generator can deliberately preserve an older output timestamp.
-    for path in inputs {
-        let modified = match &mut cache {
-            None => mtime(path),
-            Some(cache) => cache.modified(path),
-        };
-        match modified {
-            Some(time) if time <= started => continue,
+    let mut observe = |path: &Path| match &mut cache {
+        None => observe(path),
+        Some(cache) => cache.observe(path),
+    };
+    for path in inputs.iter().chain(untracked) {
+        match observe(path) {
+            Some((time, _)) if time <= started => continue,
             Some(_) => opts.explain_rebuild(output, format_args!("newer input {}", path.display())),
             None => opts.explain_rebuild(
                 output,
                 format_args!("missing or inaccessible input {}", path.display()),
             ),
         }
+        return None;
+    }
+    if input_identities(inputs, |path| observe(path).and_then(|(_, id)| id)) != identities {
+        opts.explain_rebuild(output, "an input was replaced by another file");
         return None;
     }
     Some(started)
@@ -1446,9 +1549,15 @@ impl<'a> Freshness<'a> {
     ) -> bool {
         // Check timestamps for every dependency, but only scan depfile inputs
         // for quoted includes. A compiled module is not a source file.
-        let all_inputs = inputs.iter().chain(module_inputs);
-        let Some(cutoff) = check_freshness(opts, output, additional, cmd, all_inputs, Some(self))
-        else {
+        let Some(cutoff) = check_freshness(
+            opts,
+            output,
+            additional,
+            cmd,
+            inputs,
+            module_inputs,
+            Some(self),
+        ) else {
             return false;
         };
         // A depfile cannot name a header that did not exist last time.
@@ -1523,12 +1632,16 @@ impl<'a> Freshness<'a> {
     }
 
     fn modified(&mut self, path: &Path) -> Option<SystemTime> {
-        if let Some(time) = self.inputs.get(path) {
-            return *time;
+        self.observe(path).map(|(time, _)| time)
+    }
+
+    fn observe(&mut self, path: &Path) -> Option<(SystemTime, Option<FileId>)> {
+        if let Some(seen) = self.inputs.get(path) {
+            return *seen;
         }
-        let time = mtime(path);
-        self.inputs.insert(path.to_path_buf(), time);
-        time
+        let seen = observe(path);
+        self.inputs.insert(path.to_path_buf(), seen);
+        seen
     }
 }
 

@@ -661,6 +661,8 @@ CXX="zig c++ $@"
 
 `CC` and `CXX` accept an executable followed by fixed arguments. Easypp
 appends its compiler and linker arguments, so a trailing `$@` is optional.
+Library search options among the fixed arguments, as in `CC="gcc -Lsdk/lib"`,
+are tracked for relinking like those in `LDFLAGS`.
 To select the settings from a separate file for one build, run
 `easypp build --env zig.env --release`.
 
@@ -795,7 +797,9 @@ writes the runner into the CMake build tree, so re-export after adding tests.
 - If the compiler recorded `fallback/pkg/value.h` with `-Ifirst -Ifallback`,
   adding `first/pkg/value.h` can change the result. Easypp checks for the
   same relative path under other explicit search roots when deciding whether
-  to recompile or repeat macro include discovery. This also covers headers
+  to recompile or repeat macro include discovery. It checks the candidate
+  itself too, so a dangling `first/pkg/value.h` link is noticed when its
+  target is created elsewhere. This also covers headers
   selected by macros and external headers. A quoted macro include can
   originate in a source file or in another header. Easypp checks the
   directories of both. For `-include` and `-imacros` (also spelled
@@ -816,6 +820,12 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   reached through other links. For example, if `sdk/stable` points to
   `current`, replacing `sdk/current` can trigger recompilation or relinking
   even when the new SDK files are older.
+- On Unix, Easypp also records which file each input outside `build/`
+  selected (its device and inode), and which directory each explicit include
+  search root selected. Moving a prepared tree into place, as in
+  `mv sdk previous && mv next sdk`, therefore triggers recompilation or
+  relinking even though every path stays the same and the new files are
+  older. On Windows, these checks use timestamps only.
 - If you suspect a stale result after changing implicit toolchain search paths
   or replacing a sysroot, run `easypp clean`. This can also be necessary when
   an optional nested header has no matching path in the previous depfile and

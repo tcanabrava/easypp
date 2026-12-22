@@ -175,6 +175,8 @@ fn component_changed(root: &Path, subdir: &Path, mut changed: impl FnMut(&Path) 
 /// a macro, a driver option or an SDK header. Check the same suffix in
 /// other explicit search roots without walking their directory trees.
 /// A quoted macro include can originate in any header in the depfile.
+/// Check the candidate itself too: a dangling symlink becomes usable when
+/// its target appears elsewhere, leaving every directory on the path unchanged.
 pub(crate) fn shadowing_header<'a>(
     inputs: impl Iterator<Item = &'a Path> + Clone,
     roots: &[PathBuf],
@@ -195,12 +197,9 @@ pub(crate) fn shadowing_header<'a>(
             let Ok(relative) = input.strip_prefix(without_dot(origin)) else {
                 continue;
             };
-            let Some(parent) = relative
-                .parent()
-                .filter(|dir| dir.is_relative() && !dir.as_os_str().is_empty())
-            else {
+            if !relative.is_relative() || relative.as_os_str().is_empty() {
                 continue;
-            };
+            }
             let local = local.get_or_insert_with(|| {
                 let mut seen = HashSet::new();
                 inputs
@@ -214,7 +213,7 @@ pub(crate) fn shadowing_header<'a>(
                 .map(PathBuf::as_path)
                 .chain(local.iter().copied())
             {
-                if root == origin || !component_changed(root, parent, &mut changed) {
+                if root == origin || !component_changed(root, relative, &mut changed) {
                     continue;
                 }
                 let candidate = root.join(relative);
