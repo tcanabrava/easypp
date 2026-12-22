@@ -763,7 +763,9 @@ fn generator_arguments_preserve_non_utf8_project_paths() {
         return;
     }
     let mut project = Project::temporary("generator-native-path");
-    project.dir.push(OsStr::from_bytes(b"checkout-\xff"));
+    project
+        .dir
+        .set_file_name(OsStr::from_bytes(b"checkout-\xff"));
     project.write("src/bin/demo.cpp", "int main() {}\n").write(
         "easypp/generate.py",
         r#"import json

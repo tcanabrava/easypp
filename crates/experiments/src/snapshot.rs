@@ -626,4 +626,7 @@ fn array_verification_reuses_only_an_unchanged_tree() {
     fs::remove_file(&input).unwrap();
     symlink(work.join("a"), &input).unwrap();
     assert!(check(&mut entries).is_err());
+
+    storage::unseal(&source).unwrap();
+    dir.close().unwrap();
 }
