@@ -87,6 +87,12 @@ schemas trigger regeneration. Libraries can expose bindings through a regular
 public header. Native builds and CMake exports both support generation and
 install the generated headers and runtime dependency metadata.
 
+Start from an example with `easypp new --example default/protobuf/weather-report`.
+The [weather report](https://github.com/tcanabrava/easypp-examples/tree/main/default/protobuf/weather-report)
+uses C++, the [sensor log](https://github.com/tcanabrava/easypp-examples/tree/main/default/protobuf/sensor-log)
+uses C, and the [thermostat](https://github.com/tcanabrava/easypp-examples/tree/main/networking/grpc/thermostat)
+has a gRPC server and client.
+
 ### SOAP bindings
 
 Put a local WSDL and its schemas in the folder for the program or library

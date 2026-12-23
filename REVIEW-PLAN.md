@@ -8,7 +8,7 @@ follow once the maintainer lifts the hold.
 | --- | --- |
 | Last reviewed code and CI | `review/1.0-native-qualification` at `f7236d4` |
 | Last verified hosted baseline | [`f7236d4` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51340714425) |
-| Development version and [example pin](catalog.rev) | `0.1.0` · [`182132a`](https://github.com/tcanabrava/easypp-examples/tree/182132aec68c44ee619b841c0edb7ac09ffe93e5) |
+| Development version and [example pin](catalog.rev) | `0.1.0` · [`ec77aa1`](https://github.com/tcanabrava/easypp-examples/tree/ec77aa19b36fc720b9e2a6611c97a09634b3b7de) |
 
 Use this file for current status. Keep detailed reproductions and historical
 measurements in the [original plan](docs/1.0-plan.md). See the [code map](CODEMAP.md)
@@ -106,10 +106,9 @@ for stable behavior.
 - [x] **MEDIUM · Package command scope.** The maintainer chose to ship `easypp package`
   as experimental. The help and [documentation](docs/build.md#packages-experimental)
   say so. Its `.deb` files still declare no dependencies.
-- [ ] **MEDIUM · Protocol Buffers examples.** Three projects are on the
-  `protobuf-examples` branch of the example catalog. Once they are on its `main`,
-  update [catalog.rev](catalog.rev) and link them from the
-  [guide](docs/build.md#protocol-buffers-and-grpc).
+- [x] **MEDIUM · Protocol Buffers examples.** The catalog at `ec77aa1` adds C++, C and
+  gRPC projects, linked from the [guide](docs/build.md#protocol-buffers-and-grpc).
+  They pass with Clang, GCC and CMake exports on Linux.
 
 ## Development checks completed
 
