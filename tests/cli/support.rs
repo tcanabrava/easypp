@@ -226,10 +226,30 @@ pub(super) fn text(out: &Output) -> String {
 }
 
 pub(super) fn have(tool: &str) -> bool {
-    Command::new(tool)
+    let found = Command::new(tool)
         .arg("--version")
         .output()
-        .is_ok_and(|o| o.status.success())
+        .is_ok_and(|o| o.status.success());
+    found || unavailable(tool)
+}
+
+/// Look up a tool that does not accept `--version`.
+pub(super) fn in_path(tool: &str) -> bool {
+    easypp_core::process::in_path(tool) || unavailable(tool)
+}
+
+/// Record a missing prerequisite. The test may then skip and still pass.
+pub(super) fn unavailable(name: &str) -> bool {
+    note(&format!("{name} is unavailable"));
+    false
+}
+
+/// Write to the log even when the test passes and its output is captured.
+pub(super) fn note(message: &str) {
+    use std::io::Write;
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("test");
+    let _ = writeln!(std::io::stderr(), "note: {test}: {message}");
 }
 
 /// Find the real tool, skipping compiler cache masquerade symlinks.

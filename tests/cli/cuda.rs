@@ -117,7 +117,6 @@ fn cuda_builds_a_library_and_rebuilds_when_a_header_changes() {
     use std::os::unix::fs::PermissionsExt;
 
     if !have("nvcc") {
-        eprintln!("Skipping CUDA smoke test: nvcc is not on PATH");
         return;
     }
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cuda");

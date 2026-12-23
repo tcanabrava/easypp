@@ -903,6 +903,7 @@ fn kernel_generators_feed_single_file_and_directory_modules() {
         .join("build/Makefile")
         .is_file()
     {
+        unavailable("a build tree for the running kernel");
         return;
     }
     let p = Project::temporary("kernel-generator");

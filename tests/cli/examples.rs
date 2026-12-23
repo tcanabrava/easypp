@@ -167,9 +167,9 @@ fn examples_build_and_pass_their_tests() {
                 .join(String::from_utf8_lossy(&release.stdout).trim())
                 .join("build/Makefile");
             if !have("make") || !headers.is_file() {
-                eprintln!(
+                note(&format!(
                     "Checking only the user-space targets in {name}; kernel build tools or headers are missing"
-                );
+                ));
                 project.remove("src/kernel-module");
                 removed_target = true;
             }
@@ -177,9 +177,9 @@ fn examples_build_and_pass_their_tests() {
         if project.exists("src/firmware")
             && !(have("arm-none-eabi-gcc") && have("arm-none-eabi-g++"))
         {
-            eprintln!(
+            note(&format!(
                 "Checking only the host targets in {name}; the bare-metal toolchain is missing"
-            );
+            ));
             project.remove("src/firmware");
             removed_target = true;
         }
@@ -194,7 +194,9 @@ fn examples_build_and_pass_their_tests() {
             .iter()
             .any(|dir| project.exists(dir))
         {
-            eprintln!("Skipping {name}; no host targets remain after removing unsupported targets");
+            note(&format!(
+                "Skipping {name}; no host targets remain after removing unsupported targets"
+            ));
             continue;
         }
         let mut commands = vec![vec!["build", "-j4"], vec!["test", "-j4"]];
@@ -209,7 +211,9 @@ fn examples_build_and_pass_their_tests() {
                 _ => panic!("unknown package example provider {provider}"),
             };
             if !available {
-                eprintln!("Skipping {name} because {provider} is unavailable");
+                note(&format!(
+                    "Skipping {name} because {provider} is unavailable"
+                ));
                 continue;
             }
             let first = if provider == "mxe" {

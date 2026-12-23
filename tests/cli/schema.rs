@@ -1,5 +1,4 @@
 use super::support::*;
-use easypp_core::process::in_path;
 
 const COMMON: &str = "syntax = \"proto3\"; package weather; message Reading { int32 value = 1; }\n";
 const FORECAST: &str = r#"
@@ -182,6 +181,7 @@ fn package(name: &str) -> bool {
         .args(["--exists", name])
         .status()
         .is_ok_and(|status| status.success())
+        || unavailable(name)
 }
 
 fn export_and_run(p: &Project, executable: &str) -> bool {

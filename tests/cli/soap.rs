@@ -1,5 +1,4 @@
 use super::support::*;
-use easypp_core::process::in_path;
 
 const WSDL: &str = include_str!("../fixtures/soap/weather.wsdl");
 const XSD: &str = include_str!("../fixtures/soap/weather.xsd");
