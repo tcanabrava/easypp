@@ -107,20 +107,27 @@ fn ar_members(deb: &[u8]) -> Vec<(String, Vec<u8>)> {
 #[test]
 fn packages_the_staged_installation_with_checksums() {
     let project = demo("package");
-    project.ok(&[
-        "package",
-        "--format",
-        "tar.zst",
-        "--format",
-        "zip",
-        "--format",
-        "deb",
-        "--format",
-        "deb",
-        "--release",
-        "--linkage",
-        "shared",
-    ]);
+    // Neither the builder's account nor its umask may reach the packages.
+    let out = Command::new("sh")
+        .args(["-c", "umask 077; exec \"$0\" \"$@\"", easypp()])
+        .args([
+            "package",
+            "--format",
+            "tar.zst",
+            "--format",
+            "zip",
+            "--format",
+            "deb",
+            "--format",
+            "deb",
+            "--release",
+            "--linkage",
+            "shared",
+        ])
+        .current_dir(&project.dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
     let output = project.dir.join("build/packages");
     let mut written: Vec<_> = fs::read_dir(&output)
         .unwrap()
@@ -145,6 +152,16 @@ fn packages_the_staged_installation_with_checksums() {
     let tar = listing(&output, &["tar", "--zstd", "-tvf", "p-1.2.3.tar.zst"]);
     check_installed(&tar);
     assert!(tar.contains("-rwxr-xr-x"), "{tar}");
+    let check_owner_and_modes = |listing: &str| {
+        for line in listing.lines() {
+            assert!(line.contains(" 0/0 "), "{listing}");
+            assert!(
+                !line.starts_with('d') || line.starts_with("drwxr-xr-x "),
+                "{listing}"
+            );
+        }
+    };
+    check_owner_and_modes(&tar);
     let extracted = project.dir.join("extracted");
     fs::create_dir(&extracted).unwrap();
     listing(
@@ -172,6 +189,7 @@ fn packages_the_staged_installation_with_checksums() {
                 .any(|line| line.starts_with("-rwxr-xr-x") && line.ends_with("usr/bin/demo")),
             "{modes}"
         );
+        assert!(!modes.contains("drwx------"), "{modes}");
     }
 
     let deb = fs::read(output.join("p_1.2.3_amd64.deb")).unwrap();
@@ -201,7 +219,7 @@ fn packages_the_staged_installation_with_checksums() {
     }
     let data = listing(&project.dir, &["tar", "--zstd", "-tvf", "data.tar.zst"]);
     check_installed(&data);
-    assert!(data.lines().all(|line| line.contains(" 0/0 ")), "{data}");
+    check_owner_and_modes(&data);
 
     if have("dpkg-deb") {
         let info = listing(&output, &["dpkg-deb", "-I", "p_1.2.3_amd64.deb"]);

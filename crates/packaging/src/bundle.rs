@@ -72,7 +72,7 @@ pub fn run(
         let error = |e: io::Error| format!("cannot write {}: {e}", output.display());
         let mut out = File::create(&output).map_err(error)?;
         match format {
-            Format::TarZst => tar_zst(&mut out, &entries, false).map_err(error)?,
+            Format::TarZst => tar_zst(&mut out, &entries).map_err(error)?,
             Format::Zip => zip(&mut out, &entries).map_err(error)?,
             Format::Deb => deb(&mut out, &entries, &name, version, arch).map_err(error)?,
         }
@@ -106,7 +106,18 @@ fn archive_name(relative: &Path) -> String {
     format!("./{}", relative.display())
 }
 
-fn tar_zst(out: &mut impl Write, entries: &[Entry], root_owner: bool) -> io::Result<()> {
+/// Staged directories follow the builder's umask. Unpacking must not restrict
+/// shared directories such as /usr.
+fn mode(meta: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    if meta.is_dir() {
+        0o755
+    } else {
+        meta.permissions().mode() & 0o7777
+    }
+}
+
+fn tar_zst(out: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
     let mut encoder = zstd::Encoder::new(out, 3)?;
     encoder.include_checksum(true)?;
     let mut tar = tar::Builder::new(encoder);
@@ -115,10 +126,10 @@ fn tar_zst(out: &mut impl Write, entries: &[Entry], root_owner: bool) -> io::Res
         let meta = path.symlink_metadata()?;
         let mut header = tar::Header::new_gnu();
         header.set_metadata(&meta);
-        if root_owner {
-            header.set_uid(0);
-            header.set_gid(0);
-        }
+        // Extracting as root applies the recorded owner, even to /usr.
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_mode(mode(&meta));
         let name = archive_name(relative);
         if meta.is_dir() {
             header.set_entry_type(tar::EntryType::Directory);
@@ -138,13 +149,12 @@ fn tar_zst(out: &mut impl Write, entries: &[Entry], root_owner: bool) -> io::Res
 }
 
 fn zip(out: &mut (impl Write + io::Seek), entries: &[Entry]) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let mut zip = zip::ZipWriter::new(out);
     for (relative, path) in entries {
         let meta = path.symlink_metadata()?;
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
-            .unix_permissions(meta.permissions().mode() & 0o7777);
+            .unix_permissions(mode(&meta));
         let name = relative.to_string_lossy();
         if meta.is_dir() {
             zip.add_directory(name, options)?;
@@ -209,7 +219,7 @@ fn deb(
     let control_tar = zstd::encode_all(control_tar.as_slice(), 3)?;
 
     let mut data_tar = Vec::new();
-    tar_zst(&mut data_tar, entries, true)?;
+    tar_zst(&mut data_tar, entries)?;
 
     out.write_all(b"!<arch>\n")?;
     for (member, contents) in [
