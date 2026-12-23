@@ -1,0 +1,100 @@
+# Easypp 1.0 review tracker
+
+**Next check** — Verify hosted CI for the new native tests. GitHub listed no
+CI run for this review branch on 23 December. No 1.0 candidate has been qualified.
+
+| Last reviewed on 23 December 2026 | Revision |
+| --- | --- |
+| Last reviewed code and CI | `review/1.0-native-qualification` at `bb79e4a` |
+| Last verified hosted baseline | [`b66769f` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51153820957) |
+| Development version and [example pin](catalog.rev) | `0.1.0` · [`182132a`](https://github.com/tcanabrava/easypp-examples/tree/182132aec68c44ee619b841c0edb7ac09ffe93e5) |
+
+Use this file for current status. Keep detailed reproductions and historical
+measurements in the [original plan](docs/1.0-plan.md). See the [code map](CODEMAP.md)
+for source and test locations and the [compatibility contract](docs/compatibility.md)
+for stable behavior.
+
+## How to resume
+
+1. Check `git status -sb`, `git log -5 --oneline` and `catalog.rev`. Confirm
+   the branch and exact CI revision before carrying forward a result.
+2. Keep the CLI contract frozen. Work on a review branch, preserve local edits,
+   and follow [AGENTS.md](AGENTS.md). For a defect, reproduce it, add a failing
+   regression, fix the responsible layer and rerun the affected workflows.
+3. Update the relevant box with the commit, platform and evidence. Record
+   failures and the reason for any skip. Reopen checks affected by later changes.
+   The boxes below distinguish development checks from release qualification.
+
+## Open review work
+
+- [ ] **HIGH · Native toolchains.** Check [CI](.github/workflows/ci.yml) for
+  `bb79e4a` or a descendant containing both review commits. Record Apple Clang
+  on macOS ARM64 and MSYS2 UCRT64 GCC on Windows x64. Check the compiler log,
+  [native tests](tests/native_host.rs) and folder rollback tests. Verify missing
+  compilers, invalid C flags, absent output, selective header rebuilds and a
+  subsequent no-op build. A Windows Rust target check cannot qualify MSVC for C++.
+- [ ] **HIGH · Missing prerequisites.** Repeat the [negative CI checks](docs/1.0-plan.md#1-restore-confidence-in-ci)
+  on hosted runners. A missing required tool must fail the relevant job. Record
+  exactly which optional examples skipped and why.
+
+## Development checks completed
+
+- [x] **CI reliability.** The [catalog harness](tests/cli/examples.rs) checks
+  optional prerequisites before execution. Compiler and test errors containing
+  dependency-like messages fail the suite. Linux missing-tool checks ran locally.
+- [x] **Incremental builds.** Compared clean, edited and repeated builds with
+  GCC and Clang. Covered compiler wrappers, response files, header shadowing,
+  SDK directory replacement, indirect and dangling links, and library searches
+  in driver arguments. See [regressions](tests/cli/incremental.rs) and `b559aaa`.
+- [x] **Visibility and shared flags.** Tested static and shared installations
+  through native and CMake builds with independent CMake and pkg-config clients.
+  Keep discovery generic. The [consumer matrix](paper/eval/visibility/README.md)
+  and [Vinnie Falco follow-up](docs/review-follow-up.md#where-inference-stops)
+  document ABI conflicts, private flags and limits of automatic inference.
+- [x] **Installation and recovery.** Checked interrupted updates, concurrent
+  writers, local edits, relocation and uninstall. The [hosted baseline](docs/1.0-plan.md#3-check-the-boundaries-of-support)
+  also covered signed dylibs and recovery after a failed DLL update.
+- [x] **Automation and first use.** Checked [frozen reports](tests/cli/reports.rs),
+  grading outcomes, help, prefixes and completions. Generated all five completion
+  scripts. Interactive checks covered Bash and Zsh.
+- [x] **Native diagnostics.** `f27c5fb` fixed false readiness when C flags were
+  invalid or the compiler produced no output. `bb79e4a` added compiler reporting
+  to CI. On Linux, 523 release tests passed across the workspace, documentation
+  and ReFrame runs. Formatting, Clippy, the beginner walkthrough and installed
+  student, staging, grading, fresh-cache Conan and documentation checks passed.
+  Linux also type-checked the Windows Rust target with LLVM tools and MinGW
+  headers. This check did not run Windows binaries.
+
+## Qualify the Linux x86-64 candidate
+
+The [December rehearsal](docs/1.0-plan.md#linux-development-rehearsal-on-december-22-2026)
+used an earlier development archive. Use the [current release procedure](docs/releasing.md)
+and record the exact artifact in the [candidate record](docs/1.0-plan.md#candidate-record).
+
+- [ ] **Version and inputs.** Align workspace and internal dependency versions,
+  lockfile, release examples, docs and [EasyBuild recipe](packaging/easybuild/).
+  Verify the catalog commit is available, and compare locked Cargo metadata with
+  `easypp --version`.
+- [ ] **Build and CI.** Record the candidate commit, CI jobs, x86-64 musl
+  binary and archive SHA-256 values. Rerun the visibility matrix on both backends.
+- [ ] **Archive and upgrade.** Use the same archive on Arch Linux and Ubuntu
+  24.04 with Clang. Run [student, staging and grading](.github/scripts/installed-smoke.sh)
+  on both, plus fresh-cache Conan and documentation on Arch. Run the
+  [upgrade check](.github/scripts/upgrade-smoke.sh) against an identified baseline
+  on both. Label a development baseline explicitly.
+- [ ] **Classroom pilot.** Follow the [30-minute handout](docs/classroom-pilot.md)
+  with a student and instructor using the archive. Record time to first passing
+  test, interventions, confusing diagnostics, the result `42` and all four
+  grading outcomes from a separate checkout.
+- [ ] **Release decision.** Hold for a reproducible wrong build, data loss,
+  a broken stable workflow, a hidden required failure or an unverified archive.
+  After maintainer approval, the [tag workflow](.github/workflows/release.yml)
+  builds and publishes the assets. Verify public downloads and checksums, and
+  repeat artifact checks if the bytes differ.
+
+## Outside the 1.0 release scope
+
+- Keep macOS and Windows experimental. Repeat discovery, build and Slurm launch
+  on Iris and Aion before claiming stable HPC support.
+- Revisit unrelated global flags after the CLI freeze. Defer `easypp package`,
+  installers and new platform support.

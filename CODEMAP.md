@@ -1,12 +1,15 @@
 # easypp code map
 
+[Review tracker](REVIEW-PLAN.md) · [Compatibility contract](docs/compatibility.md) · [Development and test setup](docs/development.md)
+
 The root `easypp` crate parses commands and chooses when to discover, build,
 and launch a project. [Command definitions](src/cli.rs) · [Command dispatch](src/main.rs)
 
 ## Crate dependencies
 
 Each arrow points from a crate to a direct workspace dependency.
-Only Linux builds of the CLI depend on `easypp-hpc` and `easypp-experiments`.
+The CLI depends on `easypp-hpc` and `easypp-experiments` only on Linux.
+Their outgoing edges are Linux-only too.
 
 ```mermaid
 flowchart TD
@@ -45,12 +48,13 @@ flowchart TD
 
 ## From command to executable
 
-1. **Dispatch.** For a hosted build, `run` parses build options, finds the
-   project root, and selects the environment under the project lock. A native
+1. **Dispatch.** In [main.rs](src/main.rs), `run` and `run_action` parse options,
+   select targets and coordinate the project lock. [Invocation environment](src/invocation_env.rs)
+   loads `.env` and `--env` before toolchain detection. A native
    `run` releases the lock before starting Slurm so the build step can acquire
    it. Ranks with a prepared executable bypass the lock.
    `clean` and `fmt` take the same lock and skip compiler and dependency
-   discovery. [CLI dispatch](src/main.rs)
+   discovery.
 2. **Discovery.** The CLI prepares Git and local source dependencies before
    HPC discovery so Lmod can see the project's vendored headers. Native HPC
    builds apply pinned modules first. The CLI then checks the selected native
@@ -58,15 +62,19 @@ flowchart TD
    Lmod searches for remaining requirements using the same managed packages
    as the build. Without package overlays, the [header probe](crates/hpc/src/discovery.rs)
    and native build can share the [host snapshot](crates/deps/src/system/discovery.rs).
-   `project::load_selected` opens the project cache when enabled
-   and calls `discover`. The latter turns `src/libs`, `src/bin`, `src/tests`, and
+   [`project::load_selected`](crates/build/src/project.rs) handles
+   [project generators](crates/build/src/builder/generator_hook.rs) before
+   opening the optional discovery cache and calling `discover`. This turns
+   `src/libs`, `src/bin`, `src/tests`, and
    `src/thirdparty` into a `Project`, classifies includes as project or
-   system dependencies, and computes library order. [Project discovery](crates/build/src/project.rs)
-3. **Build.** `builder::build_targets` creates a `BuildPlan`, runs code
-   generators, writes `compile_commands.json`, compiles out-of-date inputs,
-   and produces libraries and executables. `up_to_date` compares the command
-   stamp and input timestamps. Compiler depfiles supply header inputs.
-   [Build engine](crates/build/src/builder.rs) · [Build plan](crates/build/src/builder/plan.rs) · [Incremental compilation](crates/build/src/builder/compile.rs) · [Depfile parser](crates/core/src/depfile.rs)
+   system dependencies, and computes library order.
+3. **Build.** [`builder::build_targets`](crates/build/src/builder.rs) creates a
+   [`BuildPlan`](crates/build/src/builder/plan.rs), runs built-in generators,
+   writes `compile_commands.json` and schedules [compiler jobs](crates/build/src/builder/compile.rs).
+   The [job runner](crates/build/src/builder/jobs.rs) collects diagnostics and
+   records successful invocations. For `--frozen`, `build_with_report` in
+   [main.rs](src/main.rs) checks the [expected report](crates/build/src/report.rs)
+   before building and rechecks test inputs afterward.
 4. **Launch.** `run_bin` and `run_tests` stage local executables before
    releasing the project lock. The test runner keeps the stage alive while
    it runs tests in parallel, enforces timeouts, and captures output and exit status.
@@ -74,30 +82,44 @@ flowchart TD
    to keep private image copies available to QEMU or the flasher.
    [Run and test dispatch](src/main.rs) · [Test runner](crates/runner/src/testrun.rs)
 
-The discovery cache lives at `<build-dir>/easypp.db`. Objects, generated
-sources, and linked outputs live under the selected profile directory,
-typically `build/debug` or `build/release`. The compilation database lives
-at the project root. [Cache](crates/build/src/cache.rs) · [Build directories](crates/core/src/options.rs)
+## Tracing an incremental build
+
+Start with `easypp build --explain` in the same profile and linkage as the
+original build. [`Options::cache_dir`](crates/core/src/options.rs) accounts for
+the environment, shared linkage and cross target. `Options::dir` adds the
+profile, for example `build/shared/release`. The compilation database stays
+at the project root.
+
+| Question | Where to look |
+| --- | --- |
+| Which headers did discovery see? | [`IncludeIndex` and `IncludeTimes`](crates/build/src/cache.rs) track source scans, search paths and literal `__has_include` checks. Unix can persist discovery in `easypp.db` under the cache directory. Windows uses in-memory discovery. [Macro probes](crates/build/src/project/include_probe.rs) use `macro-includes.json` under the profile directory. |
+| Why did an object rebuild or stay stale? | [`compiler_job`](crates/build/src/builder/compile.rs) reads the [depfile](crates/core/src/depfile.rs). [`Freshness::compiler_up_to_date` and `check_freshness`](crates/build/src/builder.rs) compare commands, outputs and inputs against `.easypp-stamps` beside the outputs. Check [symlink times](crates/core/src/process.rs) and, on Unix, file identities when an SDK tree moves. |
+| Why did the linker run or skip work? | Trace [`link`](crates/build/src/builder.rs) into [`link_inputs`](crates/deps/src/system.rs) and [linker scripts](crates/deps/src/system/scripts.rs). Include driver arguments, environment flags and explicit search paths. [Shared output formats](crates/build/src/builder/shared.rs) select ELF, Mach-O or PE conventions. |
+| Why does a client inherit a flag? | Compare [include visibility](crates/build/src/project/includes.rs), [consumer probes](crates/build/src/project/include_probe.rs) and [ABI checks](crates/build/src/project/abi.rs) with [package metadata](crates/packaging/src/package.rs) and the [CMake ABI checks](crates/packaging/src/abi.cmake). Static consumers may need a private library at final link time. |
 
 ## Where to make changes
 
 | Area | Entry points |
 | --- | --- |
-| CLI options, project creation, and diagnostics | [Clap arguments](src/cli.rs) · [Project templates](project-templates/default/) · [Template installation](src/project_templates.rs) · [Toolchain checks](src/doctor.rs) · [API documentation](src/documentation.rs) · [Job commands](src/jobs.rs) |
-| Folder conventions and source scanning | [Layout and locking](crates/core/src/layout.rs) · [Source classification](crates/core/src/source.rs) · [Project include discovery](crates/build/src/project/includes.rs) · [Preprocessor conditions](crates/core/src/cond.rs) |
+| CLI options, project creation and catalog | [Clap arguments](src/cli.rs) · [Project templates](project-templates/default/) · [Template installation](src/project_templates.rs) · [Catalog settings and revision](src/template_catalog.rs) · [Job commands](src/jobs.rs) |
+| Diagnostics and API documentation | [`info --check` compiler probes](src/doctor.rs) · [Build hints](crates/build/src/hints.rs) · [Doxygen, MrDocs, QDoc and Sphinx](src/documentation.rs) |
+| Folder conventions and source scanning | [Layout and locking](crates/core/src/layout.rs) · [Project configuration](crates/core/src/project_config.rs) · [Source classification](crates/core/src/source.rs) · [Preprocessor conditions](crates/core/src/cond.rs) |
+| Generated files and concurrent writers | [Publication helpers](crates/core/src/generated.rs) · [Unix](crates/core/src/generated/unix.rs) · [Windows](crates/core/src/generated/windows.rs) · [Linux and GPFS locks](crates/core/src/generated/locking.rs) |
 | Header-to-library resolution | [`System::resolve` and dependency flags](crates/deps/src/system.rs) · [Compiler and pkg-config discovery](crates/deps/src/system/discovery.rs) |
 | Dependency provisioning | [Manager selection](crates/provision/src/dependency.rs) · [Git and local sources](crates/provision/src/dependency/sources.rs) · [Conan](crates/provision/src/conan.rs) · [vcpkg and Spack](crates/provision/src/dependency/manifests.rs) |
 | Code generators (Qt, QML, KConfig, D-Bus, Wayland, translations, GResource, Flex/Bison, gettext) | [Steps, stages and output roles](crates/deps/src/codegen.rs) · [Per-component inputs, needs and plan](crates/deps/src/codegen/inputs.rs) · [Tool lookup and install hints](crates/deps/src/codegen/tools.rs) · [Running generators](crates/build/src/builder/plan.rs) · [Qt](crates/deps/src/qt.rs) · [KDE](crates/deps/src/kde.rs) |
 | Compiler flags, linkage, and compiler caches | [Toolchain selection](crates/core/src/toolchain.rs) · [Compiler commands](crates/build/src/builder/compile.rs) · [Linking](crates/build/src/builder.rs) · [ccache and sccache selection](crates/core/src/compiler_cache.rs) |
 | C++ modules, header units, and CUDA | [C++ module graph](crates/build/src/modules.rs) · [Module and header-unit compilation](crates/build/src/builder/compile.rs) · [CUDA toolkit and architecture selection](crates/build/src/cuda.rs) |
 | Linux cross targets, firmware, and Linux kernel modules | [Linux sysroot and QEMU user mode](crates/core/src/cross.rs) ([target catalog](crates/core/src/targets.toml)) · [Firmware startup and linking](crates/platforms/src/firmware.rs) ([board catalog](crates/platforms/src/firmware/boards.toml), [board.toml resolution](crates/platforms/src/firmware/board.rs)) · [Kbuild and QEMU kernel tests](crates/platforms/src/kernel.rs) |
-| Build reports and frozen builds | [Build environment and comparison](crates/build/src/report.rs) |
+| Cross-compiling for Windows | [Target and driver selection](crates/core/src/cross.rs) · [MXE provisioning](crates/provision/src/dependency/mxe.rs) · [Wine smoke check](.github/scripts/installed-smoke.sh) |
+| Build reports and frozen builds | [Search paths, input snapshots and comparison](crates/build/src/report.rs) · [Report regressions](tests/cli/reports.rs) |
 | Batch experiments | [Submission and worker](crates/experiments/src/lib.rs) · [Frozen inputs and workspace preparation](crates/experiments/src/snapshot.rs) · [Local supervisor](crates/experiments/src/local.rs) · [Array records](crates/experiments/src/records.rs) · [History](crates/experiments/src/history.rs) |
 | Experiment storage | [Usage and cleanup](crates/experiments/src/storage.rs) · [Archive and restore](crates/experiments/src/archive.rs) |
 | Slurm batch execution | [Scheduler commands](crates/hpc/src/slurm/batch.rs) · [Restarts and failed starts](crates/experiments/src/attempts.rs) · [Accounting](crates/experiments/src/accounting.rs) |
 | HPC modules and Slurm | [Module discovery and replay](crates/hpc/src/hpc.rs) · [Slurm invocation](crates/hpc/src/slurm.rs) · [Launcher template](crates/hpc/src/run.slurm) |
 | Package metadata | [Headers, CMake packages and pkg-config files](crates/packaging/src/package.rs) |
-| Installation and rollback | [Prefix and XDG layout](crates/packaging/src/install.rs) · [Linux transaction](crates/packaging/src/install/transaction.rs) · [macOS and Windows folders](crates/packaging/src/install/folder.rs) · [macOS dylib relocation](crates/packaging/src/install/macos.rs) |
+| SDK and runtime library identities | [ELF and format dispatch](crates/build/src/builder/library_identity.rs) · [Mach-O paths](crates/build/src/builder/library_identity/darwin.rs) · [Windows imports and exports](crates/build/src/builder/library_identity/windows.rs) |
+| Installation and rollback | [Prefix and XDG layout](crates/packaging/src/install.rs) · [Linux transaction](crates/packaging/src/install/transaction.rs) · [Ownership manifest](crates/packaging/src/install/transaction/manifest.rs) · [Folder installs and runtime DLLs](crates/packaging/src/install/folder.rs) · [Dylib relocation](crates/packaging/src/install/macos.rs) |
 | Editor integration, linting, and CMake export | [Watch loop](src/watch.rs) · [Format and lint](src/tools.rs) · [CMake export](crates/packaging/src/export.rs) |
 
 ## Tests and examples
@@ -105,14 +127,22 @@ at the project root. [Cache](crates/build/src/cache.rs) · [Build directories](c
 - Unit tests live beside their implementation. Run one crate’s tests with
   `cargo test -p easypp-build` or pick another package name from the
   [workspace manifest](Cargo.toml).
-- The CLI integration suite runs the built `easypp` binary in temporary
-  projects. `examples_build_and_pass_their_tests` copies each project under
-  the [example catalog](https://github.com/tcanabrava/easypp-examples), builds it from scratch, and runs its tests. The
-  [CLI integration suite](tests/cli/) groups tests by feature and keeps
-  temporary project helpers in [support.rs](tests/cli/support.rs).
-  To run one group, use a filter such as `cargo test --test cli doctor::`.
-- The [CI workflow](.github/workflows/ci.yml) lists the toolchain and example
-  dependencies and runs the workspace suite with `--include-ignored`.
+- The [Linux CLI suite](tests/cli/main.rs) runs the built binary in
+  [temporary projects](tests/cli/support.rs). For [rebuilds](tests/cli/incremental.rs),
+  run `cargo test --locked --test cli incremental::`.
+  Check [libraries](tests/cli/libraries.rs), [installation](tests/cli/install.rs)
+  and [concurrent writers](tests/cli/writers.rs) for related behavior.
+- [Native host tests](tests/native_host.rs) run on Linux, macOS and Windows.
+  Run `cargo test --locked --test native_host` to exercise compiler diagnostics,
+  selective rebuilds, shared libraries and relocation. The [visibility matrix](paper/eval/visibility/README.md)
+  builds independent clients against native and CMake installs.
+- The [example harness](tests/cli/examples.rs) uses `../easypp-examples` or
+  `EASYPP_EXAMPLES_DIR`. Match [catalog.rev](catalog.rev) when reproducing CI.
+  Check optional providers and the separate board tests before comparing counts.
+- [CI](.github/workflows/ci.yml) separates the main Linux suite, beginner,
+  documentation, ReFrame, native hosts and Nix. The [release workflow](.github/workflows/release.yml)
+  runs on `v*` tags. See [installed checks](.github/scripts/installed-smoke.sh)
+  and [upgrade checks](.github/scripts/upgrade-smoke.sh) for candidate testing.
 
 Representative projects include [Conan JSON](https://github.com/tcanabrava/easypp-examples/tree/main/default/conan/conan-json),
 [Qt QML modules](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/qt/qt-qml-module), [KMines](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/kf6/kmines),
