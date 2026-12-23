@@ -243,6 +243,15 @@ Budget space for those files, manifests and directory entries as the number
 of jobs grows. Use `directory` and `tasks[].work` in the job's JSON record to
 locate results.
 
+Saved source directories are read-only so that a running program cannot change
+the inputs of later tasks. A plain `rm -rf` therefore stops at them. To delete a
+project together with its job history, wait for its jobs to finish, then run this
+from the project directory before removing it:
+
+```sh
+chmod -R u+w .easypp-experiments
+```
+
 Array workers start with individual state files. A local array's supervisor
 groups them after the workers finish. For new Slurm arrays, run
 `easypp jobs ID --json` or `easypp jobs` to group completed records.

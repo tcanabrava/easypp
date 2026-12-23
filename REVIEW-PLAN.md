@@ -88,6 +88,9 @@ for stable behavior.
   student and Conan checks passed. MrDocs, Breathe, ReFrame and SOAP tools were
   unavailable. Hosted CI has not run on this change.
 
+  A comparison with Clang 23.1.7's own directive scanner agreed on about 41,000
+  installed C and C++ files. It also exposed names ending in `R` before a string,
+  now fixed.
 - [x] **HIGH · Archive ownership.** `easypp package`, merged in pull request 28,
   recorded the builder's account in `.tar.zst` files and its umask in every format.
   Extracting one as root could hand `/usr` to an ordinary user or close it to

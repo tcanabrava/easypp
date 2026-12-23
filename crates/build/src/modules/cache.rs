@@ -54,7 +54,7 @@ pub(super) struct Lexical {
 
 impl Lexical {
     pub(super) fn load(opts: &Options, enabled: bool) -> Self {
-        let path = enabled.then(|| opts.cache_dir().join("module-declarations-v2.json"));
+        let path = enabled.then(|| opts.cache_dir().join("module-declarations-v3.json"));
         let sources = path
             .as_deref()
             .and_then(generated::read_cache)

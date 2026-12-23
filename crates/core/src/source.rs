@@ -349,6 +349,12 @@ fn in_number(prefix: &str) -> bool {
         .is_some_and(|c| c.is_ascii_digit())
 }
 
+/// Whether an `R"` after this text starts a raw string instead of ending a name.
+fn raw_string_prefix(before: &str) -> bool {
+    let name = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
+    matches!(&before[name.len()..], "" | "u8" | "u" | "U" | "L")
+}
+
 /// Preserve newlines and quoted import operands while masking other literals.
 pub fn mask_comments_and_literals(text: &str) -> String {
     mask_source(text, false)
@@ -368,6 +374,7 @@ fn mask_source(mut text: &str, keep_includes: bool) -> String {
         } else if let Some(rest) = text.strip_prefix("/*") {
             rest.find("*/").map_or(text.len(), |n| n + 4)
         } else if let Some(rest) = text.strip_prefix("R\"")
+            && raw_string_prefix(&output)
             && let Some((delimiter, body)) = rest.split_once('(')
             && delimiter.len() <= 16
             && !delimiter.contains(char::is_whitespace)
@@ -549,6 +556,18 @@ const char* description = R"example(
             mask_comments_and_literals("a = \"one\\\ntwo\"; b"),
             "a = @\n; b"
         );
+    }
+
+    #[test]
+    fn raw_strings_need_a_literal_prefix() {
+        let include = "#include <score.hpp>\n";
+        // In FOOR"(x", a macro name precedes an ordinary string.
+        let text = format!("const char* s = FOOR\"(x\";\n{include}");
+        assert_eq!(includes(&text), ["score.hpp"]);
+        for prefix in ["", "u8", "u", "U", "L"] {
+            let text = format!("auto s = {prefix}R\"(\n#include <no.h>\n)\";\n{include}");
+            assert_eq!(includes(&text), ["score.hpp"], "{prefix}");
+        }
     }
 
     #[test]
