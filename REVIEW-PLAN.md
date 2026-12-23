@@ -1,8 +1,9 @@
 # Easypp 1.0 review tracker
 
-**Next check** — Choose the candidate version, then qualify that commit using the
-[steps below](#qualify-the-linux-x86-64-candidate). The open review work is
-complete at `f7236d4`. No 1.0 candidate has been qualified.
+**Next check** — The release is on hold while the review looks for more defects.
+Exercise installation, removal and CMake export with unusual projects next.
+No 1.0 candidate has been qualified. The [candidate steps](#qualify-the-linux-x86-64-candidate)
+follow once the maintainer lifts the hold.
 
 | Last reviewed on 23 December 2026 | Revision |
 | --- | --- |
@@ -75,6 +76,18 @@ for stable behavior.
   With both fixed, the SOAP tests pass natively and through CMake in an Arch
   container with gSOAP 2.8.149, using Clang and GCC. They also passed in hosted CI
   at `1618c6a`.
+
+- [x] **HIGH · Source scanning.** Small projects with unusual sources exposed three
+  ways to lose a dependency or a file. An unmatched quote in inactive code, such as
+  `#error You can't build this`, hid every later include when the file also had a
+  block comment. A UTF-8 byte-order mark hid the first include or import. Sources
+  ending in `.CPP` or `.C` were ignored, and now build as C++. `easypp run` also
+  printed nothing when a signal killed the program. It now names the signal and
+  still returns 1. See the [scanner](crates/core/src/source.rs) and
+  [regressions](tests/cli/build_selection.rs). On Linux, 535 release tests,
+  formatting, Clippy, the beginner walkthrough, native tests on stable Rust and the
+  student and Conan checks passed. MrDocs, Breathe, ReFrame and SOAP tools were
+  unavailable. Hosted CI has not run on this change.
 
 ## Development checks completed
 

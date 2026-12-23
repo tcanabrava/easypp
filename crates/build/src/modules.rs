@@ -6,7 +6,7 @@ use easypp_core::{
     depfile,
     options::Options,
     process,
-    source::{Lang, mask_comments_and_literals},
+    source::{Lang, mask_comments_and_literals, without_byte_order_mark},
     toolchain,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -647,7 +647,9 @@ fn parse(text: &str) -> Unit {
     if !text.contains("module") && !text.contains("import") {
         return Unit::default();
     }
-    let spliced = text.replace("\\\r\n", "").replace("\\\n", "");
+    let spliced = without_byte_order_mark(text)
+        .replace("\\\r\n", "")
+        .replace("\\\n", "");
     let text = mask_comments_and_literals(&spliced);
     let mut conditions = Conditions::default();
     let mut code = String::new();
@@ -754,6 +756,13 @@ fn module_name(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declarations_follow_byte_order_marks_and_stray_quotes() {
+        assert!(parse("\u{feff}import score;\n").imports.contains("score"));
+        let unit = parse("module;\n#if 0\ndon't\n#endif\nexport module score;\n");
+        assert_eq!(unit.provides.as_deref(), Some("score"));
+    }
 
     #[test]
     #[cfg_attr(miri, ignore = "spawns external commands")]

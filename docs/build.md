@@ -20,7 +20,8 @@ own builds may make additional decisions that easypp cannot report.
 
 - **Libraries**: every folder in `src/libs/` is a library made of its source
   files. Libraries are static by default. A folder with only headers produces
-  no library file.
+  no library file. C sources end in `.c`. C++ sources end in `.cpp`, `.cc`,
+  `.cxx`, `.c++`, `.CPP` or `.C`.
 - **Linking**: easypp reads the `#include`s. When `first_exec.cpp` includes
   `"static_lib1/lib1_header.hpp"`, it links `static_lib1`, plus whatever
   `static_lib1` includes from other libraries, in the right static-link order.

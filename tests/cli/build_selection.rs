@@ -251,6 +251,70 @@ fn named_run_and_debug_skip_unrelated_executable_discovery() {
 }
 
 #[test]
+fn run_reports_a_program_killed_by_a_signal() {
+    let p = Project::temporary("killed-program");
+    p.write(
+        "src/bin/crash.c",
+        "#include <stdlib.h>\nint main(void) { abort(); }\n",
+    )
+    .write("src/bin/seven.c", "int main(void) { return 7; }\n");
+    let out = p.run(&["run", "crash", "--release"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("error: crash was stopped by signal: 6"),
+        "{}",
+        text(&out)
+    );
+    let out = p.run(&["run", "seven", "--release"]);
+    assert_eq!(out.status.code(), Some(7), "{}", text(&out));
+    assert!(!text(&out).contains("signal"), "{}", text(&out));
+}
+
+#[test]
+fn libraries_link_after_a_byte_order_mark_or_stray_quote() {
+    let p = Project::temporary("source-scanning");
+    p.write("src/libs/score/score.h", "int score(void);\n")
+        .write(
+            "src/libs/score/score.c",
+            "#include \"score.h\"\nint score(void) { return 0; }\n",
+        )
+        .write(
+            "src/bin/marked.c",
+            "\u{feff}#include \"score/score.h\"\nint main(void) { return score(); }\n",
+        )
+        .write(
+            "src/bin/quoted.c",
+            "/* License */\n#ifdef _WIN32\n#error You can't build this on Windows\n#endif\n\
+             #include \"score/score.h\"\nint main(void) { return score(); }\n",
+        );
+    p.ok(&["run", "marked"]);
+    p.ok(&["run", "quoted"]);
+}
+
+#[test]
+fn uppercase_extensions_build_as_cpp() {
+    let p = Project::temporary("uppercase-extensions");
+    p.write(
+        "src/libs/score/score.hpp",
+        "namespace score { int value(); }\n",
+    )
+    .write(
+        "src/libs/score/score.CPP",
+        "#include \"score.hpp\"\nint score::value() { return 0; }\n",
+    )
+    .write(
+        "src/bin/app.C",
+        "#include \"score/score.hpp\"\nint main() { return score::value(); }\n",
+    )
+    .write(
+        "src/tests/score_test.CPP",
+        "#include \"score/score.hpp\"\nint main() { return score::value(); }\n",
+    );
+    p.ok(&["run", "app"]);
+    assert!(p.ok(&["test"]).contains("1 passed; 0 failed"));
+}
+
+#[test]
 fn compile_database_keeps_program_and_test_with_the_same_name() {
     let p = Project::new("shared-name");
     p.remove("src");

@@ -966,6 +966,17 @@ fn launch_program(
         command.status()
     }
     .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        // Interrupts and closed pipelines normally end programs this way.
+        const SIGINT: i32 = 2;
+        const SIGPIPE: i32 = 13;
+        if matches!(signal, SIGINT | SIGPIPE) {
+            return Ok(process::exit_code(status));
+        }
+        let name = exe.file_name().unwrap_or(exe.as_os_str());
+        return Err(format!("{} was stopped by {status}", name.display()));
+    }
     Ok(process::exit_code(status))
 }
 

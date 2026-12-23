@@ -22,7 +22,9 @@ impl Lang {
         match path.extension()?.to_str()? {
             "c" => Some(Lang::C),
             "cu" => Some(Lang::Cuda),
-            "cpp" | "cc" | "cxx" | "c++" | "cppm" | "ixx" | "ccm" | "cxxm" => Some(Lang::Cpp),
+            "cpp" | "cc" | "cxx" | "c++" | "CPP" | "C" | "cppm" | "ixx" | "ccm" | "cxxm" => {
+                Some(Lang::Cpp)
+            }
             _ => None,
         }
     }
@@ -75,8 +77,14 @@ pub fn includes(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Drop the byte-order mark that some editors write and compilers skip.
+pub fn without_byte_order_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 fn directive_text(text: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
+    let text = without_byte_order_mark(text);
     let text = if text.contains("\\\n") || text.contains("\\\r\n") {
         Cow::Owned(text.replace("\\\r\n", "").replace("\\\n", ""))
     } else {
@@ -364,11 +372,16 @@ fn mask_source(mut text: &str, keep_includes: bool) -> String {
             let quote = text.as_bytes()[0];
             let mut escaped = false;
             let mut bytes = text.bytes().enumerate().skip(1);
+            // A stray quote in inactive code or an #error ends with its line.
             bytes
                 .find_map(|(i, byte)| {
-                    let closes = !escaped && byte == quote;
+                    let end = match byte {
+                        _ if escaped => None,
+                        b'\n' => Some(i),
+                        _ => (byte == quote).then_some(i + 1),
+                    };
                     escaped = !escaped && byte == b'\\';
-                    closes.then_some(i + 1)
+                    end
                 })
                 .unwrap_or(text.len())
         } else {
@@ -518,6 +531,30 @@ const char* description = R"example(
     }
 
     #[test]
+    fn unmatched_quotes_end_with_their_line() {
+        for stray in ["#error You can't build this", "say \"hello"] {
+            let text = format!(
+                "/* License */\n#ifdef _WIN32\n{stray}\n#endif\n#include \"score.hpp\"\nint main() {{}}\n"
+            );
+            assert_eq!(includes(&text), ["score.hpp", DEFINES_MAIN], "{stray}");
+        }
+        assert_eq!(
+            mask_comments_and_literals("a = \"one\\\ntwo\"; b"),
+            "a = @\n; b"
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_the_first_directive() {
+        let text = "\u{feff}#include \"score.hpp\"\n";
+        assert_eq!(includes(text), ["score.hpp"]);
+        assert_eq!(
+            include_presence_tests("\u{feff}#if __has_include(<one.h>)\n#endif\n"),
+            ["<one.h"]
+        );
+    }
+
+    #[test]
     fn matches_directive_names_as_tokens() {
         let text = "#include_next <vector>\n#pragma ompx parallel\n#include<actual.h>\n";
         assert_eq!(includes(text), vec!["actual.h"]);
@@ -568,6 +605,8 @@ const char* description = R"example(
     fn language_by_extension() {
         assert_eq!(Lang::of(Path::new("a.c")), Some(Lang::C));
         assert_eq!(Lang::of(Path::new("a.cc")), Some(Lang::Cpp));
+        assert_eq!(Lang::of(Path::new("a.C")), Some(Lang::Cpp));
+        assert_eq!(Lang::of(Path::new("a.CPP")), Some(Lang::Cpp));
         assert_eq!(Lang::of(Path::new("a.hpp")), None);
     }
 
