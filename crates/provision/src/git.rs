@@ -1,7 +1,9 @@
 //! Fetch a single Git revision without a Git installation. Local repositories
 //! still need git-upload-pack.
+use gix::bstr::{BStr, BString, ByteSlice};
 use gix::protocol::transport::client::blocking_io::http;
 use gix::remote::{Direction, fetch::Shallow};
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
@@ -27,7 +29,8 @@ pub fn checkout(
             let Some(url) = remote.url(Direction::Fetch).map(|url| url.to_bstring()) else {
                 return Ok(());
             };
-            let repo = remote.repo();
+            let mut repo = remote.repo().clone();
+            apply_url_settings(&mut repo, url.as_slice().into())?;
             let name = remote.name().map(|name| name.as_bstr());
             let Some(options) = repo.transport_options(url.as_slice(), name)? else {
                 return Ok(());
@@ -58,6 +61,82 @@ pub fn checkout(
         Some(error) => Err(format!("cannot write {}: {}", error.path, error.error)),
         None => Ok(commit),
     }
+}
+
+// Gix ignores http.<url>.* settings. Repeat the ones that match `url` in a final
+// [http] section, where they override the general settings.
+fn apply_url_settings(repo: &mut gix::Repository, url: &BStr) -> gix::Result<()> {
+    const GENERAL: Rank = (0, 0, false);
+    // Variables such as GIT_SSL_CAINFO override every file.
+    const VARIABLE: Rank = (usize::MAX, usize::MAX, true);
+    let url = gix::url::parse(url)?;
+    let mut config = repo.config_snapshot_mut();
+    let mut settings: BTreeMap<String, (Rank, Vec<BString>)> = BTreeMap::new();
+    for section in config.sections_by_name("http").into_iter().flatten() {
+        let meta = section.meta();
+        let rank = match section.header().subsection_name() {
+            Some(pattern) => url_rank(pattern, &url),
+            None if meta.source == gix::config::Source::EnvOverride => Some(VARIABLE),
+            None => Some(GENERAL),
+        };
+        let Some(rank) = rank.filter(|_| meta.trust == gix::sec::Trust::Full) else {
+            continue;
+        };
+        let names: BTreeSet<_> = section
+            .value_names()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        for name in names {
+            let mut values = section.values(&name);
+            let (best, known) = settings.entry(name.clone()).or_insert((rank, Vec::new()));
+            if rank < *best {
+                continue;
+            }
+            // Headers add up. An empty value drops the ones before it.
+            if name == "extraheader" {
+                known.append(&mut values);
+            } else {
+                *known = values;
+            }
+            *best = rank;
+        }
+    }
+    settings.retain(|_, (rank, _)| *rank > GENERAL);
+    let mut section = config.new_section("http", None)?;
+    for (name, (_, values)) in &settings {
+        if name == "extraheader" {
+            section.push(name, Some("".into()))?;
+        }
+        for value in values {
+            section.push(name, Some(value.as_ref()))?;
+        }
+    }
+    config.commit()?;
+    Ok(())
+}
+
+// Git prefers the longest host, then the longest path, then a matching user.
+type Rank = (usize, usize, bool);
+
+fn url_rank(pattern: &BStr, url: &gix::Url) -> Option<Rank> {
+    let (scheme, rest) = pattern.to_str().ok()?.split_once("://")?;
+    let pattern = format!("{}://{rest}", scheme.to_ascii_lowercase());
+    let pattern = gix::url::parse(pattern.as_str()).ok()?;
+    let (pattern_host, host) = (pattern.host()?, url.host()?);
+    let mut labels = host.split('.');
+    let same_host = pattern_host.split('.').all(|label| {
+        labels
+            .next()
+            .is_some_and(|name| label == "*" || label == name)
+    }) && labels.next().is_none();
+    let path = pattern.path.strip_suffix(b"/").unwrap_or(&pattern.path);
+    let rest = url.path.strip_prefix(path)?;
+    (pattern.scheme == url.scheme
+        && pattern.port_or_default() == url.port_or_default()
+        && same_host
+        && (rest.is_empty() || rest.starts_with(b"/"))
+        && (pattern.user().is_none() || pattern.user() == url.user()))
+    .then_some((pattern_host.len(), path.len(), pattern.user().is_some()))
 }
 
 // The reqwest transport does not apply http.sslCAInfo or http.proxy and stops

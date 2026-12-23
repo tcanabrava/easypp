@@ -605,16 +605,33 @@ fn https_sources_follow_git_settings_and_never_ask_for_a_login() {
     assert!(text(&out).contains("certificate"), "{}", text(&out));
 
     // A proxy from the Git settings receives the request for the real host.
-    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = proxy.local_addr().unwrap();
-    let request = std::thread::spawn(move || {
-        let mut line = [0; 7];
-        proxy.accept().unwrap().0.read_exact(&mut line).unwrap();
-        line
-    });
-    let proxied = format!("{trusted}proxy=http://{address}\n");
-    assert!(!install(&url, &proxied, &[]).status.success());
-    assert_eq!(&request.join().unwrap(), b"CONNECT");
+    // SOCKS clients start with their version, one method and "no login".
+    let scoped = format!("{trusted}[http \"https://localhost:{port}\"]\n");
+    for (settings, scheme, greeting) in [
+        (&trusted, "http", &b"CONNECT"[..]),
+        (&scoped, "http", b"CONNECT"),
+        (&trusted, "socks5h", b"\x05\x01\0"),
+    ] {
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = proxy.local_addr().unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let proxied = format!("{settings}proxy={scheme}://{address}\n");
+        let request = std::thread::spawn(move || {
+            for _ in 0..600 {
+                if let Ok((mut stream, _)) = proxy.accept() {
+                    stream.set_nonblocking(false).unwrap();
+                    let mut start = vec![0; greeting.len()];
+                    stream.read_exact(&mut start).unwrap();
+                    return start;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Vec::new()
+        });
+        let out = install(&url, &proxied, &[]);
+        assert!(!out.status.success(), "{proxied}{}", text(&out));
+        assert_eq!(request.join().unwrap(), greeting, "{proxied}");
+    }
 
     // The server asks for a login. Fail without opening the terminal.
     let private = format!("https://localhost:{port}/private/lib");
@@ -624,6 +641,18 @@ fn https_sources_follow_git_settings_and_never_ask_for_a_login() {
     assert!(!text(&out).contains("/dev/tty"), "{}", text(&out));
 
     let out = install(&url, &trusted, &[]);
+    assert!(out.status.success(), "{}", text(&out));
+
+    // Settings for this server override the general ones in any order.
+    p.remove("src/thirdparty");
+    let settings = format!(
+        "[http \"https://localhost:{port}/private/\"]\nextraHeader=X-Token: good\n\
+         [http \"https://*:{port}\"]\nsslCAInfo={}\nproxy=\n\
+         [http \"https://localhost:{port}/priv\"]\nextraHeader=X-Token: other path\n\
+         [http]\nsslCAInfo=/missing\nproxy=http://127.0.0.1:1\nextraHeader=X-Token: bad\n",
+        ca.display()
+    );
+    let out = install(&private, &settings, &[]);
     assert!(out.status.success(), "{}", text(&out));
     p.remove("src/thirdparty");
     let out = install(&url, "", &[("GIT_SSL_CAINFO", ca.to_str().unwrap())]);

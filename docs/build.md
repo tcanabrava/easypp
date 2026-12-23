@@ -1042,9 +1042,11 @@ solver = { path = "../solver", files = ["include", "src"] }
   `git = "../repo"`. Specify a tag, a full 40-character commit ID in `rev`,
   or both. With both, easypp checks that the tag resolves to that commit.
   Tags can move between fresh checkouts. Pin `rev` for repeatable builds.
-* Fetches read `http.proxy`, `http.sslCAInfo` and `url.<base>.insteadOf` from
-  your Git configuration. If a server asks for a login, easypp uses your Git
-  credential helpers and otherwise fails without prompting.
+* Fetches read `http.proxy`, `http.sslCAInfo`, `http.extraHeader` and
+  `url.<base>.insteadOf` from your Git configuration, including
+  `http.<url>.*` settings for one server. HTTP and SOCKS proxies work. If a
+  server asks for a login, easypp uses your Git credential helpers and
+  otherwise fails without prompting.
 * Use `path` for a working tree, including uncommitted changes. Relative
   paths start at the project root. Add `path = "../cuda-battery"` to the
   `battery` entry above to try local edits. It takes precedence over Git.

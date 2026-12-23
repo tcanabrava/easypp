@@ -7,7 +7,7 @@ description = "Source dependencies and package manager integration for easypp"
 
 [dependencies]
 easypp-core.workspace = true
-reqwest = { version = "0.13", default-features = false, features = ["blocking"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "socks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.10"

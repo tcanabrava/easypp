@@ -1,4 +1,4 @@
-"""Serve Git repositories over HTTPS on a free port. /private/ needs a login."""
+"""Serve Git repositories over HTTPS on a free port. /private/ needs a token."""
 
 import http.server
 import os
@@ -18,12 +18,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def reply(self, body):
-        if self.path.startswith("/private/"):
+        private = self.path.startswith("/private/")
+        if private and self.headers.get_all("X-Token") != ["good"]:
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Basic realm="private"')
             self.end_headers()
             return
-        path, _, query = self.path.partition("?")
+        path, _, query = self.path.removeprefix("/private").partition("?")
         env = dict(
             os.environ,
             GIT_PROJECT_ROOT=os.getcwd(),
