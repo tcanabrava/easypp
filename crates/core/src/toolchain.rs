@@ -273,21 +273,55 @@ pub fn link_flags() -> &'static [String] {
 }
 
 pub fn clang_cpp() -> bool {
-    static CLANG: LazyLock<bool> = LazyLock::new(|| {
-        (host(Lang::Cpp).program() == "clang++" && host(Lang::Cpp).args().is_empty())
-            || host(Lang::Cpp)
-                .command()
-                .arg("--version")
-                .output()
-                .is_ok_and(|output| {
-                    output.status.success()
-                        && String::from_utf8_lossy(&output.stdout)
-                            .lines()
-                            .next()
-                            .is_some_and(|line| line.to_ascii_lowercase().contains("clang"))
-                })
-    });
+    static CLANG: LazyLock<bool> = LazyLock::new(|| is_clang(host(Lang::Cpp)));
     *CLANG
+}
+
+/// An archiver that can index the link-time optimization objects of `lang`'s
+/// GCC driver, or `None` for other compilers. Only GCC's own tool reads them.
+pub fn gcc_lto_archiver(opts: &Options, lang: Lang) -> Option<String> {
+    static CLANG_C: LazyLock<bool> = LazyLock::new(|| is_clang(host(Lang::C)));
+    let compiler = driver(opts, lang);
+    let clang = match lang {
+        _ if opts.cross.is_some() => is_clang(compiler),
+        Lang::C => *CLANG_C,
+        _ => clang_cpp(),
+    };
+    if clang {
+        return None;
+    }
+    // Keep a directory, target prefix or version: /opt/bin/g++-15 has
+    // /opt/bin/gcc-ar-15.
+    let program = std::path::Path::new(compiler.program());
+    let sibling = program.file_name()?.to_str().and_then(|name| {
+        let driver = if lang == Lang::C { "gcc" } else { "g++" };
+        let start = name.rfind(driver)?;
+        let name = format!("{}gcc-ar{}", &name[..start], &name[start + driver.len()..]);
+        program
+            .with_file_name(name)
+            .into_os_string()
+            .into_string()
+            .ok()
+    });
+    sibling
+        .into_iter()
+        .chain(["gcc-ar".into(), "ar".into()])
+        .find(|name| process::in_path(name))
+}
+
+fn is_clang(compiler: &Compiler) -> bool {
+    (matches!(compiler.program(), "clang" | "clang++") && compiler.args().is_empty())
+        || compiler
+            .command()
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| {
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .next()
+                        .is_some_and(|line| line.to_ascii_lowercase().contains("clang"))
+            })
 }
 
 pub const HEADER_PROVIDERS: &str = "EASYPP_HEADER_PROVIDERS";

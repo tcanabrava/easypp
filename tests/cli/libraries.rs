@@ -943,3 +943,43 @@ fn visibility_follows_header_edits_and_macro_expansion() {
     );
     assert!(export().contains("target_link_libraries(api PRIVATE wrapper)"));
 }
+
+#[test]
+fn gcc_link_time_optimization_works_with_static_libraries() {
+    if !have("gcc") || !have("g++") || !cfg!(target_os = "linux") {
+        return;
+    }
+    let p = Project::temporary("gcc-lto");
+    p.write(
+        "src/libs/answer/answer.h",
+        "#pragma once\n#ifdef __cplusplus\nextern \"C\"\n#endif\nint answer(void);\n",
+    )
+    .write(
+        "src/libs/answer/answer.c",
+        "#include \"answer.h\"\nint answer(void) { return 42; }\n",
+    )
+    .write(
+        "src/libs/shift/shift.hpp",
+        "#pragma once\nint shift(int);\n",
+    )
+    .write(
+        "src/libs/shift/shift.cpp",
+        "#include \"shift.hpp\"\nint shift(int n) { return n + 1; }\n",
+    )
+    .write(
+        "src/bin/demo.cpp",
+        "#include <answer/answer.h>\n#include <shift/shift.hpp>\n\
+         int main() { return shift(answer()) != 43; }\n",
+    );
+    let out = Command::new(easypp())
+        .args(["run", "--release"])
+        .current_dir(&p.dir)
+        .env("CC", "gcc")
+        .env("CXX", "g++")
+        .env("CFLAGS", "-flto=auto")
+        .env("CXXFLAGS", "-flto=auto")
+        .env("LDFLAGS", "-flto=auto")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+}

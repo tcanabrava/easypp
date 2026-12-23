@@ -109,6 +109,10 @@ for stable behavior.
   found through `PKG_CONFIG_PATH` built, then failed to start because the loader could
   not find the library. These folders now get an rpath, as other libraries outside the
   default folders already did. See the [regression](tests/cli/install.rs).
+- [x] **MEDIUM · GCC link-time optimization.** With `-flto`, GCC and `llvm-ar` installed,
+  no static library could be linked, and the hint blamed the user's source. `llvm-ar`
+  cannot index GCC's objects, so Easypp now uses the `gcc-ar` that matches the compiler.
+  See the [regression](tests/cli/libraries.rs).
 - [x] **HIGH · Archive ownership.** `easypp package`, merged in pull request 28,
   recorded the builder's account in `.tar.zst` files and its umask in every format.
   Extracting one as root could hand `/usr` to an ordinary user or close it to

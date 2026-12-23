@@ -332,7 +332,12 @@ pub(super) fn compile_class_flags(
     flags
 }
 
-fn compile_flags(project: &Project, opts: &Options, src: &Path, cflags: &[String]) -> Vec<String> {
+pub(super) fn compile_flags(
+    project: &Project,
+    opts: &Options,
+    src: &Path,
+    cflags: &[String],
+) -> Vec<String> {
     let mut flags = compile_class_flags(
         project,
         opts,

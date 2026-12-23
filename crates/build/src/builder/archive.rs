@@ -1,8 +1,22 @@
 //! Build independent static archives after compiling their member objects.
 
+use super::compile::compile_flags;
 use super::{BuildPlan, Step, archive_path, object_path, path_str, run_step, up_to_date};
-use easypp_core::{parallel, process, ui};
+use easypp_core::{parallel, process, source::Lang, toolchain, ui};
 use std::sync::Mutex;
+
+/// The archiver for a library with GCC link-time optimization objects.
+fn lto_archiver(plan: &BuildPlan<'_>, library: &str) -> Option<String> {
+    let cflags = &plan.libs[library].cflags;
+    plan.archive_sources(library).find_map(|source| {
+        let flags = compile_flags(plan.project, plan.opts, source, cflags);
+        let lto = toolchain::expanded_compile_flags(&flags)
+            .iter()
+            .rfind(|flag| *flag == "-flto" || *flag == "-fno-lto" || flag.starts_with("-flto="))
+            .is_some_and(|flag| flag != "-fno-lto");
+        lto.then(|| toolchain::gcc_lto_archiver(plan.opts, Lang::of(source)?))?
+    })
+}
 
 pub(super) fn build(plan: &BuildPlan<'_>, libraries: &[&str]) -> Result<usize, String> {
     let opts = plan.opts;
@@ -24,7 +38,8 @@ pub(super) fn build(plan: &BuildPlan<'_>, libraries: &[&str]) -> Result<usize, S
                 .archive_sources(name)
                 .map(|src| object_path(opts, src))
                 .collect();
-            let mut command = vec![ar.to_owned(), "rcs".into(), path_str(&output)];
+            let ar = lto_archiver(plan, name).unwrap_or_else(|| ar.to_owned());
+            let mut command = vec![ar, "rcs".into(), path_str(&output)];
             command.extend(objects.iter().map(|path| path_str(path)));
             (!up_to_date(opts, &output, &[], &command, &objects))
                 .then_some((name, output, command, objects))
