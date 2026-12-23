@@ -4,9 +4,11 @@
 
 ## Experimental macOS and Windows support
 
-The native CI jobs exercise project creation, builds with static and shared
-project libraries, no-op rebuilds, running C and C++ programs, test reporting,
-and clean builds in both Debug and Release. Use Apple Clang from the Xcode
+The native CI jobs check missing compiler diagnostics, compiler output,
+and which sources rebuild after a header edit. They also exercise project
+creation, static and shared libraries, no-op rebuilds, running C and C++
+programs, test reporting, and clean builds in both Debug and Release.
+Use Apple Clang from the Xcode
 Command Line Tools on macOS. On Windows, install
 `mingw-w64-ucrt-x86_64-gcc` in MSYS2 and put the UCRT64 `bin` directory on
 `PATH`. Set `CC=gcc` and `CXX=g++` if another compiler takes precedence.

@@ -1,6 +1,6 @@
 //! Read-only checks for the local toolchain and a project's build dependencies.
 use easypp_build::{
-    builder::{CPP_STD, native_sanitizer_flags},
+    builder::{C_STD, CPP_STD, native_sanitizer_flags},
     project,
 };
 use easypp_core::{
@@ -76,11 +76,12 @@ fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Resu
         &cxx.to_string(),
         "Load a C++ compiler module or set CXX.",
     );
-    let mut ok = check_tool(
+    let c_ready = check_tool(
         cc.command(),
         &cc.to_string(),
         "Load a C compiler module or set CC.",
-    ) && cxx_ready;
+    );
+    let mut ok = c_ready && cxx_ready;
     if !opts.shared {
         if let Some(ar) = ["llvm-ar", "ar"]
             .into_iter()
@@ -114,6 +115,23 @@ fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Resu
         ui::warn("No debugger found. Install LLDB or GDB to use easypp debug.");
     }
 
+    // The C++ link probe cannot catch a broken C driver or invalid CFLAGS.
+    if c_ready {
+        let mut flags = vec![C_STD.to_owned(), "-c".into()];
+        if let Some(target) = &opts.cross {
+            flags.extend(target.flags(Lang::C));
+        } else {
+            flags.extend(toolchain::compile_flags(Lang::C).cloned());
+        }
+        ok &= probe(
+            cc.command(),
+            "c",
+            "C23 compiler",
+            &flags,
+            "int main(void) { return 0; }\n",
+            "Check the selected C compiler and its flags, including CC and CFLAGS.",
+        );
+    }
     let target_flags: Vec<_> = opts
         .cross
         .iter()
@@ -131,6 +149,7 @@ fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Resu
         }
         ok &= probe(
             cxx.command(),
+            "c++",
             "C++23 standard library and linker",
             &flags,
             "#include <iostream>\nint main() { std::cout << 0; }\n",
@@ -257,6 +276,7 @@ fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Resu
             }
             ok &= probe(
                 cxx.command(),
+                "c++",
                 "OpenMP headers and runtime",
                 &flags,
                 "#include <omp.h>\nint main() { return omp_get_max_threads() < 1; }\n",
@@ -386,16 +406,22 @@ fn check_tool(mut command: Command, name: &str, hint: &str) -> bool {
     }
 }
 
-fn probe(mut compiler: Command, label: &str, flags: &[String], source: &str, hint: &str) -> bool {
+fn probe(
+    mut compiler: Command,
+    language: &str,
+    label: &str,
+    flags: &[String],
+    source: &str,
+    hint: &str,
+) -> bool {
     let result = (|| -> std::io::Result<_> {
         let dir = tempfile::tempdir()?;
+        // MinGW can append .exe even when the host runs Linux.
+        let artifact = dir.path().join("check.exe");
         let mut child = compiler
             .args(flags)
-            .args(["-x", "c++", "-", "-o"])
-            .arg(
-                dir.path()
-                    .join(if cfg!(windows) { "check.exe" } else { "check" }),
-            )
+            .args(["-x", language, "-", "-o"])
+            .arg(&artifact)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -404,6 +430,15 @@ fn probe(mut compiler: Command, label: &str, flags: &[String], source: &str, hin
         let output = child.wait_with_output()?;
         if output.status.success() {
             write?;
+            match artifact.symlink_metadata() {
+                Ok(meta) if meta.is_file() && meta.len() > 0 => (),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {
+                    return Err(std::io::Error::other(
+                        "compiler produced no output. Check for flags such as -fsyntax-only",
+                    ));
+                }
+            }
         }
         Ok(output)
     })();
@@ -567,6 +602,7 @@ fn check_board(root: &Path, name: &str, check_runner: bool) -> Result<bool, Stri
         // Test the backend without linking or applying project-supplied flags.
         ok &= probe(
             Command::new(cxx),
+            "c++",
             &format!("Clang target {}", board.triple),
             &[format!("--target={}", board.triple), "-c".into()],
             "int board_probe() { return 0; }\n",

@@ -148,7 +148,10 @@ Use `easypp run <name>` or `easypp debug <name>` to discover and build a
 specific executable with the project libraries. A named debug target can
 also be a test executable.
 
-`easypp info --check` works before you create a project. Inside a project it also
+`easypp info --check` works before you create a project. It compiles a small
+C program and links a C++ program in a temporary directory. If a compiler
+reports success but produces no output, check `CC`, `CXX` and their flags
+for options such as `-fsyntax-only`. Inside a project it also
 checks the tools and libraries it can infer from the sources, including Qt,
 OpenMP, CUDA, Conan, firmware boards and Linux kernel build trees. It reports
 required fixes without creating project build files or installing packages.

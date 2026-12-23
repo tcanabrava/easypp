@@ -23,6 +23,106 @@ fn run(root: &Path, args: &[&str], success: bool) -> (String, String) {
 }
 
 #[test]
+fn check_diagnoses_missing_compilers_and_missing_output() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir_all(root.join("src/bin")).unwrap();
+    fs::write(
+        root.join("src/bin/main.c"),
+        "int main(void) { return 0; }\n",
+    )
+    .unwrap();
+    let check = |key: &str, value: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_easypp"))
+            .current_dir(root)
+            .env(key, value)
+            .args(["info", "--check", "--release"])
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && !log.contains("Ready"),
+            "{key}: {log}"
+        );
+        assert!(!root.join("build").exists());
+        log.into_owned()
+    };
+    for key in ["CC", "CXX"] {
+        let log = check(key, "easypp-missing-compiler");
+        assert!(log.contains("Cannot run easypp-missing-compiler"), "{log}");
+        assert!(log.contains(&format!("set {key}.")), "{log}");
+    }
+
+    // Both Clang and GCC accept this option and exit successfully without
+    // writing the requested output.
+    for key in ["CFLAGS", "CXXFLAGS"] {
+        let log = check(key, "-fsyntax-only");
+        assert!(
+            log.contains("no output") && log.contains("-fsyntax-only"),
+            "{key}: {log}"
+        );
+    }
+    let invalid = check("CFLAGS", "-feasypp-invalid-option");
+    assert!(
+        invalid.contains("C23 compiler check failed")
+            && invalid.contains("-feasypp-invalid-option"),
+        "{invalid}"
+    );
+    run(root, &["info", "--check", "--release"], true);
+    assert!(!root.join("build").exists());
+}
+
+#[test]
+fn header_edit_rebuilds_only_its_users() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().join("header project");
+    fs::create_dir_all(root.join("src/bin")).unwrap();
+    let header = root.join("src/bin/value.h");
+    fs::write(&header, "#define VALUE 11\n").unwrap();
+    fs::write(
+        root.join("src/bin/reader.c"),
+        "#include \"value.h\"\n#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/bin/other.c"),
+        "int main(void) { return 0; }\n",
+    )
+    .unwrap();
+    let build = || run(&root, &["build", "--release"], true).1;
+    // Run the existing binary directly so a second build cannot repair it.
+    let read = || {
+        let out = Command::new(root.join(format!(
+            "build/release/bin/reader{}",
+            std::env::consts::EXE_SUFFIX
+        )))
+        .current_dir(&root)
+        .output()
+        .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let first = build();
+    assert!(
+        first.contains("reader.c") && first.contains("other.c"),
+        "{first}"
+    );
+    assert_eq!(read().trim(), "11");
+    fs::write(header, "#define VALUE 42\n").unwrap();
+    let edited = build();
+    assert!(
+        edited.contains("reader.c") && !edited.contains("other.c"),
+        "{edited}"
+    );
+    assert_eq!(read().trim(), "42");
+    let warm = build();
+    assert!(
+        !warm.contains("Compiling") && !warm.contains("Linking"),
+        "{warm}"
+    );
+}
+
+#[test]
 fn creates_builds_runs_tests_and_cleans_a_native_project() {
     let workspace = tempfile::tempdir().unwrap();
     run(workspace.path(), &["new", "native project"], true);

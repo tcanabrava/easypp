@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 pub const WARNINGS: [&str; 4] = ["-Wall", "-Wextra", "-pedantic", "-Werror"];
 
-const C_STD: &str = "-std=c23";
+pub const C_STD: &str = "-std=c23";
 pub const CPP_STD: &str = "-std=c++23";
 
 pub(super) fn header_unit(
