@@ -6,8 +6,8 @@ follow once the maintainer lifts the hold.
 
 | Last reviewed on 23 December 2026 | Revision |
 | --- | --- |
-| Last reviewed code and CI | `review/1.0-source-scanning` at `f0b3219` |
-| Last verified hosted baseline | [`f0b3219` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51413681143) |
+| Last reviewed code and CI | `review/1.0-source-scanning` at `cf6b210` |
+| Last verified hosted baseline | [`cf6b210` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51422128865) |
 | Development version and [example pin](catalog.rev) | `0.1.0` · [`ec77aa1`](https://github.com/tcanabrava/easypp-examples/tree/ec77aa19b36fc720b9e2a6611c97a09634b3b7de) |
 
 Use this file for current status. Keep detailed reproductions and historical
@@ -96,9 +96,8 @@ for stable behavior.
   system. [Conditions](crates/core/src/cond.rs) now follow `--target`, or the
   compiler in `CXX`, and cached scans record the platform. A file that defines or
   undefines such a macro itself is also handled. Zig builds for Windows and macOS
-  cover this in a [regression](tests/cli/zig.rs), and 543 release tests passed on
-  Linux. The [native test](tests/native_host.rs) still has to run on Windows and
-  macOS in hosted CI.
+  cover this in a [regression](tests/cli/zig.rs), and the
+  [native test](tests/native_host.rs) passed on Windows and macOS in hosted CI.
 - [x] **MEDIUM · Other cross build outputs.** `--linkage shared` always failed with Zig,
   which rejects `--push-state`. Windows programs lacked `.exe` unless MXE built them,
   and Easypp deleted the `.pdb` that Zig wrote beside them. Packages for different
@@ -113,6 +112,14 @@ for stable behavior.
   no static library could be linked, and the hint blamed the user's source. `llvm-ar`
   cannot index GCC's objects, so Easypp now uses the `gcc-ar` that matches the compiler.
   See the [regression](tests/cli/libraries.rs).
+- [x] **HIGH · Header providers.** `<GLFW/glfw3.h>`, an example in the documentation, no
+  longer linked GLFW after `fba9e46`. Comparing 3,466 installed headers with the
+  packages that own them on Arch Linux also exposed common libraries that were never
+  found, including libjpeg, libtiff, GLU, GLEW, ICU, libevent and libsystemd. The
+  [resolver](crates/deps/src/system.rs) now links 125 more of these headers. Rarely
+  included headers without a matching name still need `EASYPP_HEADER_PROVIDERS`, which
+  used to reject every package whose headers are in `/usr/include`.
+  `<stacktrace>` links GCC's separate library. See the [regressions](tests/cli/libraries.rs).
 - [x] **HIGH · Archive ownership.** `easypp package`, merged in pull request 28,
   recorded the builder's account in `.tar.zst` files and its umask in every format.
   Extracting one as root could hand `/usr` to an ordinary user or close it to

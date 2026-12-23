@@ -182,6 +182,68 @@ fn libc_extra(include: &str) -> Option<&'static str> {
     }
 }
 
+/// Packages, then libraries, for common headers whose names do not lead to
+/// them. The first installed one is used.
+fn known_providers(include: &str) -> &'static [&'static str] {
+    match include {
+        "jpeglib.h" => &["libjpeg", "jpeg"],
+        "tiffio.h" => &["libtiff-4", "tiff"],
+        "gif_lib.h" => &["libgif", "gif"],
+        "ares.h" => &["libcares", "cares"],
+        "archive_entry.h" => &["libarchive", "archive"],
+        "lz4frame.h" | "lz4hc.h" => &["liblz4", "lz4"],
+        "zdict.h" => &["libzstd", "zstd"],
+        "libaio.h" => &["libaio", "aio"],
+        "libpq-fe.h" => &["libpq", "pq"],
+        "histedit.h" | "editline/readline.h" => &["libedit", "edit"],
+        "numaif.h" => &["numa"],
+        "H5Cpp.h" => &["hdf5_cpp"],
+        // Python's other packages leave out the interpreter library.
+        "Python.h" => &["python3-embed"],
+        "SDL_image.h" | "SDL2/SDL_image.h" => &["SDL2_image"],
+        "SDL_mixer.h" | "SDL2/SDL_mixer.h" => &["SDL2_mixer"],
+        "SDL_net.h" | "SDL2/SDL_net.h" => &["SDL2_net"],
+        "SDL_ttf.h" | "SDL2/SDL_ttf.h" => &["SDL2_ttf"],
+        // glx.pc links only the GLX entry points.
+        "GL/glx.h" => &["gl", "GL"],
+        "GL/freeglut.h" => &["glut"],
+        "X11/Intrinsic.h" | "X11/Shell.h" => &["xt", "Xt"],
+        "X11/Xauth.h" => &["xau", "Xau"],
+        "X11/xpm.h" => &["xpm", "Xpm"],
+        "brotli/decode.h" => &["libbrotlidec", "brotlidec"],
+        "brotli/encode.h" => &["libbrotlienc", "brotlienc"],
+        "event2/bufferevent_ssl.h" => &["libevent_openssl", "event_openssl"],
+        "event2/thread.h" => &["libevent_pthreads", "event_pthreads"],
+        "hidapi/hidapi.h" => &["hidapi-hidraw", "hidapi-libusb"],
+        "oneapi/tbb.h" => &["tbb"],
+        "pulse/simple.h" => &["libpulse-simple", "pulse-simple"],
+        "rdma/fabric.h" => &["libfabric", "fabric"],
+        "rdma/rdma_cma.h" => &["librdmacm", "rdmacm"],
+        "security/pam_appl.h" | "security/pam_modules.h" => &["pam"],
+        "security/pam_misc.h" => &["pam_misc"],
+        "speex/speex_echo.h"
+        | "speex/speex_jitter.h"
+        | "speex/speex_preprocess.h"
+        | "speex/speex_resampler.h" => &["speexdsp"],
+        "sys/acl.h" => &["libacl", "acl"],
+        "sys/capability.h" => &["libcap", "cap"],
+        _ => match include.split_once('/').map_or("", |(folder, _)| folder) {
+            "AL" => &["openal"],
+            "CL" => &["OpenCL"],
+            "GLES2" | "GLES3" => &["glesv2", "GLESv2"],
+            "event2" => &["libevent", "event"],
+            "grpcpp" => &["grpc++"],
+            "infiniband" => &["libibverbs", "ibverbs"],
+            "json" => &["jsoncpp"],
+            "lzo" => &["lzo2"],
+            "sasl" => &["libsasl2", "sasl2"],
+            "systemd" => &["libsystemd", "systemd"],
+            "unicode" => &["icu-i18n", "icui18n"],
+            _ => &[],
+        },
+    }
+}
+
 /// Compile flags and link flags.
 pub type Flags = (Vec<String>, Vec<String>);
 
@@ -397,7 +459,7 @@ impl System {
             return self.by_exact_name.contains_key(name)
                 && self
                     .try_flags_for(name)
-                    .is_ok_and(|(flags, _)| header_in_flags(&flags, include).is_some());
+                    .is_ok_and(|(flags, _)| self.pin_exposes(&flags, include));
         }
         let compiler_header = self.compiler_header_dir(include).is_some();
         match self.resolve(include) {
@@ -583,6 +645,24 @@ impl System {
             );
         }
 
+        // GCC keeps the implementation in a separate library. LLVM has none.
+        if include == "stacktrace"
+            && let Some(dir) = self.compiler_header_dir(include)
+            && let Some(name) = ["stdc++exp", "stdc++_libbacktrace"]
+                .into_iter()
+                .find(|name| self.snapshot.lib_dirs.iter().any(|d| has_library(d, name)))
+            && !dir.ends_with("v1")
+        {
+            return (
+                Some(SysDep::Lib {
+                    name: name.into(),
+                    dir: None,
+                    include_dir: None,
+                }),
+                "C++ library header with a separate linker library",
+            );
+        }
+
         // Prefer a selected managed package that actually ships this header.
         // This also covers headers that have a system copy under /usr/include.
         let mut managed_matches = self
@@ -605,6 +685,10 @@ impl System {
                 Some(SysDep::Pkg(package.name.clone())),
                 "selected managed package supplies the header",
             );
+        }
+
+        if let Some(provider) = self.known_provider(include) {
+            return (Some(provider), "library known to provide this header");
         }
 
         // In the compiler's default folders: guess the library from the header's name.
@@ -714,6 +798,35 @@ impl System {
         })
     }
 
+    /// The installed package or library behind a header with an unrelated name.
+    fn known_provider(&self, include: &str) -> Option<SysDep> {
+        let names = known_providers(include);
+        let compiler_dir = self.compiler_header_dir(include);
+        let package = names.iter().find_map(|name| {
+            let index = *self.by_exact_name.get(*name)?;
+            let package = &self.snapshot.packages[index];
+            (compiler_dir.is_some() || package.has_header(include))
+                .then(|| SysDep::Pkg(package.name.clone()))
+        });
+        package.or_else(|| {
+            let include_dir = compiler_dir?;
+            let (name, dir) = names.iter().find_map(|name| {
+                let dirs = &mut self.snapshot.lib_dirs.iter();
+                Some((*name, dirs.find(|dir| has_library(dir, name))?))
+            })?;
+            Some(self.library(name, dir, include_dir))
+        })
+    }
+
+    fn library(&self, name: &str, dir: &Path, include_dir: &Path) -> SysDep {
+        let default = self.snapshot.default_lib_dirs.iter().any(|d| d == dir);
+        SysDep::Lib {
+            name: name.into(),
+            include_dir: Some(include_dir.to_owned()),
+            dir: (!default).then(|| dir.to_owned()),
+        }
+    }
+
     fn module_package(&self, include: &str) -> Option<SysDep> {
         self.package(&module_library(include)?)
     }
@@ -752,11 +865,7 @@ impl System {
             });
         }
         let (name, dir) = found?;
-        Some(SysDep::Lib {
-            name: name.into(),
-            include_dir: Some(include_dir.to_owned()),
-            dir: (!self.snapshot.default_lib_dirs.contains(dir)).then(|| dir.clone()),
-        })
+        Some(self.library(name, dir, include_dir))
     }
 
     fn component_package(&self, prefix: &Path, namespace: &str) -> Option<String> {
@@ -818,6 +927,11 @@ impl System {
         )
     }
 
+    /// pkg-config leaves out the folders that the compiler already searches.
+    fn pin_exposes(&self, flags: &[String], include: &str) -> bool {
+        header_in_flags(flags, include).is_some() || self.is_system_header(include)
+    }
+
     pub fn check_header_provider(&self, include: &str) -> Result<(), String> {
         let Some(name) = pinned_provider(include) else {
             return Ok(());
@@ -827,7 +941,7 @@ impl System {
                 "pkg-config package {name:?} pinned for <{include}> by EASYPP_HEADER_PROVIDERS is unavailable"
             ));
         }
-        if header_in_flags(&self.flags_for(name).0, include).is_none() {
+        if !self.pin_exposes(&self.flags_for(name).0, include) {
             return Err(format!(
                 "pkg-config package {name:?} pinned for <{include}> by EASYPP_HEADER_PROVIDERS does not expose that header through its include flags"
             ));
@@ -1052,7 +1166,13 @@ fn candidates(include: &str) -> Vec<&str> {
     if include.contains('/')
         && let Some(first) = path.components().next()
     {
-        out.extend(first.as_os_str().to_str());
+        let folder = first.as_os_str().to_str();
+        // <GLFW/glfw3.h> and <xcb/xcb_cursor.h> name a library more precisely
+        // than their folder does.
+        out.extend(stem.filter(|stem| {
+            folder.is_some_and(|folder| normalize(stem).starts_with(&normalize(folder)))
+        }));
+        out.extend(folder);
     }
     // A bare basename (e.g. json.pc for <vendor/json.hpp>) is not
     // evidence of ownership. Keep the namespace for nested headers.
@@ -1582,6 +1702,8 @@ mod tests {
         assert_eq!(candidates("zlib.h"), vec!["zlib"]);
         assert_eq!(candidates("bzlib.h"), vec!["bzlib", "bzip2", "bz2"]);
         assert_eq!(candidates("fmt/fmt.h"), vec!["fmt"]);
+        assert_eq!(candidates("GLFW/glfw3.h"), vec!["glfw3", "GLFW"]);
+        assert_eq!(candidates("vendor/json.hpp"), vec!["vendor"]);
         assert_eq!(normalize("gtk+-3.0"), "gtk30");
         assert_eq!(
             module_library("boost/json.hpp").as_deref(),

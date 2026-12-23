@@ -983,3 +983,122 @@ fn gcc_link_time_optimization_works_with_static_libraries() {
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
 }
+
+#[test]
+fn headers_lead_to_packages_with_other_names() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("header-names");
+    let headers = [
+        ("GLFW/glfw3.h", Some("glfw3")),
+        ("jpeglib.h", Some("libjpeg")),
+        ("systemd/sd-daemon.h", Some("libsystemd")),
+        ("unicode/unistr.h", Some("icu-i18n")),
+        ("xcb/xcb_cursor.h", Some("xcb-cursor")),
+        ("GL/glx.h", Some("gl")),
+        // A file name alone does not identify the library.
+        ("vendor/json.hpp", None),
+    ];
+    let mut main = String::new();
+    for (header, _) in headers {
+        p.write(&format!("sdk/include/{header}"), "#pragma once\n");
+        main += &format!("#include <{header}>\n");
+    }
+    for package in [
+        "glfw3",
+        "libjpeg",
+        "libsystemd",
+        "systemd",
+        "icu-i18n",
+        "xcb",
+        "xcb-cursor",
+        "gl",
+        "glx",
+        "json",
+    ] {
+        p.write(
+            &format!("sdk/pc/{package}.pc"),
+            &format!("Name: {package}\nDescription: test\nVersion: 1\nLibs: -l{package}\n"),
+        );
+    }
+    p.write(
+        "src/bin/demo.cpp",
+        &format!("{main}int main() {{ return 0; }}\n"),
+    );
+    let out = Command::new(easypp())
+        .args(["info", "--explain"])
+        .current_dir(&p.dir)
+        .env("CPATH", p.dir.join("sdk/include"))
+        .env("PKG_CONFIG_LIBDIR", p.dir.join("sdk/pc"))
+        .env_remove("PKG_CONFIG_PATH")
+        .output()
+        .unwrap();
+    let out = text(&out);
+    for (header, package) in headers {
+        let (_, details) = out
+            .split_once(&format!("Dependency #include <{header}>"))
+            .unwrap_or_else(|| panic!("{header}:\n{out}"));
+        let details = details.split("Dependency #include").next().unwrap();
+        let provider = details
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("Provider "));
+        assert_eq!(provider, package, "{header}:\n{details}");
+    }
+}
+
+#[test]
+fn stacktrace_links_the_gcc_library() {
+    if !have("g++") || !cfg!(target_os = "linux") {
+        return;
+    }
+    let p = Project::temporary("stacktrace");
+    p.write("src/bin/demo.cpp", "#include <version>\nint main() {}\n");
+    let probe = Command::new("g++")
+        .args(["-std=c++23", "-x", "c++", "-", "-o", "probe", "-lstdc++exp"])
+        .current_dir(&p.dir)
+        .stdin(fs::File::open("/dev/null").unwrap())
+        .output()
+        .unwrap();
+    // Older GCC versions have no such library.
+    if text(&probe).contains("stdc++exp") {
+        return;
+    }
+    p.write(
+        "src/bin/demo.cpp",
+        "#include <stacktrace>\nint main() { return std::stacktrace::current().empty(); }\n",
+    );
+    p.ok(&["run"]);
+}
+
+#[test]
+fn a_pin_links_a_library_whose_header_the_compiler_already_finds() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("system-pin");
+    p.write("sdk/include/oddly_named.h", "#pragma once\n")
+        .write(
+            "sdk/pc/provider.pc",
+            "Name: provider\nDescription: test\nVersion: 1\nLibs: -lm\n",
+        )
+        .write(
+            "src/bin/demo.c",
+            "#include <oddly_named.h>\nint main(void) { return 0; }\n",
+        );
+    let build = |pin: &str| {
+        let out = Command::new(easypp())
+            .args(["build", "--release", "-v"])
+            .current_dir(&p.dir)
+            .env("CPATH", p.dir.join("sdk/include"))
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("sdk/pc"))
+            .env_remove("PKG_CONFIG_PATH")
+            .env("EASYPP_HEADER_PROVIDERS", pin)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    assert!(!build("").contains(" -lm"));
+    assert!(build(r#"{"oddly_named.h":"provider"}"#).contains(" -lm"));
+}

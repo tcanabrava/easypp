@@ -361,6 +361,8 @@ package looks up pkg-config dependencies when configuring the client.
   links the library that provides it. It checks these rules in order:
   1. A pkg-config package named like the header: `<SDL2/SDL.h>` → `sdl2`,
      `<curl/curl.h>` → `libcurl`, `<GLFW/glfw3.h>` → `glfw3`, `<zlib.h>` → `zlib`.
+     Easypp also knows some common headers with unrelated names, such as
+     `<jpeglib.h>` → `libjpeg` and `<unicode/unistr.h>` → `icu-i18n`.
   2. A package whose own include folder holds the header: `<SDL.h>` is in
      `/usr/include/SDL2`, `<gtk/gtk.h>` in `/usr/include/gtk-4.0`. If several
      packages match, it prefers the most specific path and newest-looking
@@ -436,7 +438,9 @@ package looks up pkg-config dependencies when configuring the client.
   ```
 
   The selected package must expose the header through its compiler include
-  flags. Easypp reports an error if a used pin names a missing package or
+  flags, or the header must be in a folder the compiler already searches, such
+  as `/usr/include`. This also helps when Easypp finds no library for a header
+  installed there. Easypp reports an error if a used pin names a missing package or
   header. Use the same variable with `easypp info --explain` to see the
   choice and with `--frozen` to reproduce a recorded build.
 
