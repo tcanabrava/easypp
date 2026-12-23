@@ -372,7 +372,9 @@ package looks up pkg-config dependencies when configuring the client.
      `/usr/lib64`, ...: `<pthread.h>` → `-lpthread`. For `<prefix/module...>`
      it tries `lib<prefix>_<module>` first, which covers compiled Boost
      libraries: `<boost/json.hpp>` → `-lboost_json`. Libraries outside the
-     linker's default folders get `-L` and an rpath.
+     linker's default folders get `-L` and an rpath. So do the shared
+     libraries of pkg-config packages in such folders, for example in a
+     prefix added with `PKG_CONFIG_PATH`. `LD_LIBRARY_PATH` still wins.
   4. `<math.h>` → `-lm`.
   5. OpenMP: `<omp.h>` or any `#pragma omp` line adds `-fopenmp` to compiling
      and linking.

@@ -861,3 +861,43 @@ fn visibility_rejects_an_uninstallable_public_header() {
         "{error}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn programs_find_shared_libraries_from_a_pkg_config_prefix() {
+    let p = Project::temporary("pkg-config-prefix");
+    p.write(
+        "provider/src/libs/answer/answer.h",
+        "#pragma once\nint answer(void);\n",
+    )
+    .write(
+        "provider/src/libs/answer/answer.c",
+        "#include \"answer.h\"\nint answer(void) { return 42; }\n",
+    )
+    .write(
+        "app/src/bin/demo.c",
+        "#include <answer/answer.h>\nint main(void) { return answer() != 42; }\n",
+    );
+    for linkage in ["shared", "static"] {
+        let prefix = p.dir.join(linkage);
+        let easypp_in = |dir: &str, args: &[&str]| {
+            let out = Command::new(easypp())
+                .args(args)
+                .current_dir(p.dir.join(dir))
+                .env("PKG_CONFIG_PATH", prefix.join("lib/pkgconfig"))
+                .env_remove("LD_LIBRARY_PATH")
+                .env_remove("DYLD_LIBRARY_PATH")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{linkage} {args:?}:\n{}", text(&out));
+            text(&out)
+        };
+        let install = ["install", "--release", "--linkage", linkage, "--prefix"];
+        easypp_in(
+            "provider",
+            &[&install[..], &[prefix.to_str().unwrap()]].concat(),
+        );
+        let out = easypp_in("app", &["run", "--release", "-v"]);
+        assert_eq!(out.contains("-rpath"), linkage == "shared", "{out}");
+    }
+}

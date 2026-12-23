@@ -864,6 +864,9 @@ impl System {
                             all.push(format!("{option},{}", dir.display()));
                         }
                     } else {
+                        for dir in self.runtime_dirs(&flags) {
+                            all.push(format!("-Wl,-rpath,{}", dir.display()));
+                        }
                         all.extend(self.component_link_flags(name, &flags));
                     }
                     all.extend(flags);
@@ -885,6 +888,37 @@ impl System {
             }
         }
         dedup_link_flags(all)
+    }
+
+    /// Folders from a package's flags that hold its shared libraries, where
+    /// the loader would not look without an rpath.
+    fn runtime_dirs<'a>(&'a self, flags: &'a [String]) -> impl Iterator<Item = &'a Path> {
+        let shared = |dir: &Path| {
+            flags
+                .iter()
+                .filter_map(|flag| flag.strip_prefix("-l"))
+                .any(|name| {
+                    dir.join(format!("lib{name}{}", std::env::consts::DLL_SUFFIX))
+                        .is_file()
+                })
+        };
+        let default = |dir: &Path| {
+            let same = |other: &PathBuf| match (dir.canonicalize(), other.canonicalize()) {
+                (Ok(dir), Ok(other)) => dir == other,
+                _ => dir == other,
+            };
+            self.snapshot.default_lib_dirs.iter().any(same)
+        };
+        flag_dirs(flags, "-L").filter(move |dir| {
+            !cfg!(windows)
+                // Cross snapshots leave this false. Their folders are not on the target.
+                && self.snapshot.pkg_config
+                && dir.is_absolute()
+                // CUDA's stub libraries only satisfy the linker.
+                && !dir.ends_with("stubs")
+                && shared(dir)
+                && !default(dir)
+        })
     }
 
     /// Some projects publish their headers under one include directory, but

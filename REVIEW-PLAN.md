@@ -105,6 +105,10 @@ for stable behavior.
   targets overwrote each other. All are fixed. Shared Windows and macOS libraries
   cannot be built on another system, and Easypp now says so before compiling. See the
   [regressions](tests/cli/zig.rs).
+- [x] **MEDIUM · Libraries in custom prefixes.** A program linked with a shared library
+  found through `PKG_CONFIG_PATH` built, then failed to start because the loader could
+  not find the library. These folders now get an rpath, as other libraries outside the
+  default folders already did. See the [regression](tests/cli/install.rs).
 - [x] **HIGH · Archive ownership.** `easypp package`, merged in pull request 28,
   recorded the builder's account in `.tar.zst` files and its umask in every format.
   Extracting one as root could hand `/usr` to an ordinary user or close it to
