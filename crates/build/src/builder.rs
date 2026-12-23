@@ -122,15 +122,7 @@ fn sanitizer_defaults_source(opts: &Options) -> PathBuf {
 /// Where a target's executable ends up, relative to the project root.
 pub fn exe_path(opts: &Options, target: &Target) -> PathBuf {
     let mut path = opts.dir().join(target_key(target)).into_os_string();
-    if opts
-        .cross
-        .as_ref()
-        .is_some_and(|target| target.mxe.is_some())
-    {
-        path.push(".exe");
-    } else {
-        path.push(std::env::consts::EXE_SUFFIX);
-    }
+    path.push(opts.platform().exe_suffix());
     path.into()
 }
 
@@ -656,7 +648,12 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
         }
     }
     for target in project.targets() {
-        expected.insert(exe_path(opts, target));
+        let exe = exe_path(opts, target);
+        if opts.platform() == Platform::Windows {
+            // Zig writes the debug information beside the program.
+            expected.insert(exe.with_extension("pdb"));
+        }
+        expected.insert(exe);
         if project.target_has_cuda_sources(target) {
             expected.insert(cuda_device_object(opts, target));
         }

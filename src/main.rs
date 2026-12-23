@@ -19,6 +19,7 @@ use easypp_build::{
     project::{self, Generation, Project, Target},
 };
 use easypp_core::{
+    cond::Platform,
     cross,
     layout::{self, BIN_DIR, ExecutableSelection, LIBS_DIR, NameFilter, TESTS_DIR},
     options::Options,
@@ -560,6 +561,13 @@ fn run_action(
             return Err("This command is unavailable for cross targets.".into());
         }
     }
+    if builds_project
+        && opts.shared
+        && matches!(opts.platform(), Platform::Windows | Platform::MacOs)
+        && opts.platform() != Platform::HOST
+    {
+        return Err("--linkage shared cannot build Windows or macOS libraries on another system. Use --linkage static.".into());
+    }
 
     if matches!(action, Actions::Watch) {
         opts.release_project();
@@ -706,18 +714,12 @@ fn run_action(
                     PackageFormat::Deb => easypp_packaging::PackageFormat::Deb,
                 })
                 .collect();
-            let arch = opts
-                .cross
-                .as_ref()
-                .map_or(std::env::consts::ARCH, |target| {
-                    target.triple.split('-').next().unwrap()
-                });
             easypp_packaging::package(
                 &built,
                 &formats,
                 &output_dir,
                 &prefix,
-                arch,
+                opts.cross.as_ref(),
                 interrupt_handler("packaging")?,
             )?;
             Ok(ExitCode::SUCCESS)

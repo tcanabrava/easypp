@@ -1,6 +1,7 @@
 //! Native shared library outputs and the corresponding compiler driver flags.
 
 use super::path_str;
+use easypp_core::toolchain;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -72,9 +73,15 @@ impl Format {
                 if program {
                     cmd.push("-Wl,-rpath,$ORIGIN/../lib".into());
                 }
-                cmd.push("-Wl,--push-state,--no-as-needed".into());
+                // Zig lacks --push-state. It drops unused libraries by default.
+                let (keep, restore) = if toolchain::program_is_zig(&cmd[0]) {
+                    ("-Wl,--no-as-needed", "-Wl,--as-needed")
+                } else {
+                    ("-Wl,--push-state,--no-as-needed", "-Wl,--pop-state")
+                };
+                cmd.push(keep.into());
                 cmd.extend(paths.iter().map(|path| path_str(path)));
-                cmd.push("-Wl,--pop-state".into());
+                cmd.push(restore.into());
             }
             Self::MachO => {
                 if program {

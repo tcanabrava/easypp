@@ -3,7 +3,7 @@
 use crate::install::{self, Destination};
 use crate::package;
 use easypp_build::builder::BuildResult;
-use easypp_core::ui;
+use easypp_core::{cross::Target, ui};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -34,7 +34,7 @@ pub fn run(
     formats: &[Format],
     output_dir: &Path,
     prefix: &Path,
-    arch: &str,
+    target: Option<&Target>,
     cancelled: impl Fn() -> bool,
 ) -> Result<(), String> {
     let project = built.plan.project();
@@ -58,6 +58,9 @@ pub fn run(
     } else {
         formats
     };
+    let arch = target.map_or(std::env::consts::ARCH, Target::arch);
+    // Packages for several targets can share a directory.
+    let suffix = target.map_or(String::new(), |target| format!("-{}", target.triple));
     let mut done = Vec::new();
     for &format in formats {
         if done.contains(&format) {
@@ -66,7 +69,7 @@ pub fn run(
         done.push(format);
         let file = match format {
             Format::Deb => format!("{}_{version}_{}.deb", debian_name(&name), debian_arch(arch)),
-            _ => format!("{name}-{version}.{}", format.extension()),
+            _ => format!("{name}-{version}{suffix}.{}", format.extension()),
         };
         let output = output_dir.join(file);
         let error = |e: io::Error| format!("cannot write {}: {e}", output.display());

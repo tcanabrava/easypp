@@ -99,6 +99,12 @@ for stable behavior.
   cover this in a [regression](tests/cli/zig.rs), and 543 release tests passed on
   Linux. The [native test](tests/native_host.rs) still has to run on Windows and
   macOS in hosted CI.
+- [x] **MEDIUM · Other cross build outputs.** `--linkage shared` always failed with Zig,
+  which rejects `--push-state`. Windows programs lacked `.exe` unless MXE built them,
+  and Easypp deleted the `.pdb` that Zig wrote beside them. Packages for different
+  targets overwrote each other. All are fixed. Shared Windows and macOS libraries
+  cannot be built on another system, and Easypp now says so before compiling. See the
+  [regressions](tests/cli/zig.rs).
 - [x] **HIGH · Archive ownership.** `easypp package`, merged in pull request 28,
   recorded the builder's account in `.tar.zst` files and its umask in every format.
   Extracting one as root could hand `/usr` to an ordinary user or close it to

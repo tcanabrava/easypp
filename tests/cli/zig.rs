@@ -148,8 +148,9 @@ fn zig_driver_arguments_cross_compile() {
         "zig cc -target x86_64-windows-gnu",
         "zig c++ -target x86_64-windows-gnu",
     );
-    let bytes = fs::read(&exe).unwrap();
+    let bytes = fs::read(exe.with_extension("exe")).unwrap();
     assert!(bytes.starts_with(b"MZ"));
+    assert!(exe.with_extension("pdb").is_file());
     assert!(bytes.windows(4).any(|w| w == b"PE\x00\x00"));
 
     zig_run(
@@ -233,5 +234,81 @@ fn zig_cross_builds_link_libraries_included_for_the_target() {
     );
     for triple in ["x86_64-windows-gnu", "aarch64-macos"] {
         zig_run(&p, &["build", "--target", triple], "zig cc", "zig c++");
+    }
+}
+
+#[test]
+fn zig_links_project_libraries_as_shared() {
+    if !have_zig() {
+        return;
+    }
+    let p = Project::temporary("zig-shared");
+    p.write(
+        "src/libs/answer/answer.h",
+        "#pragma once\nint answer(void);\n",
+    )
+    .write(
+        "src/libs/answer/answer.c",
+        "#include \"answer.h\"\nint answer(void) { return 42; }\n",
+    )
+    .write("src/libs/plugin/plugin.h", "#pragma once\n")
+    .write(
+        "src/libs/plugin/plugin.c",
+        "#include <stdio.h>\n\
+             __attribute__((constructor)) static void load(void) { puts(\"plugin loaded\"); }\n",
+    )
+    .write(
+        "src/bin/demo.c",
+        "#include <answer/answer.h>\n#include <plugin/plugin.h>\n#include <stdio.h>\n\
+             int main(void) { printf(\"answer %d\\n\", answer()); return 0; }\n",
+    );
+    // The program needs the plugin even though it uses none of its symbols.
+    let out = zig_run(&p, &["run", "--linkage", "shared"], "zig cc", "zig c++");
+    assert!(
+        out.contains("plugin loaded") && out.contains("answer 42"),
+        "{out}"
+    );
+    if cfg!(target_os = "linux") {
+        let out = Command::new(easypp())
+            .args([
+                "build",
+                "--linkage",
+                "shared",
+                "--target",
+                "x86_64-windows-gnu",
+            ])
+            .current_dir(&p.dir)
+            .env("CC", "zig cc")
+            .env("CXX", "zig c++")
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            text(&out).contains("Use --linkage static."),
+            "{}",
+            text(&out)
+        );
+    }
+}
+
+#[test]
+fn packages_for_different_targets_have_different_names() {
+    if !have_zig() || !cfg!(target_os = "linux") {
+        return;
+    }
+    let p = Project::temporary("zig-packages");
+    p.write("src/bin/demo.c", "int main(void) { return 0; }\n")
+        .write("easypp.conf", "version = \"1.2.3\"\n");
+    let triple = "aarch64-linux-musl";
+    zig_run(&p, &["package", "--release"], "zig cc", "zig c++");
+    zig_run(
+        &p,
+        &["package", "--release", "--target", triple],
+        "zig cc",
+        "zig c++",
+    );
+    for suffix in ["", "-aarch64-linux-musl"] {
+        let name = format!("build/packages/p-1.2.3{suffix}.tar.zst");
+        assert!(p.exists(&name), "{name}");
     }
 }

@@ -1557,7 +1557,8 @@ even when the default installer would fall back to `~/easypp`.
 On Linux, `easypp package --release` installs the project into a temporary
 staging directory and writes a `.tar.zst` archive with a `.sha256` file under
 `build/packages`. Use `--format deb` or `--format zip` for the other formats,
-and `--prefix` to replace the default `/usr`.
+and `--prefix` to replace the default `/usr`. With `--target`, the names of
+`.tar.zst` and `.zip` files include the target triple.
 
 This command is outside the 1.0 compatibility contract. Its options and the
 package contents may change. A `.deb` does not yet declare the packages it

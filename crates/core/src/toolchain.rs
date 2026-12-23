@@ -138,7 +138,7 @@ fn select(variable: &str, clang: &str, gcc: &str) -> Result<Compiler, String> {
     Ok(Compiler { program, args })
 }
 
-fn program_is_zig(program: &str) -> bool {
+pub fn program_is_zig(program: &str) -> bool {
     std::path::Path::new(program)
         .file_stem()
         .unwrap_or_default()

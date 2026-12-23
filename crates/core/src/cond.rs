@@ -54,6 +54,11 @@ impl Platform {
         found
     }
 
+    /// What the system expects at the end of a program's file name.
+    pub fn exe_suffix(self) -> &'static str {
+        if self == Self::Windows { ".exe" } else { "" }
+    }
+
     /// Whether the supported compilers define `name` for this platform.
     fn defines(self, name: &str) -> Truth {
         let on = |platform| match self {
