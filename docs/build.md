@@ -98,8 +98,8 @@ component:
   `"soapWeatherBindingProxy.h"` selects gSOAP when there is one matching
   WSDL. Install the gSOAP development tools and runtime. A C-only component
   gets the C client API. C++ components can also request generated proxy
-  classes. Include the generated `.nsmap` for the WSDL binding if your
-  application needs its namespace table.
+  classes. Include the generated `.nsmap` for the WSDL binding in one source
+  file. The gSOAP runtime does not link without its namespace table.
 
 Use an explicit mapping in `easypp.conf` when the header has a custom name
 or the component contains several WSDLs. Paths are relative to the project root.

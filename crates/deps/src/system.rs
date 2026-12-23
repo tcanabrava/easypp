@@ -790,6 +790,14 @@ impl System {
         if deps.iter().any(crate::qt::is_qt) {
             push_unique(&mut out, "-fPIC".into());
         }
+        if deps
+            .iter()
+            .any(|dep| matches!(dep, SysDep::Pkg(name) if name == crate::soap::GSOAP_C))
+        {
+            for flag in crate::soap::GSOAP_C_FLAGS {
+                push_unique(&mut out, flag.into());
+            }
+        }
         out
     }
 

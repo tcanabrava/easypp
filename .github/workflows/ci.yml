@@ -79,7 +79,7 @@ jobs:
             git rust ccache clang llvm gcc lld lldb zig openmp openmpi pkgconf cmake make ninja flex bison gettext diffutils cuda fftw hdf5 xxhash \
             zlib sdl2-compat gtk4 boost boost-libs qt6-base qt6-declarative qt6-shadertools qt6-tools qt6-wayland wayland gtest catch2 \
             libkdegames kcrash kdbusaddons kiconthemes vte4 fmt pcre2 python-pipx python-pillow \
-            glib2-devel protobuf protobuf-c grpc \
+            glib2-devel protobuf protobuf-c grpc gsoap kdsoap \
             aarch64-linux-gnu-gcc qemu-user arm-none-eabi-gcc qemu-system-arm
           echo /opt/cuda/bin >> "$GITHUB_PATH"
 
@@ -102,11 +102,11 @@ jobs:
           qemu-aarch64 --version || qemu-aarch64-static --version
           test -d /usr/aarch64-linux-gnu
           # Some generators do not accept --version. The tests run them on real inputs.
-          for tool in gdbus-codegen protoc-gen-c grpc_cpp_plugin ld64.lld lld-link \
+          for tool in gdbus-codegen protoc-gen-c grpc_cpp_plugin wsdl2h soapcpp2 kdwsdl2cpp-qt6 ld64.lld lld-link \
             llvm-ar llvm-lipo llvm-install-name-tool; do
             test -x "$(command -v "$tool")" || { echo "Missing required tool: $tool" >&2; exit 1; }
           done
-          pkg-config --print-errors --exists gio-2.0 protobuf libprotobuf-c grpc++ Qt6Core Qt6Test Qt6Widgets
+          pkg-config --print-errors --exists gio-2.0 protobuf libprotobuf-c grpc++ gsoap gsoap++ Qt6Core Qt6Test Qt6Widgets
           qt_bin=$(pkg-config --variable=bindir Qt6Core)
           for tool in lconvert lrelease; do
             test -x "$qt_bin/$tool" || "$tool" --version || "$tool-qt6" --version

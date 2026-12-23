@@ -1,4 +1,5 @@
 use super::support::*;
+use easypp_core::process::in_path;
 
 const WSDL: &str = include_str!("../fixtures/soap/weather.wsdl");
 const XSD: &str = include_str!("../fixtures/soap/weather.xsd");
@@ -45,8 +46,8 @@ fn kdsoap_uses_the_generated_include_to_select_the_wsdl() {
             .contains("Generating kdwsdl2cpp")
     );
     let mut programs = vec!["demo"];
-    if have("wsdl2h")
-        && have("soapcpp2")
+    if in_path("wsdl2h")
+        && in_path("soapcpp2")
         && Command::new("pkg-config")
             .args(["--exists", "gsoap"])
             .status()
@@ -127,7 +128,7 @@ target_link_libraries(consumer PRIVATE p::weather)
 
 #[test]
 fn gsoap_selects_c_and_cpp_clients_and_accepts_an_explicit_wsdl() {
-    if !have("wsdl2h") || !have("soapcpp2") || !have("pkg-config") {
+    if !in_path("wsdl2h") || !in_path("soapcpp2") || !have("pkg-config") {
         return;
     }
     let p = Project::temporary("gsoap");
@@ -138,7 +139,7 @@ fn gsoap_selects_c_and_cpp_clients_and_accepts_an_explicit_wsdl() {
         .write("src/bin/cpp-client/weather.xsd", XSD)
         .write(
             "src/bin/cpp-client/main.cpp",
-            "#include \"soapWeatherBindingProxy.h\"\nint main() { WeatherBindingProxy proxy; return 0; }\n",
+            "#include \"soapWeatherBindingProxy.h\"\n#include \"WeatherBinding.nsmap\"\nint main() { WeatherBindingProxy proxy; return 0; }\n",
         );
     for name in ["c-client", "cpp-client"] {
         let out = p.ok(&["run", "--release", name]);

@@ -2,7 +2,7 @@
 
 use easypp_build::project::{Library, Project, private_header};
 use easypp_core::{layout::is_hidden, project_config, source::has_header_extension};
-use easypp_deps::{kde, system::SysDep};
+use easypp_deps::{kde, soap, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::fs;
@@ -354,6 +354,13 @@ impl<'a> CMakePackages<'a> {
                     .collect::<Vec<_>>()
                     .join(";");
                 let _ = writeln!(w, r#"_easypp_check_abi({name} {var} "{expected}")"#);
+                if !installed && name == soap::GSOAP_C {
+                    let _ = writeln!(
+                        w,
+                        "target_compile_options(PkgConfig::{var} INTERFACE {})",
+                        soap::GSOAP_C_FLAGS.join(" ")
+                    );
+                }
             }
         }
         for (package, names) in &self.components {

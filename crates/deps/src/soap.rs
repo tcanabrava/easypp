@@ -13,6 +13,9 @@ pub const KD_CLIENT: &str = "KDSoap::kdsoap";
 pub const KD_SERVER: &str = "KDSoap::kdsoap-server";
 pub const KD_CMAKE_PACKAGE: &str = "KDSoap CONFIG NAMES KDSoap-qt6 KDSoap-Qt6 KDSoap";
 pub const OUTPUT_DIR: &str = "soap";
+pub const GSOAP_C: &str = "gsoap";
+/// The C runtime header needs `locale_t`, and generated C headers contain empty structs.
+pub const GSOAP_C_FLAGS: [&str; 2] = ["-D_GNU_SOURCE", "-Wno-pedantic"];
 
 #[derive(Clone, Debug)]
 pub struct Input {
@@ -356,7 +359,7 @@ impl Input {
         let names: &[&str] = match self.generator {
             Generator::Kdsoap { server: true, .. } => &[KD_SERVER, KD_CLIENT, "Qt6Core"],
             Generator::Kdsoap { .. } => &[KD_CLIENT, "Qt6Core"],
-            Generator::Gsoap { c: true, .. } => &["gsoap"],
+            Generator::Gsoap { c: true, .. } => &[GSOAP_C],
             Generator::Gsoap { .. } => &["gsoap++"],
         };
         names

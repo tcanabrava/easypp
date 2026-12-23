@@ -290,8 +290,12 @@ impl CompileClass {
             third_party: src.starts_with("src/thirdparty"),
             grammar,
             c_flags: generated.map(generated_c_flags).unwrap_or_default(),
-            generated_binding: generated
-                .is_some_and(|path| dirs.iter().any(|dir| path.starts_with(dir))),
+            // Bindings are in <kind>/<component>/<generator>.
+            generated_binding: generated.is_some_and(|path| {
+                path.iter()
+                    .skip(2)
+                    .any(|part| dirs.iter().any(|dir| part == *dir))
+            }),
         }
     }
 }
@@ -459,4 +463,26 @@ pub(super) fn compile_command(
     }
     cmd.extend(["-c".into(), path_str(src), "-o".into(), path_str(obj)]);
     (cmd, imports)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_generated_bindings_compile_without_warnings() {
+        let generated = Path::new("build/release/gen");
+        for (source, expected) in [
+            ("bin/client/soap/soapC.c", true),
+            ("libs/api/protobuf/v1/api.pb.cc", true),
+            ("tests/bus/gdbus/service.c", true),
+            ("libs/api/moc_window.cpp", false),
+            ("libs/protobuf/moc_window.cpp", false),
+        ] {
+            let class = CompileClass::of(&generated.join(source), generated);
+            assert_eq!(class.generated_binding, expected, "{source}");
+        }
+        let own = CompileClass::of(Path::new("src/libs/api/soap/a.c"), generated);
+        assert!(!own.generated_binding);
+    }
 }
