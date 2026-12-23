@@ -87,7 +87,7 @@ fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Resu
             .into_iter()
             .find(|name| process::in_path(name))
         {
-            ok &= tool(ar, "Install llvm-ar or the system binutils package.");
+            ok &= check_archiver(ar);
         } else {
             ui::error("Missing an archiver. Install llvm-ar or the system binutils package.");
             ok = false;
@@ -379,6 +379,37 @@ fn explain_header(
 
 fn tool(name: &str, hint: &str) -> bool {
     check_tool(Command::new(name), name, hint)
+}
+
+/// Apple's ar has no --version option, so create an archive instead.
+fn check_archiver(name: &str) -> bool {
+    let result = (|| -> std::io::Result<_> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("member"), "easypp")?;
+        // The member is not an object file, so omit the symbol table.
+        let output = Command::new(name)
+            .current_dir(dir.path())
+            .args(["rcS", "check.a", "member"])
+            .output()?;
+        if output.status.success() && !dir.path().join("check.a").is_file() {
+            return Err(std::io::Error::other("it produced no archive"));
+        }
+        Ok(output)
+    })();
+    match result {
+        Ok(output) if output.status.success() => {
+            ui::status("Found", name);
+            return true;
+        }
+        Ok(output) => ui::error(&format!(
+            "{name} cannot create an archive ({}):\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(e) => ui::error(&format!("{name} cannot create an archive: {e}")),
+    }
+    ui::help("Install llvm-ar or the system binutils package.");
+    false
 }
 
 fn check_tool(mut command: Command, name: &str, hint: &str) -> bool {

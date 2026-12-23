@@ -255,3 +255,52 @@ fn doctor_reports_missing_cuda_and_conan_without_installing_or_building() {
     }
     assert!(!project.exists("build") && !project.exists("compile_commands.json"));
 }
+
+#[test]
+fn check_accepts_an_archiver_without_a_version_option() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("archiver-check");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n");
+    let archiver = easypp_core::process::executable_in_path("llvm-ar")
+        .or_else(|| easypp_core::process::executable_in_path("ar"))
+        .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let check = |script: &str| {
+        p.write("tools/llvm-ar", script);
+        fs::set_permissions(
+            p.dir.join("tools/llvm-ar"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        Command::new(easypp())
+            .args(["info", "--check", "--release"])
+            .current_dir(&p.dir)
+            .env("ARCHIVER", &archiver)
+            .env("PATH", &path)
+            .output()
+            .unwrap()
+    };
+    // Apple's ar prints its usage and fails.
+    let apple = "#!/bin/sh\n[ \"$1\" != --version ] || { echo usage >&2; exit 1; }\nexec \"$ARCHIVER\" \"$@\"\n";
+    let out = check(apple);
+    assert!(out.status.success(), "{}", text(&out));
+    for (script, expected) in [
+        (
+            "#!/bin/sh\necho broken archiver >&2\nexit 1\n",
+            "broken archiver",
+        ),
+        ("#!/bin/sh\nexit 0\n", "produced no archive"),
+    ] {
+        let out = check(script);
+        assert!(
+            !out.status.success() && text(&out).contains(expected),
+            "{}",
+            text(&out)
+        );
+    }
+}
