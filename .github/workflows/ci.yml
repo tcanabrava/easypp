@@ -256,6 +256,9 @@ jobs:
       - name: Build and exercise the native CLI
         run: cargo test --locked --test native_host
 
+      - name: Check and record the selected C and C++ compilers
+        run: cargo run --locked --bin easypp -- info --check --release
+
   nix:
     runs-on: ubuntu-latest
     steps:
