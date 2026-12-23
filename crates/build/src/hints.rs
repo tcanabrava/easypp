@@ -113,6 +113,13 @@ fn package_search(name: &str) -> String {
 
 /// Help for `undefined reference to ...` (GNU ld) and `undefined symbol: ...` (lld).
 pub fn link(project: &Project, build: &BuildInputs, output: &str, verbose: bool) -> Vec<String> {
+    if misses_sanitizer_runtime(output) {
+        return vec![
+            "Debug builds need the compiler's sanitizer runtime. Install compiler-rt on Arch or \
+             libclang-rt-<version>-dev on Debian and Ubuntu, or build with `--release`."
+                .into(),
+        ];
+    }
     let symbols: BTreeSet<String> = output
         .lines()
         .filter_map(|line| {
@@ -170,6 +177,15 @@ pub fn link(project: &Project, build: &BuildInputs, output: &str, verbose: bool)
         hints.push("Rerun the same command with `--verbose` to see the linker command.".into());
     }
     hints
+}
+
+fn misses_sanitizer_runtime(output: &str) -> bool {
+    output.lines().any(|line| {
+        (line.contains("cannot find") || line.contains("cannot open"))
+            && ["clang_rt.asan", "clang_rt.ubsan", "-lasan", "-lubsan"]
+                .iter()
+                .any(|name| line.contains(name))
+    })
 }
 
 fn undefined(symbol: &str, files: &[(PathBuf, String)]) -> String {
@@ -373,6 +389,20 @@ mod tests {
         let help = missing_header(&Project::default(), "unity.h");
         assert!(help.contains("ThrowTheSwitch/Unity.git"), "{help}");
         assert!(help.contains("<unity/unity.h>"), "{help}");
+    }
+
+    #[test]
+    fn explains_a_missing_sanitizer_runtime() {
+        for line in [
+            "/usr/bin/ld: cannot find /usr/lib/clang/18/lib/linux/libclang_rt.asan-x86_64.a: No such file or directory",
+            "ld.lld: error: cannot open /usr/lib/clang/18/lib/linux/libclang_rt.asan-x86_64.a: No such file or directory",
+            "/usr/bin/ld: cannot find -lasan: No such file or directory",
+        ] {
+            let help = link(&Project::default(), &BuildInputs::default(), line, false);
+            assert!(help.len() == 1 && help[0].contains("--release"), "{help:?}");
+        }
+        let other = "/usr/bin/ld: cannot find -lz: No such file or directory";
+        assert!(link(&Project::default(), &BuildInputs::default(), other, false).is_empty());
     }
 
     #[test]

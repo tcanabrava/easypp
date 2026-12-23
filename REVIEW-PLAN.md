@@ -6,7 +6,7 @@ branch on 23 December. No 1.0 candidate has been qualified.
 
 | Last reviewed on 23 December 2026 | Revision |
 | --- | --- |
-| Last reviewed code and CI | `review/1.0-native-qualification` at `64bffcb`, plus the URL settings, SOCKS and gSOAP fixes that follow it |
+| Last reviewed code and CI | `review/1.0-native-qualification` at `0bbc31f`, plus the sanitizer runtime hint that follows it |
 | Last verified hosted baseline | [`277e2c5` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51266181293) |
 | Development version and [example pin](catalog.rev) | `0.1.0` · [`182132a`](https://github.com/tcanabrava/easypp-examples/tree/182132aec68c44ee619b841c0edb7ac09ffe93e5) |
 
@@ -99,9 +99,10 @@ for stable behavior.
 
 ## Qualify the Linux x86-64 candidate
 
-The [December rehearsal](docs/1.0-plan.md#linux-development-rehearsal-on-december-22-2026)
-used an earlier development archive. Use the [current release procedure](docs/releasing.md)
-and record the exact artifact in the [candidate record](docs/1.0-plan.md#candidate-record).
+The [latest rehearsal](docs/1.0-plan.md#linux-development-rehearsal-on-december-23-2026)
+passed on Arch Linux and Ubuntu 24.04 with a development archive from `0bbc31f`.
+Use the [current release procedure](docs/releasing.md) and record the exact
+artifact in the [candidate record](docs/1.0-plan.md#candidate-record).
 
 - [ ] **Version and inputs.** Align workspace and internal dependency versions,
   lockfile, release examples, docs and [EasyBuild recipe](packaging/easybuild/).
