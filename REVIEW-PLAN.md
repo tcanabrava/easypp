@@ -1,12 +1,13 @@
 # Easypp 1.0 review tracker
 
-**Next check** — Repeat the missing-tool checks on hosted runners. All seven CI
-jobs pass at `17b95b0`. No 1.0 candidate has been qualified.
+**Next check** — Choose the candidate version, then qualify that commit using the
+[steps below](#qualify-the-linux-x86-64-candidate). The open review work is
+complete at `f7236d4`. No 1.0 candidate has been qualified.
 
 | Last reviewed on 23 December 2026 | Revision |
 | --- | --- |
-| Last reviewed code and CI | `review/1.0-native-qualification` at `17b95b0`, plus the test log change that follows it |
-| Last verified hosted baseline | [`17b95b0` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51336892745) |
+| Last reviewed code and CI | `review/1.0-native-qualification` at `f7236d4` |
+| Last verified hosted baseline | [`f7236d4` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51340714425) |
 | Development version and [example pin](catalog.rev) | `0.1.0` · [`182132a`](https://github.com/tcanabrava/easypp-examples/tree/182132aec68c44ee619b841c0edb7ac09ffe93e5) |
 
 Use this file for current status. Keep detailed reproductions and historical
@@ -25,7 +26,7 @@ for stable behavior.
    failures and the reason for any skip. Reopen checks affected by later changes.
    The boxes below distinguish development checks from release qualification.
 
-## Open review work
+## Review work
 
 - [x] **HIGH · Native toolchains.** At `17b95b0`, macOS 15 ARM64 with Apple
   Clang 17.0.0 passed 10 folder and 5 [native tests](tests/native_host.rs).
@@ -46,19 +47,27 @@ for stable behavior.
   `64bffcb` still ignored `http.<url>.*` settings, bypassing a proxy set for one
   host, and rejected SOCKS proxies. Both now match Git 2.56.1 in 21 local cases
   covering certificates, proxies, tokens and precedence.
-- [ ] **HIGH · Missing prerequisites.** Repeat the [negative CI checks](docs/1.0-plan.md#1-restore-confidence-in-ci)
-  on hosted runners. A missing required tool must fail the relevant job. Test logs
-  now print a `note:` for each unavailable tool, even when the test passes. Use
-  them to record what the hosted jobs skipped. An audit of early returns in
-  the CLI tests found three that can pass without running in the main Linux job.
-  The two [SOAP tests](tests/cli/soap.rs) lacked their tools, which CI now
-  installs and checks. The [kernel generator test](tests/cli/platforms.rs) needs
-  headers for the host kernel. CI now links the Arch headers under that name and
-  checks them. In an Arch container without its own headers, this setup built the
-  test's modules and the `kernel-dice` example. The hosted header check and test
-  passed at `17b95b0`. The vcpkg and Spack examples also
-  skip in CI. Both ran in Arch containers with vcpkg 2026-11-30 and Spack `eb4beb0`,
-  including Debug, `--no-provision`, CMake export and a rebuild after `clean`.
+- [x] **HIGH · Missing prerequisites.** A [throwaway branch](https://github.com/tcanabrava/easypp/actions/runs/51340714431)
+  at `c7f86ff` removed one requirement from each hosted job except Nix. All six
+  failed at the affected step and named the cause. The branch removed gSOAP from
+  the Linux job, ReFrame, and MrDocs from `PATH`, and set a nonexistent `CXX` in
+  the beginner, macOS and Windows jobs. Nix, left unchanged, passed.
+
+  Test logs now print a `note:` for each unavailable tool, even when the test
+  passes. At `f7236d4`, the hosted Linux job skipped only these examples.
+
+  | Example | Missing in the Linux job | Other evidence |
+  | --- | --- | --- |
+  | `json-message` | Conan | The beginner job runs another Conan example with an empty cache |
+  | `fmt-table` | vcpkg | Passed in an Arch container with vcpkg 2026-11-30 |
+  | `zlib-checksum` | Spack | Passed in an Arch container with Spack `eb4beb0` |
+  | `windows-version` | MXE | [Earlier local check](docs/1.0-plan.md#1-restore-confidence-in-ci) under Wine |
+
+  The runner has no `nvidia-smi`, so the Zig CUDA test builds its program there but
+  does not run it.
+  An audit also found three tests that passed without running. CI now installs and
+  checks the tools for both [SOAP tests](tests/cli/soap.rs) and the headers for the
+  [kernel generator test](tests/cli/platforms.rs).
 - [x] **HIGH · gSOAP C clients.** They failed to compile, because gSOAP needs GNU
   declarations and empty structs that the strict C flags reject. Its test hid this
   by probing `wsdl2h --version`, which gSOAP rejects. Native builds also never
