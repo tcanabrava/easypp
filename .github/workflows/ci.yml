@@ -80,8 +80,12 @@ jobs:
             zlib sdl2-compat gtk4 boost boost-libs qt6-base qt6-declarative qt6-shadertools qt6-tools qt6-wayland wayland gtest catch2 \
             libkdegames kcrash kdbusaddons kiconthemes vte4 fmt pcre2 python-pipx python-pillow \
             glib2-devel protobuf protobuf-c grpc gsoap kdsoap \
-            aarch64-linux-gnu-gcc qemu-user arm-none-eabi-gcc qemu-system-arm
+            aarch64-linux-gnu-gcc qemu-user arm-none-eabi-gcc qemu-system-arm linux-headers
           echo /opt/cuda/bin >> "$GITHUB_PATH"
+          # The runner's kernel is not from Arch. The tests build modules without
+          # loading them, so let its release name select the Arch headers.
+          headers=(/usr/lib/modules/*/build)
+          ln -s "${headers[0]%/build}" "/usr/lib/modules/$(uname -r)"
 
       - *checkout
 
@@ -101,6 +105,7 @@ jobs:
           done
           qemu-aarch64 --version || qemu-aarch64-static --version
           test -d /usr/aarch64-linux-gnu
+          test -f "/lib/modules/$(uname -r)/build/Makefile"
           # Some generators do not accept --version. The tests run them on real inputs.
           for tool in gdbus-codegen protoc-gen-c grpc_cpp_plugin wsdl2h soapcpp2 kdwsdl2cpp-qt6 ld64.lld lld-link \
             llvm-ar llvm-lipo llvm-install-name-tool; do
@@ -255,6 +260,10 @@ jobs:
 
       - name: Build and exercise the native CLI
         run: cargo test --locked --test native_host
+
+      # Each platform verifies certificates differently.
+      - name: Fetch an example over HTTPS
+        run: cargo run --locked --bin easypp -- new fetched-example --example default/cli/hello
 
       - name: Check and record the selected C and C++ compilers
         run: cargo run --locked --bin easypp -- info --check --release
