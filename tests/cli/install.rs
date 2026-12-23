@@ -256,6 +256,52 @@ target_link_libraries(client PRIVATE p::parallel)
     }
 }
 
+#[test]
+fn exported_targets_avoid_cmake_names_and_each_other() {
+    let p = Project::temporary("cmake-target-names");
+    let program = "#include \"score/score.h\"\nint main(void) { return score(); }\n";
+    p.write("src/libs/score/score.h", "int score(void);\n")
+        .write(
+            "src/libs/score/score.c",
+            "#include \"score.h\"\nint score(void) { return 0; }\n",
+        )
+        .write(
+            "src/libs/install/install.c",
+            "int unused(void) { return 0; }\n",
+        );
+    p.write("src/bin/score.c", program);
+    for name in ["score", "score_test", "test"] {
+        p.write(&format!("src/tests/{name}.c"), program);
+    }
+    p.write("src/bin/help.c", program);
+    let error = p.fails(&["export-cmake"]);
+    assert!(
+        error.contains("cannot export program 'help'") && error.contains("rename src/bin/help.c"),
+        "{error}"
+    );
+    assert!(!p.exists("CMakeLists.txt"));
+    p.remove("src/bin/help.c");
+    p.ok(&["export-cmake"]);
+    if !(have("cmake") && have("ninja")) {
+        return;
+    }
+    run_cmake(&p.dir, &["-S", ".", "-B", "out", "-G", "Ninja"]);
+    run_cmake(&p.dir, &["--build", "out"]);
+    run_cmake(&p.dir, &["--build", "out", "--target", "test"]);
+    run_cmake(&p.dir, &["--install", "out", "--prefix", "prefix"]);
+    assert!(p.exists("prefix/bin/score"));
+    assert!(p.exists("prefix/lib/libinstall.a"));
+    let output = Command::new("ctest")
+        .args(["--test-dir", "out", "-N"])
+        .current_dir(&p.dir)
+        .output()
+        .unwrap();
+    for (index, name) in ["score", "score_test", "test"].iter().enumerate() {
+        let line = format!("Test #{}: {name}\n", index + 1);
+        assert!(text(&output).contains(&line), "{}", text(&output));
+    }
+}
+
 fn run_cmake(dir: &Path, args: &[&str]) {
     let output = Command::new("cmake")
         .args(args)

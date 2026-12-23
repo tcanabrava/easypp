@@ -1,7 +1,6 @@
 # Easypp 1.0 review tracker
 
 **Next check** — The release is on hold while the review looks for more defects.
-Exercise installation, removal and CMake export with unusual projects next.
 No 1.0 candidate has been qualified. The [candidate steps](#qualify-the-linux-x86-64-candidate)
 follow once the maintainer lifts the hold.
 
@@ -88,6 +87,22 @@ for stable behavior.
   formatting, Clippy, the beginner walkthrough, native tests on stable Rust and the
   student and Conan checks passed. MrDocs, Breathe, ReFrame and SOAP tools were
   unavailable. Hosted CI has not run on this change.
+
+- [x] **HIGH · Archive ownership.** `easypp package`, merged in pull request 28,
+  recorded the builder's account in `.tar.zst` files and its umask in every format.
+  Extracting one as root could hand `/usr` to an ordinary user or close it to
+  others. All formats now record root and mode 755 directories. See
+  [packages](crates/packaging/src/bundle.rs) and its [test](tests/cli/package.rs).
+- [x] **MEDIUM · CMake target names.** `easypp export-cmake` succeeded but CMake
+  rejected the result when a test shared its program's name, or a target was called
+  `test` or `install`. Clashing tests and libraries now get distinct targets. The
+  export stops for a program with a reserved name, because Ninja also claims the file
+  name. The [regression](tests/cli/install.rs) uses Ninja. The list of reserved names
+  was checked with Ninja and Makefiles in CMake 4.5.2.
+- [ ] **MEDIUM · Package command scope.** This plan defers `easypp package`, yet the
+  command is on `main` without user documentation. Its `.deb` files declare no
+  dependencies, and it packages sanitized Debug builds unless `--release` is given.
+  Decide whether 1.0 includes it.
 
 ## Development checks completed
 

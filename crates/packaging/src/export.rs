@@ -230,7 +230,26 @@ fn generated_options(w: &mut String, source: &Path, flags: &[&str]) {
     );
 }
 
-struct LibraryTargets<'a> {
+/// Target names that every CMake project rejects.
+const CMAKE_TARGETS: &[&str] = &[
+    "all",
+    "ALL_BUILD",
+    "clean",
+    "edit_cache",
+    "help",
+    "install",
+    "INSTALL",
+    "preinstall",
+    "rebuild_cache",
+    "ZERO_CHECK",
+];
+
+/// Target names that CMake rejects once testing is enabled.
+const CTEST_TARGETS: &[&str] = &["test", "RUN_TESTS"];
+
+struct TargetNames<'a> {
+    /// Programs and tests by entry path.
+    programs: BTreeMap<&'a Path, String>,
     build: BTreeMap<&'a str, String>,
     qml_interfaces: BTreeMap<&'a str, String>,
     foreign_metatypes: BTreeSet<&'a str>,
@@ -239,7 +258,7 @@ struct LibraryTargets<'a> {
     shared: bool,
 }
 
-impl LibraryTargets<'_> {
+impl TargetNames<'_> {
     fn link(&self, library: &str) -> &str {
         self.qml_interfaces
             .get(library)
@@ -253,7 +272,35 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
     let packages = package::libraries(project);
 
     // CMake puts programs, libraries and generated helpers in one namespace.
-    let mut reserved: BTreeSet<_> = project.targets().map(|t| t.name.clone()).collect();
+    let ctest = if project.tests.is_empty() {
+        &[]
+    } else {
+        CTEST_TARGETS
+    };
+    let mut assigned: BTreeSet<_> = CMAKE_TARGETS.iter().chain(ctest).copied().collect();
+    let mut reserved: BTreeSet<_> = assigned
+        .iter()
+        .copied()
+        .chain(project.targets().map(|t| t.name.as_str()))
+        .map(str::to_owned)
+        .collect();
+    let mut programs = BTreeMap::new();
+    for target in project.targets() {
+        let mut name = target.name.clone();
+        if !assigned.insert(&target.name) {
+            // Ninja also reserves the file name, which an installed program must keep.
+            if target.kind == Kind::Bin {
+                return Err(format!(
+                    "cannot export program '{name}' because CMake reserves this name; rename {}",
+                    target.entry.display()
+                ));
+            }
+            while !reserved.insert(name.clone()) {
+                name.push_str("_test");
+            }
+        }
+        programs.insert(target.entry.as_path(), name);
+    }
     let mut lib_target = BTreeMap::new();
     for name in project.libs.keys() {
         let mut target = name.clone();
@@ -272,7 +319,8 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
     let gettext_target = (!project.gettext.is_empty()).then(|| available_prefix("easypp_gettext"));
     let bison_prefix = available_prefix("easypp_bison_");
     let qml_prefix = available_prefix("easypp_qml_archive_");
-    let libraries = LibraryTargets {
+    let names = TargetNames {
+        programs,
         generator_prefix: available_prefix("easypp_generate_"),
         qml_interfaces: lib_target
             .iter()
@@ -483,10 +531,10 @@ endif()
     for name in &project.lib_order {
         let lib = &project.libs[name];
         let mut content = GENERATED.to_string();
-        let compiled = library(&mut content, project, lib, &libraries);
+        let compiled = library(&mut content, project, lib, &names);
         has_compiled_targets |= compiled;
         if packages.contains(name.as_str()) {
-            install_library(&mut content, project, lib, &libraries)?;
+            install_library(&mut content, project, lib, &names)?;
             let pc = package::pkg_config(
                 project,
                 lib,
@@ -527,10 +575,10 @@ endif()
         let mut content = GENERATED.to_string();
         for target in programs {
             if target.dir == dir {
-                program(&mut content, project, target, &libraries);
+                program(&mut content, project, target, &names);
             } else {
                 let mut target_content = GENERATED.to_string();
-                program(&mut target_content, project, target, &libraries);
+                program(&mut target_content, project, target, &names);
                 files.push((target.dir.join(CMAKE_LISTS), target_content));
                 add_subdirectory(&mut content, dir, &target.dir);
             }
@@ -544,7 +592,8 @@ endif()
     }
     if let Some(gettext_target) = gettext_target {
         for target in project.targets() {
-            let _ = writeln!(w, "add_dependencies({} {gettext_target})", target.name);
+            let name = &names.programs[target.entry.as_path()];
+            let _ = writeln!(w, "add_dependencies({name} {gettext_target})");
         }
     }
     if let Some(first) = packages.first() {
@@ -605,7 +654,7 @@ fn install_library(
     w: &mut String,
     project: &Project,
     lib: &Library,
-    targets: &LibraryTargets<'_>,
+    targets: &TargetNames<'_>,
 ) -> Result<(), String> {
     let name = &lib.name;
     let target = &targets.build[name.as_str()];
@@ -750,7 +799,7 @@ fn component_sources(
     dir: &Path,
     target: &str,
     build: &BuildInputs,
-    names: &LibraryTargets<'_>,
+    names: &TargetNames<'_>,
     program: bool,
 ) -> Sources {
     let mut sources = Sources::default();
@@ -1036,7 +1085,7 @@ fn grammar_sources(
     inputs: &codegen::Inputs,
     target: &str,
     sources: &mut Sources,
-    names: &LibraryTargets<'_>,
+    names: &TargetNames<'_>,
 ) {
     let bison_prefix = &names.bison_prefix;
     if inputs.grammar.is_empty() {
@@ -1198,7 +1247,7 @@ fn link_dependencies<'a>(
     w: &mut String,
     target: &str,
     scope: LinkScope,
-    names: &LibraryTargets<'_>,
+    names: &TargetNames<'_>,
     libraries: impl IntoIterator<Item = &'a String>,
     deps: impl IntoIterator<Item = &'a SysDep> + Clone,
 ) {
@@ -1212,7 +1261,7 @@ fn link_dependencies<'a>(
     );
 }
 
-fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTargets<'_>) -> bool {
+fn library(w: &mut String, project: &Project, lib: &Library, names: &TargetNames<'_>) -> bool {
     let shared = names.shared;
     let inputs = &lib.build.codegen;
     let target = &names.build[lib.name.as_str()];
@@ -1310,8 +1359,8 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &LibraryTarg
     compiled
 }
 
-fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTargets<'_>) {
-    let name = &target.name;
+fn program(w: &mut String, project: &Project, target: &Target, names: &TargetNames<'_>) {
+    let name = &names.programs[target.entry.as_path()];
     let dir = &target.dir;
     let generator = generator_commands(w, project, &target.entry, name, &names.generator_prefix);
     let build = &target.build;
@@ -1363,11 +1412,12 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
         &build.compile_system,
     );
     if target.kind == Kind::Test {
+        let test = &target.name;
         let _ = writeln!(
             w,
-            "add_test(NAME {name} COMMAND {name} WORKING_DIRECTORY \"${{PROJECT_SOURCE_DIR}}\")"
+            "add_test(NAME {test} COMMAND {name} WORKING_DIRECTORY \"${{PROJECT_SOURCE_DIR}}\")"
         );
-        let _ = writeln!(w, "set_tests_properties({name} PROPERTIES TIMEOUT 60)");
+        let _ = writeln!(w, "set_tests_properties({test} PROPERTIES TIMEOUT 60)");
         let mut environment = Vec::new();
         if build.system.iter().any(qt::is_qt) {
             environment
@@ -1380,7 +1430,7 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &LibraryTa
             let environment = environment.join(";");
             let _ = writeln!(
                 w,
-                "set_tests_properties({name} PROPERTIES ENVIRONMENT_MODIFICATION \"{environment}\")"
+                "set_tests_properties({test} PROPERTIES ENVIRONMENT_MODIFICATION \"{environment}\")"
             );
         }
     } else {

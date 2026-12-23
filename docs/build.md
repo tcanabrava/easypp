@@ -440,6 +440,9 @@ package looks up pkg-config dependencies when configuring the client.
   are defined together in `src/bin` and `src/tests`, respectively. The export
   preserves link and include paths, warning flags, and CTest settings, and
   puts shared sanitizer logic in `cmake/EasyppSanitizers.cmake` when needed.
+  A test that shares its name with a program gets a CMake target ending in
+  `_test`, and CTest keeps the original name. Rename a program called `test`,
+  `install` or another name that CMake reserves before exporting.
   Use `--force` to replace existing files at the generated paths.
   Build the export and run `cmake --install build-cmake --prefix /path/to/prefix`
   to install its programs, libraries, headers, and development metadata.
