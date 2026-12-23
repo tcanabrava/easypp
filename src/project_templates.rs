@@ -23,7 +23,9 @@ pub fn next_step(dir: &Path) -> String {
             dir.display()
         )
     } else {
-        format!("cd {} && easypp run", dir.display())
+        let dir = dir.display().to_string();
+        let dir = shlex::try_quote(&dir).unwrap_or(dir.as_str().into());
+        format!("cd {dir} && easypp run")
     }
 }
 

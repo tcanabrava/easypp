@@ -176,6 +176,8 @@ fn new_project_builds_runs_and_tests() {
             .any(|line| line == "/.cache/")
     );
     assert!(p.ok(&["--version"]).starts_with("easypp "));
+    let hint = p.ok(&["new", "my project"]);
+    assert!(hint.contains("cd 'my project' && easypp run"), "{hint}");
 }
 
 #[test]
