@@ -549,10 +549,11 @@ pub enum Actions {
         #[arg(long = "override")]
         overwrite: bool,
     },
-    /// Build and package the installation as .tar.zst, .zip or .deb archives with .sha256 checksums.
+    /// Experimental: package the installation as .tar.zst, .zip or .deb archives with .sha256 checksums.
     #[cfg(target_os = "linux")]
     #[command(
-        after_help = "Defaults to a .tar.zst in build/packages with the files under /usr.
+        after_help = "This command is experimental. Its options and package contents may change.
+Defaults to a .tar.zst in build/packages with the files under /usr.
 Example: easypp package --format deb --format zip --release"
     )]
     Package {

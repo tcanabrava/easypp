@@ -95,14 +95,21 @@ for stable behavior.
   [packages](crates/packaging/src/bundle.rs) and its [test](tests/cli/package.rs).
 - [x] **MEDIUM · CMake target names.** `easypp export-cmake` succeeded but CMake
   rejected the result when a test shared its program's name, or a target was called
-  `test` or `install`. Clashing tests and libraries now get distinct targets. The
-  export stops for a program with a reserved name, because Ninja also claims the file
-  name. The [regression](tests/cli/install.rs) uses Ninja. The list of reserved names
-  was checked with Ninja and Makefiles in CMake 4.5.2.
-- [ ] **MEDIUM · Package command scope.** This plan defers `easypp package`, yet the
-  command is on `main` without user documentation. Its `.deb` files declare no
-  dependencies, and it packages sanitized Debug builds unless `--release` is given.
-  Decide whether 1.0 includes it.
+  `test` or `install`. Clashing targets now get distinct names, and CTest and the
+  installed files keep the originals. The [regression](tests/cli/install.rs) uses
+  Ninja and shared libraries. Makefiles, Ninja Multi-Config, `DESTDIR` and an absolute
+  binary directory were checked by hand with CMake 4.5.2.
+- [x] **MEDIUM · Uppercase C++ extensions.** `.CC`, `.CXX` and `.C++` now build as C++
+  too. GCC and CMake treat them as linker input or ignore them, so Easypp names the
+  language explicitly. The [regression](tests/cli/build_selection.rs) covers Clang,
+  GCC and CMake.
+- [x] **MEDIUM · Package command scope.** The maintainer chose to ship `easypp package`
+  as experimental. The help and [documentation](docs/build.md#packages-experimental)
+  say so. Its `.deb` files still declare no dependencies.
+- [ ] **MEDIUM · Protocol Buffers examples.** Three projects are on the
+  `protobuf-examples` branch of the example catalog. Once they are on its `main`,
+  update [catalog.rev](catalog.rev) and link them from the
+  [guide](docs/build.md#protocol-buffers-and-grpc).
 
 ## Development checks completed
 
@@ -172,5 +179,5 @@ artifact in the [candidate record](docs/1.0-plan.md#candidate-record).
 
 - Keep macOS and Windows experimental. Repeat discovery, build and Slurm launch
   on Iris and Aion before claiming stable HPC support.
-- Revisit unrelated global flags after the CLI freeze. Defer `easypp package`,
+- Revisit unrelated global flags after the CLI freeze. Defer
   installers and new platform support.

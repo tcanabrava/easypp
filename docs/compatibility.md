@@ -109,6 +109,7 @@ for examples and report paths.
 | Packaged x86-64 Linux | Release archive smoke tests on Ubuntu and Arch, including a separate client for staged static and shared libraries |
 | Incremental builds and installation | Linux workspace suite and an upgrade from the previous release using the same checkout and install prefix |
 | Prepared classroom builds | Record a reference report, reproduce it in a separate checkout with `--frozen`, and verify that changed inputs produce a failed comparison and readable test feedback |
+| Experimental `easypp package` | Archive contents, ownership and checksums in the Linux test suite. Its options and package contents may change after 1.0 |
 | Experimental macOS and Windows | Native CI smoke tests with the compiler and runner specified in the development guide |
 | HPC | Run discovery, build, and Slurm launch on Iris and Aion before making a stable support claim for HPC |
 

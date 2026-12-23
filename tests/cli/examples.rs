@@ -229,8 +229,16 @@ fn examples_build_and_pass_their_tests() {
                 args.push("--release");
             }
         }
-        if matches!(name.as_ref(), "blockfall" | "life" | "asio-kv" | "qt-tasks")
-            && example != example_path("hpc/cuda/life")
+        if matches!(
+            name.as_ref(),
+            "blockfall"
+                | "life"
+                | "asio-kv"
+                | "qt-tasks"
+                | "weather-report"
+                | "sensor-log"
+                | "thermostat"
+        ) && example != example_path("hpc/cuda/life")
         {
             if have("clang-format") {
                 commands.push(vec!["fmt", "--check"]);

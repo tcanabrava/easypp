@@ -1542,3 +1542,15 @@ For a regular installation into a specific directory, run
 `easypp install --prefix "$HOME/.local"` with `DESTDIR` unset. Pass the same
 prefix to `easypp uninstall`. An explicit prefix selects that directory
 even when the default installer would fall back to `~/easypp`.
+
+### Packages (experimental)
+
+On Linux, `easypp package --release` installs the project into a temporary
+staging directory and writes a `.tar.zst` archive with a `.sha256` file under
+`build/packages`. Use `--format deb` or `--format zip` for the other formats,
+and `--prefix` to replace the default `/usr`.
+
+This command is outside the 1.0 compatibility contract. Its options and the
+package contents may change. A `.deb` does not yet declare the packages it
+depends on, so install those separately. Without `--release`, the package
+contains Debug programs with sanitizers.
