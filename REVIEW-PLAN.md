@@ -6,8 +6,8 @@ follow once the maintainer lifts the hold.
 
 | Last reviewed on 23 December 2026 | Revision |
 | --- | --- |
-| Last reviewed code and CI | `review/1.0-native-qualification` at `f7236d4` |
-| Last verified hosted baseline | [`f7236d4` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51340714425) |
+| Last reviewed code and CI | `review/1.0-source-scanning` at `f0b3219` |
+| Last verified hosted baseline | [`f0b3219` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51413681143) |
 | Development version and [example pin](catalog.rev) | `0.1.0` · [`ec77aa1`](https://github.com/tcanabrava/easypp-examples/tree/ec77aa19b36fc720b9e2a6611c97a09634b3b7de) |
 
 Use this file for current status. Keep detailed reproductions and historical
@@ -86,11 +86,19 @@ for stable behavior.
   [regressions](tests/cli/build_selection.rs). On Linux, 535 release tests,
   formatting, Clippy, the beginner walkthrough, native tests on stable Rust and the
   student and Conan checks passed. MrDocs, Breathe, ReFrame and SOAP tools were
-  unavailable. Hosted CI has not run on this change.
+  unavailable. Hosted CI passed at `f0b3219`.
 
   A comparison with Clang 23.1.7's own directive scanner agreed on about 41,000
   installed C and C++ files. It also exposed names ending in `R` before a string,
   now fixed.
+- [x] **HIGH · Target platform.** The scanner always assumed Linux. A library included
+  under `#ifdef _WIN32` or `#ifdef __APPLE__` was not linked when building for that
+  system. [Conditions](crates/core/src/cond.rs) now follow `--target`, or the
+  compiler in `CXX`, and cached scans record the platform. A file that defines or
+  undefines such a macro itself is also handled. Zig builds for Windows and macOS
+  cover this in a [regression](tests/cli/zig.rs), and 543 release tests passed on
+  Linux. The [native test](tests/native_host.rs) still has to run on Windows and
+  macOS in hosted CI.
 - [x] **HIGH · Archive ownership.** `easypp package`, merged in pull request 28,
   recorded the builder's account in `.tar.zst` files and its umask in every format.
   Extracting one as root could hand `/usr` to an ordinary user or close it to

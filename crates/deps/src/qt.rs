@@ -16,6 +16,7 @@
 use crate::codegen::{Context, Plan, Role, Stage, Step, Tool};
 use crate::system::SysDep;
 use easypp_core::{
+    cond::Platform,
     layout,
     source::{Lang, include_target, include_tokens, is_header},
     ui,
@@ -113,6 +114,7 @@ impl QtFiles {
         files: &[PathBuf],
         mut moc: Vec<PathBuf>,
         unresolved: &BTreeSet<String>,
+        platform: Platform,
     ) -> Result<Self, String> {
         let with_ext = |ext: &str| -> Vec<PathBuf> {
             files
@@ -180,7 +182,7 @@ impl QtFiles {
         } else {
             None
         };
-        let included_moc = included_moc_headers(files, unresolved)?;
+        let included_moc = included_moc_headers(files, unresolved, platform)?;
         for header in &included_moc {
             if !moc.contains(header) {
                 moc.push(header.clone());
@@ -221,6 +223,7 @@ fn moc_header_stem(include: &str) -> Option<&str> {
 fn included_moc_headers(
     files: &[PathBuf],
     unresolved: &BTreeSet<String>,
+    platform: Platform,
 ) -> Result<HashSet<PathBuf>, String> {
     let mut included = HashSet::new();
     if !unresolved
@@ -237,7 +240,7 @@ fn included_moc_headers(
     {
         let text = fs::read_to_string(source)
             .map_err(|error| format!("cannot read {}: {error}", source.display()))?;
-        for token in include_tokens(&text) {
+        for token in include_tokens(&text, platform) {
             let (include, _) = include_target(&token);
             let Some(stem) = moc_header_stem(include).filter(|_| unresolved.contains(include))
             else {

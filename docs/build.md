@@ -26,6 +26,9 @@ own builds may make additional decisions that easypp cannot report.
   `"static_lib1/lib1_header.hpp"`, it links `static_lib1`, plus whatever
   `static_lib1` includes from other libraries, in the right static-link order.
   Circular dependencies between libraries are reported as errors.
+  Includes in blocks that are off on the target system are ignored, such as
+  `#ifdef _WIN32` in a Linux build. The target comes from `--target`, or from
+  the compiler that `CC` and `CXX` select.
   For macro-based includes, easypp asks the C or C++ compiler which project
   headers the macro selects. Probes across libraries share the build's job
   limit, as do probes across executables and tests. Later builds reuse results

@@ -1,6 +1,7 @@
 //! Build options and the process state shared by one invocation.
 
 use crate::compiler_cache::{CompilerCaches, Launcher};
+use crate::cond::Platform;
 use crate::cross;
 use crate::layout::{self, BUILD_DIR};
 use std::ffi::OsStr;
@@ -120,6 +121,14 @@ impl Options {
         match self.named_environment() {
             Some(name) => Path::new(BUILD_DIR).join("environment").join(name),
             None => BUILD_DIR.into(),
+        }
+    }
+
+    /// The system that this build's programs are for.
+    pub fn platform(&self) -> Platform {
+        match &self.cross {
+            Some(target) => Platform::named_in(&target.triple).unwrap_or_default(),
+            None => crate::toolchain::host_platform(),
         }
     }
 

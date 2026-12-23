@@ -611,3 +611,34 @@ int main() { std::cout << answer() << '\n'; }
     assert!(!moved.join("lib/libcalc.a").exists());
     assert_eq!(fs::read(asset).unwrap(), b"local edit");
 }
+
+#[test]
+fn libraries_included_for_the_host_platform_are_linked() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir_all(root.join("src/bin")).unwrap();
+    fs::create_dir_all(root.join("src/libs/plat")).unwrap();
+    let write = |path: &str, text: &str| fs::write(root.join(path), text).unwrap();
+    write("src/libs/plat/plat.h", "#pragma once\nint plat(void);\n");
+    write(
+        "src/libs/plat/plat.c",
+        "#include \"plat.h\"\nint plat(void) { return 42; }\n",
+    );
+    let host = if cfg!(windows) {
+        "_WIN32"
+    } else if cfg!(target_os = "macos") {
+        "__APPLE__"
+    } else {
+        "__linux__"
+    };
+    write(
+        "src/bin/demo.c",
+        &format!(
+            "#include <stdio.h>\n#ifdef {host}\n#include <plat/plat.h>\n#else\n\
+             #include <easypp_missing.h>\n#endif\n\
+             int main(void) {{ printf(\"plat %d\\n\", plat()); return 0; }}\n"
+        ),
+    );
+    let (stdout, _) = run(root, &["run", "--release"], true);
+    assert!(stdout.contains("plat 42"), "{stdout}");
+}

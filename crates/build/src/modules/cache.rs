@@ -1,7 +1,7 @@
 //! Cached source declarations and compiler-scanned module dependencies.
 
 use super::{Unit, parse};
-use easypp_core::{generated, options::Options, process};
+use easypp_core::{cond::Platform, generated, options::Options, process};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -43,24 +43,27 @@ fn write(path: &Path, value: &impl Serialize) {
 #[derive(Deserialize, Serialize)]
 struct Source {
     stamp: Stamp,
+    platform: Platform,
     unit: Unit,
 }
 
 pub(super) struct Lexical {
     path: Option<PathBuf>,
+    platform: Platform,
     sources: BTreeMap<PathBuf, Source>,
     dirty: bool,
 }
 
 impl Lexical {
     pub(super) fn load(opts: &Options, enabled: bool) -> Self {
-        let path = enabled.then(|| opts.cache_dir().join("module-declarations-v3.json"));
+        let path = enabled.then(|| opts.cache_dir().join("module-declarations-v4.json"));
         let sources = path
             .as_deref()
             .and_then(generated::read_cache)
             .unwrap_or_default();
         Self {
             path,
+            platform: opts.platform(),
             sources,
             dirty: false,
         }
@@ -68,18 +71,20 @@ impl Lexical {
 
     pub(super) fn parse(&mut self, path: &Path) -> Option<Unit> {
         let Some(stamp) = self.path.as_ref().and_then(|_| Stamp::read(path)) else {
-            return Some(parse(&fs::read_to_string(path).ok()?));
+            return Some(parse(&fs::read_to_string(path).ok()?, self.platform));
         };
         if let Some(source) = self.sources.get(path)
             && source.stamp == stamp
+            && source.platform == self.platform
         {
             return Some(source.unit.clone());
         }
-        let unit = parse(&fs::read_to_string(path).ok()?);
+        let unit = parse(&fs::read_to_string(path).ok()?, self.platform);
         self.sources.insert(
             path.to_path_buf(),
             Source {
                 stamp,
+                platform: self.platform,
                 unit: unit.clone(),
             },
         );

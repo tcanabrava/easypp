@@ -202,3 +202,36 @@ fn zig_cross_builds_arm64_musl() {
         assert!(run.contains("ARM64 42"), "{run}");
     }
 }
+
+#[test]
+fn zig_cross_builds_link_libraries_included_for_the_target() {
+    if !have_zig() {
+        return;
+    }
+    let p = Project::temporary("zig-cross-platform");
+    p.write(
+        "src/libs/plat/plat.h",
+        "#pragma once\n#ifdef __cplusplus\nextern \"C\"\n#endif\nint plat(void);\n",
+    )
+    .write(
+        "src/libs/plat/plat.c",
+        "#include \"plat.h\"\nint plat(void) { return 7; }\n",
+    )
+    .write(
+        "src/bin/demo.cpp",
+        "#if defined(_WIN32) || defined(__APPLE__)\n#include <plat/plat.h>\n\
+         #else\nstatic int plat() { return 1; }\n#endif\n\
+         int main() { return plat() == 0; }\n",
+    );
+    zig_run(&p, &["build"], "zig cc", "zig c++");
+    // The compiler command changes the target but not the cache folder.
+    zig_run(
+        &p,
+        &["build"],
+        "zig cc -target x86_64-windows-gnu",
+        "zig c++ -target x86_64-windows-gnu",
+    );
+    for triple in ["x86_64-windows-gnu", "aarch64-macos"] {
+        zig_run(&p, &["build", "--target", triple], "zig cc", "zig c++");
+    }
+}

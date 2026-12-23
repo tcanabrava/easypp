@@ -1,10 +1,89 @@
 //! Just enough of the preprocessor to skip includes in blocks that are
-//! certainly off on this platform (`#ifdef _WIN32`, `#if 0`, ...).
+//! certainly off on the target platform (`#ifdef _WIN32`, `#if 0`, ...).
 //!
 //! Conditions are evaluated with three values. A macro known to be defined on
-//! Linux is true, one known not to be is false, anything else is
+//! the platform is true, one known not to be is false, anything else is
 //! unknown. Only a block that is *certainly* false is skipped; unknown blocks
 //! are scanned as before, so header guards and feature macros keep working.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// The system a source file is compiled for.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub enum Platform {
+    Linux,
+    MacOs,
+    Windows,
+    /// Bare metal, or a system without a list of known macros.
+    #[default]
+    Other,
+}
+
+impl Platform {
+    pub const HOST: Self = if cfg!(target_os = "linux") {
+        Self::Linux
+    } else if cfg!(target_os = "macos") {
+        Self::MacOs
+    } else if cfg!(windows) {
+        Self::Windows
+    } else {
+        Self::Other
+    };
+
+    /// The system named in a target triple, or in the target prefix of a
+    /// compiler such as `x86_64-w64-mingw32-g++`.
+    pub fn named_in(text: &str) -> Option<Self> {
+        let mut found = None;
+        for part in text.split('-') {
+            let starts = |names: &[&str]| names.iter().any(|name| part.starts_with(name));
+            // Android triples also contain "linux".
+            if starts(&["android"]) {
+                return Some(Self::Other);
+            }
+            if starts(&["none", "elf"]) {
+                found = found.or(Some(Self::Other));
+            } else if starts(&["linux"]) {
+                found = Some(Self::Linux);
+            } else if starts(&["mingw", "windows"]) {
+                found = Some(Self::Windows);
+            } else if starts(&["darwin", "macos"]) {
+                found = Some(Self::MacOs);
+            }
+        }
+        found
+    }
+
+    /// Whether the supported compilers define `name` for this platform.
+    fn defines(self, name: &str) -> Truth {
+        let on = |platform| match self {
+            Self::Other => Truth::Unknown,
+            _ if self == platform => Truth::True,
+            _ => Truth::False,
+        };
+        match name {
+            "__linux__" | "__linux" | "__unix__" | "__unix" | "__ELF__" => on(Self::Linux),
+            "_WIN32" | "_MSC_VER" | "__APPLE__" if self == Self::Other => Truth::False,
+            "__APPLE__" | "__MACH__" => on(Self::MacOs),
+            "_WIN32" => on(Self::Windows),
+            // Windows compilers differ in these.
+            "_WIN64" | "WIN32" | "_MSC_VER" | "__MINGW32__" | "__MINGW64__"
+                if self == Self::Windows =>
+            {
+                Truth::Unknown
+            }
+            "__GNUC__" if matches!(self, Self::Linux | Self::MacOs) => Truth::True,
+            "_WIN64" | "WIN32" | "_MSC_VER" | "__MINGW32__" | "__MINGW64__" | "__CYGWIN__"
+            | "__FreeBSD__" | "__OpenBSD__" | "__NetBSD__" | "__DragonFly__" | "__ANDROID__"
+            | "__EMSCRIPTEN__" | "__HAIKU__" | "__sun" | "_AIX"
+                if self != Self::Other =>
+            {
+                Truth::False
+            }
+            _ => Truth::Unknown,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Truth {
@@ -39,73 +118,66 @@ impl Truth {
     }
 }
 
-/// Macros defined by the supported compilers on Linux.
-const DEFINED: &[&str] = &[
-    "__linux__",
-    "__linux",
-    "__unix__",
-    "__unix",
-    "__ELF__",
-    "__GNUC__",
-];
-
-/// Macros that are certainly not defined there (other platforms and compilers).
-const UNDEFINED: &[&str] = &[
-    "_WIN32",
-    "_WIN64",
-    "WIN32",
-    "_MSC_VER",
-    "__MINGW32__",
-    "__MINGW64__",
-    "__CYGWIN__",
-    "__APPLE__",
-    "__MACH__",
-    "__FreeBSD__",
-    "__OpenBSD__",
-    "__NetBSD__",
-    "__DragonFly__",
-    "__ANDROID__",
-    "__EMSCRIPTEN__",
-    "__HAIKU__",
-    "__sun",
-    "_AIX",
-];
-
-fn defined(name: &str) -> Truth {
-    if DEFINED.contains(&name) {
-        Truth::True
-    } else if UNDEFINED.contains(&name) {
-        Truth::False
-    } else {
-        Truth::Unknown
-    }
+/// The macros known for a platform, except those that the file changes itself.
+#[derive(Default)]
+struct Macros {
+    platform: Platform,
+    changed: BTreeSet<String>,
 }
 
-/// Evaluates an `#if` expression: `defined(X)`, `defined X`, `!`, `&&`, `||`,
-/// parentheses, integer literals and macro names. Anything else (comparisons,
-/// arithmetic) makes the whole expression unknown.
-pub fn eval(expr: &str) -> Truth {
-    let mut parser = Parser(expr.split("//").next().unwrap_or_default());
-    match parser.or() {
-        Some(value) if parser.0.trim().is_empty() => value,
-        _ => Truth::Unknown,
+impl Macros {
+    fn defined(&self, name: &str) -> Truth {
+        if self.changed.contains(name) {
+            Truth::Unknown
+        } else {
+            self.platform.defines(name)
+        }
     }
-}
 
-/// `#ifdef X` / `#ifndef X`.
-pub fn ifdef(name: &str, negate: bool) -> Truth {
-    let value = defined(name.split_whitespace().next().unwrap_or(""));
-    if negate { value.not() } else { value }
+    /// Forget what is known about the macro in `#define X ...` or `#undef X`.
+    fn change(&mut self, operand: &str) {
+        let name = operand
+            .trim_start()
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or_default();
+        if self.platform.defines(name) != Truth::Unknown {
+            self.changed.insert(name.to_owned());
+        }
+    }
+
+    /// Evaluates an `#if` expression: `defined(X)`, `defined X`, `!`, `&&`,
+    /// `||`, parentheses, integer literals and macro names. Anything else
+    /// (comparisons, arithmetic) makes the whole expression unknown.
+    fn eval(&self, expr: &str) -> Truth {
+        let mut parser = Parser {
+            input: expr.split("//").next().unwrap_or_default(),
+            macros: self,
+        };
+        match parser.or() {
+            Some(value) if parser.input.trim().is_empty() => value,
+            _ => Truth::Unknown,
+        }
+    }
+
+    /// `#ifdef X` / `#ifndef X`.
+    fn ifdef(&self, name: &str, negate: bool) -> Truth {
+        let value = self.defined(name.split_whitespace().next().unwrap_or(""));
+        if negate { value.not() } else { value }
+    }
 }
 
 /// Consume the supported grammar directly, leaving unsupported operators
-/// in the input so `eval` treats the whole expression as unknown.
-struct Parser<'a>(&'a str);
+/// in the input so `Macros::eval` treats the whole expression as unknown.
+struct Parser<'a> {
+    input: &'a str,
+    macros: &'a Macros,
+}
 
 impl<'a> Parser<'a> {
     fn eat(&mut self, token: &str) -> bool {
-        if let Some(rest) = self.0.trim_start().strip_prefix(token) {
-            self.0 = rest;
+        if let Some(rest) = self.input.trim_start().strip_prefix(token) {
+            self.input = rest;
             true
         } else {
             false
@@ -113,12 +185,12 @@ impl<'a> Parser<'a> {
     }
 
     fn word(&mut self) -> Option<&'a str> {
-        let input = self.0.trim_start();
+        let input = self.input.trim_start();
         let end = input
             .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .unwrap_or(input.len());
         let (word, rest) = input.split_at(end);
-        self.0 = rest;
+        self.input = rest;
         (!word.is_empty()).then_some(word)
     }
 
@@ -153,7 +225,7 @@ impl<'a> Parser<'a> {
             if paren && !self.eat(")") {
                 return None;
             }
-            return Some(defined(name));
+            return Some(self.macros.defined(name));
         }
         if let Ok(number) = token.trim_end_matches(['L', 'l', 'U', 'u']).parse::<i64>() {
             return Some(if number != 0 {
@@ -164,18 +236,28 @@ impl<'a> Parser<'a> {
         }
         token
             .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            .then(|| defined(token))
+            .then(|| self.macros.defined(token))
     }
 }
 
 /// Tracks nested `#if` blocks while reading a file line by line.
-#[derive(Default)]
 pub struct Conditions {
     /// Per open `#if`: (this branch's truth, some earlier branch was certainly taken).
     stack: Vec<(Truth, bool)>,
+    macros: Macros,
 }
 
 impl Conditions {
+    pub fn new(platform: Platform) -> Self {
+        Self {
+            stack: Vec::new(),
+            macros: Macros {
+                platform,
+                changed: BTreeSet::new(),
+            },
+        }
+    }
+
     /// Feeds a directive (the text after `#`). Returns true if it was a
     /// conditional directive.
     pub fn directive(&mut self, directive: &str) -> bool {
@@ -183,14 +265,14 @@ impl Conditions {
             .split_once(|c: char| c.is_whitespace() || c == '(' || c == '!')
             .map_or((directive, ""), |(w, _)| (w, &directive[w.len()..]));
         match word {
-            "if" => self.open(eval(rest)),
-            "ifdef" => self.open(ifdef(rest, false)),
-            "ifndef" => self.open(ifdef(rest, true)),
+            "if" => self.open(self.macros.eval(rest)),
+            "ifdef" => self.open(self.macros.ifdef(rest, false)),
+            "ifndef" => self.open(self.macros.ifdef(rest, true)),
             "elif" | "elifdef" | "elifndef" => {
                 let value = match word {
-                    "elif" => eval(rest),
-                    "elifdef" => ifdef(rest, false),
-                    _ => ifdef(rest, true),
+                    "elif" => self.macros.eval(rest),
+                    "elifdef" => self.macros.ifdef(rest, false),
+                    _ => self.macros.ifdef(rest, true),
                 };
                 if let Some((current, taken)) = self.stack.last_mut() {
                     let taken_before = *taken || *current == Truth::True;
@@ -214,6 +296,12 @@ impl Conditions {
             "endif" => {
                 self.stack.pop();
             }
+            "define" | "undef" => {
+                if self.active() {
+                    self.macros.change(rest);
+                }
+                return false;
+            }
             _ => return false,
         }
         true
@@ -235,6 +323,11 @@ mod tests {
 
     #[test]
     fn evaluates_expressions() {
+        let macros = Macros {
+            platform: Platform::Linux,
+            ..Macros::default()
+        };
+        let eval = |expr| macros.eval(expr);
         assert_eq!(eval("0"), Truth::False);
         assert_eq!(eval("1"), Truth::True);
         assert_eq!(eval("defined(_WIN32)"), Truth::False);
@@ -255,7 +348,7 @@ mod tests {
 
     #[test]
     fn tracks_branches() {
-        let mut c = Conditions::default();
+        let mut c = Conditions::new(Platform::Linux);
         c.directive("ifdef _WIN32");
         assert!(!c.active());
         c.directive("elif defined(__APPLE__)");
@@ -278,5 +371,78 @@ mod tests {
         c.directive("endif");
         c.directive("endif");
         assert!(c.active());
+    }
+
+    fn active(platform: Platform, lines: &[&str]) -> bool {
+        let mut conditions = Conditions::new(platform);
+        for line in lines {
+            conditions.directive(line);
+        }
+        conditions.active()
+    }
+
+    #[test]
+    fn each_platform_has_its_own_macros() {
+        use Platform::*;
+        for (macro_name, defined_on) in [
+            ("__linux__", Linux),
+            ("__APPLE__", MacOs),
+            ("_WIN32", Windows),
+        ] {
+            let ifdef = format!("ifdef {macro_name}");
+            let ifndef = format!("ifndef {macro_name}");
+            for platform in [Linux, MacOs, Windows] {
+                let own = platform == defined_on;
+                assert_eq!(active(platform, &[&ifdef]), own, "{platform:?} {ifdef}");
+                assert_eq!(active(platform, &[&ifndef]), !own, "{platform:?} {ifndef}");
+            }
+        }
+        assert!(active(Other, &["ifdef __linux__"]));
+        assert!(active(Other, &["ifndef __linux__"]));
+        assert!(!active(Other, &["ifdef _WIN32"]));
+        // MinGW and MSVC are both possible on Windows.
+        for name in ["_MSC_VER", "__MINGW32__", "__GNUC__", "_WIN64", "WIN32"] {
+            assert!(active(Windows, &[&format!("ifdef {name}")]), "{name}");
+            assert!(active(Windows, &[&format!("ifndef {name}")]), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_can_change_a_platform_macro() {
+        use Platform::Linux;
+        assert!(active(Linux, &["define _WIN32 1", "ifdef _WIN32"]));
+        assert!(active(Linux, &["undef __linux__", "ifndef __linux__"]));
+        // A change that is not compiled has no effect.
+        assert!(!active(
+            Linux,
+            &["if 0", "define _WIN32", "endif", "ifdef _WIN32"]
+        ));
+    }
+
+    #[test]
+    fn recognizes_targets() {
+        use Platform::*;
+        for (name, platform) in [
+            ("aarch64-linux-gnu", Some(Linux)),
+            ("arm-linux-gnueabihf", Some(Linux)),
+            ("x86_64-unknown-linux-musl", Some(Linux)),
+            ("x86_64-windows-gnu", Some(Windows)),
+            ("x86_64-pc-windows-msvc", Some(Windows)),
+            ("x86_64-w64-mingw32.static", Some(Windows)),
+            ("x86_64-w64-mingw32-g++", Some(Windows)),
+            ("aarch64-apple-darwin", Some(MacOs)),
+            ("aarch64-macos", Some(MacOs)),
+            ("arm64-apple-macos11", Some(MacOs)),
+            ("aarch64-linux-android", Some(Other)),
+            ("arm-none-eabi-g++", Some(Other)),
+            ("aarch64-none-linux-gnu", Some(Linux)),
+            ("riscv64-unknown-elf", Some(Other)),
+            ("aarch64-macos-none", Some(MacOs)),
+            ("x86_64-freebsd", None),
+            ("clang++", None),
+            ("g++-16", None),
+        ] {
+            assert_eq!(Platform::named_in(name), platform, "{name}");
+        }
     }
 }

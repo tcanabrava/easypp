@@ -1,6 +1,6 @@
 //! Source classification and lightweight scanning for project conventions.
 
-use crate::cond::Conditions;
+use crate::cond::{Conditions, Platform};
 use crate::layout::{
     ExecutableSelection, LIBS_DIR, NameFilter, THIRDPARTY_DIR, sorted_entries, walk,
 };
@@ -37,10 +37,10 @@ impl Lang {
     }
 }
 
-/// What `includes()` reports for an include operand that needs macro expansion.
+/// What `include_tokens()` reports for an include operand that needs macro expansion.
 pub const MACRO_INCLUDE: &str = "#include macro";
 
-/// What `includes()` reports for a file that defines `main()`.
+/// What `include_tokens()` reports for a file that defines `main()`.
 pub const DEFINES_MAIN: &str = "#defines main";
 
 /// `int main(`, `int main (void)` or GNU style `main (` on its own line.
@@ -53,7 +53,7 @@ fn defines_main(line: &str) -> bool {
 
 pub const OPENMP_PRAGMA: &str = "#pragma omp";
 
-/// What `includes()` reports for a file that declares a Qt meta-object.
+/// What `include_tokens()` reports for a file that declares a Qt meta-object.
 pub const MOC_MARKER: &str = "#qt moc";
 /// Lines that make a file need moc.
 pub fn needs_moc(line: &str) -> bool {
@@ -70,18 +70,6 @@ fn directive(line: &str) -> Option<&str> {
 fn after_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
     let rest = text.strip_prefix(keyword)?;
     (!rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')).then(|| rest.trim_start())
-}
-
-/// Extracts the targets of `#include "..."` and `#include <...>` lines,
-/// skipping blocks that are certainly off on this platform (`#ifdef _WIN32`,
-/// `#if 0`; see [`crate::cond`]). Also reports, once per file each: a
-/// `#pragma omp` line as [`OPENMP_PRAGMA`], a Q_OBJECT-style line as
-/// [`MOC_MARKER`], and `#include MACRO` as [`MACRO_INCLUDE`].
-pub fn includes(text: &str) -> Vec<String> {
-    include_tokens(text)
-        .into_iter()
-        .map(|token| include_target(&token).0.to_owned())
-        .collect()
 }
 
 /// Drop the byte-order mark that some editors write and compilers skip.
@@ -129,10 +117,16 @@ pub fn include_presence_tests(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Extracts the targets of `#include "..."` and `#include <...>` lines,
+/// skipping blocks that are certainly off on `platform` (`#ifdef _WIN32`,
+/// `#if 0`; see [`crate::cond`]). Also reports, once per file each: a
+/// `#pragma omp` line as [`OPENMP_PRAGMA`], a Q_OBJECT-style line as
+/// [`MOC_MARKER`], and `#include MACRO` as [`MACRO_INCLUDE`].
+///
 /// Keep the opening delimiter so cached scans retain the include search mode.
-pub fn include_tokens(text: &str) -> Vec<String> {
+pub fn include_tokens(text: &str, platform: Platform) -> Vec<String> {
     let text = directive_text(text);
-    let mut conditions = Conditions::default();
+    let mut conditions = Conditions::new(platform);
     let (mut openmp, mut moc, mut macro_include, mut main) = (false, false, false, false);
     let mut out = Vec::new();
     for line in text.lines() {
@@ -286,6 +280,7 @@ pub fn project_dependencies(
     root: &Path,
     executables: &ExecutableSelection,
     config: &Configuration,
+    platform: Platform,
 ) -> ProjectDependencies {
     let thirdparty = root.join(THIRDPARTY_DIR);
     let vendors = config.vendors(root);
@@ -303,7 +298,7 @@ pub fn project_dependencies(
     for file in files {
         deps.uses_cuda |= Lang::of(&file) == Some(Lang::Cuda);
         if let (Ok(text), Some(parent)) = (fs::read_to_string(&file), file.parent()) {
-            for token in include_tokens(&text) {
+            for token in include_tokens(&text, platform) {
                 let (name, quoted) = include_target(&token);
                 if !(token.starts_with('#') || quoted && parent.join(name).is_file()) {
                     deps.headers.insert(name.to_owned());
@@ -421,6 +416,13 @@ fn mask_source(mut text: &str, keep_includes: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn includes(text: &str) -> Vec<String> {
+        include_tokens(text, Platform::Linux)
+            .into_iter()
+            .map(|token| include_target(&token).0.to_owned())
+            .collect()
+    }
+
     #[test]
     #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn dependency_discovery_resolves_quoted_headers_before_deduplication() {
@@ -441,6 +443,7 @@ mod tests {
                 project.path(),
                 &ExecutableSelection::ALL,
                 &Configuration::default(),
+                Platform::Linux,
             )
         };
         assert_eq!(scan().headers, BTreeSet::from(["local.h".into()]));
@@ -462,7 +465,12 @@ mod tests {
             filter: NameFilter::Contains("score".into()),
             ..Default::default()
         };
-        let deps = project_dependencies(project.path(), &selection, &Configuration::default());
+        let deps = project_dependencies(
+            project.path(),
+            &selection,
+            &Configuration::default(),
+            Platform::Linux,
+        );
         assert_eq!(
             deps.headers,
             BTreeSet::from(["first.h".into(), "group.h".into()])
@@ -489,7 +497,14 @@ mod tests {
         .unwrap();
         let executables = ExecutableSelection::ALL;
 
-        let scan = || project_dependencies(project.path(), &executables, &Configuration::default());
+        let scan = || {
+            project_dependencies(
+                project.path(),
+                &executables,
+                &Configuration::default(),
+                Platform::Linux,
+            )
+        };
         let deps = scan();
         assert!(!deps.uses_cuda);
         assert_eq!(deps.headers, BTreeSet::from(["vendor_dependency.h".into()]));
@@ -607,7 +622,7 @@ const char* description = R"example(
 #endif
 "#;
         assert_eq!(include_presence_tests(text), ["\"pkg/one.h", "<pkg/two.h"]);
-        assert_eq!(include_tokens(text), ["<real.h"]);
+        assert_eq!(include_tokens(text, Platform::Linux), ["<real.h"]);
     }
 
     #[test]

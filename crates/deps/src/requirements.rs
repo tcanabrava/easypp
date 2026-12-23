@@ -1,6 +1,6 @@
 //! Dependencies whose module names differ from the headers or tools they provide.
 
-use easypp_core::{layout::ExecutableSelection, project_config, source};
+use easypp_core::{cond::Platform, layout::ExecutableSelection, project_config, source};
 use std::path::Path;
 
 pub enum Probe {
@@ -26,12 +26,13 @@ impl Requirement {
 pub fn for_project(
     root: &Path,
     executables: &ExecutableSelection,
+    platform: Platform,
 ) -> Result<Vec<Requirement>, String> {
     let config = project_config::read_with_libraries(root, true)?;
     let source::ProjectDependencies {
         mut headers,
         uses_cuda,
-    } = source::project_dependencies(root, executables, &config);
+    } = source::project_dependencies(root, executables, &config, platform);
     let cuda_headers = headers.remove("cuda_runtime.h") | headers.remove("cuda_runtime_api.h");
     headers.remove("");
     let mut requirements = Vec::new();

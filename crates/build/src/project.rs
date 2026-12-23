@@ -963,6 +963,7 @@ impl Discovery<'_> {
             &mut scan.external,
             self.system,
             &self.config.soap,
+            self.opts.platform(),
         )?;
         build.header_libraries = self.header_libraries(scan.external, name)?;
         let mut packages = build.codegen.packages(self.system)?;

@@ -5,10 +5,7 @@ use crate::modules::Modules;
 use easypp_core::{
     layout::{LIBS_DIR, THIRDPARTY_DIR},
     project_config,
-    source::{
-        DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, has_header_extension, include_target,
-        include_tokens,
-    },
+    source::{DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, has_header_extension, include_target},
     ui,
 };
 use easypp_deps::system::SysDep;
@@ -107,7 +104,9 @@ impl Discovery<'_> {
     }
 
     fn file_includes(&self, canonical: &Path) -> Vec<String> {
-        self.index.borrow_mut().includes(canonical, include_tokens)
+        self.index
+            .borrow_mut()
+            .includes(canonical, self.opts.platform())
     }
 
     /// The library that has `include` as a file, when it was written without

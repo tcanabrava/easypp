@@ -25,7 +25,9 @@ use self::shared::NATIVE;
 use crate::hints;
 use crate::project::{BuildInputs, Library, Project, Target};
 use easypp_core::{
-    compiler_cache, generated,
+    compiler_cache,
+    cond::Platform,
+    generated,
     layout::{ExecutableSelection, NameFilter},
     options::Options,
     process,
@@ -1381,6 +1383,7 @@ pub fn up_to_date(
 #[derive(Default)]
 pub struct Freshness<'a> {
     project: Option<&'a Project>,
+    platform: Platform,
     include_times: crate::cache::IncludeTimes,
     programs: HashMap<OsString, String>,
     inputs: HashMap<PathBuf, Option<(SystemTime, Option<FileId>)>>,
@@ -1507,13 +1510,14 @@ fn header_may_have_changed(
     root: &Path,
     nested: Option<&Path>,
     inputs: &[PathBuf],
+    platform: Platform,
 ) -> bool {
     use easypp_core::source::{MACRO_INCLUDE, include_target, include_tokens};
     let Ok(text) = generated::open_regular(input).and_then(std::io::read_to_string) else {
         return true;
     };
     text.contains("__has_include")
-        || include_tokens(&text).iter().any(|token| {
+        || include_tokens(&text, platform).iter().any(|token| {
             if token == MACRO_INCLUDE {
                 return true;
             }
@@ -1531,9 +1535,10 @@ fn header_may_have_changed(
 }
 
 impl<'a> Freshness<'a> {
-    fn for_project(project: &'a Project) -> Self {
+    fn for_project(project: &'a Project, opts: &Options) -> Self {
         Self {
             project: Some(project),
+            platform: opts.platform(),
             ..Self::default()
         }
     }
@@ -1587,7 +1592,7 @@ impl<'a> Freshness<'a> {
             inputs.iter().find_map(|input| {
                 let dir = input.parent()?;
                 if self.modified(dir).is_some_and(|time| time > cutoff)
-                    && header_may_have_changed(input, dir, None, inputs)
+                    && header_may_have_changed(input, dir, None, inputs, self.platform)
                 {
                     return Some(dir.to_owned());
                 }
@@ -1604,7 +1609,13 @@ impl<'a> Freshness<'a> {
                         .chain(roots.iter().map(PathBuf::as_path))
                         .find_map(|root| {
                             (self.include_times.path_changed(root, path, cutoff)
-                                && header_may_have_changed(input, root, Some(path), inputs))
+                                && header_may_have_changed(
+                                    input,
+                                    root,
+                                    Some(path),
+                                    inputs,
+                                    self.platform,
+                                ))
                             .then(|| root.join(path))
                         })
                 })

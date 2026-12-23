@@ -150,7 +150,7 @@ pub(super) fn compile_units<'a>(
         if matches!(mode, CompileMode::Editor) {
             return Ok(0);
         }
-        let mut freshness = super::Freshness::for_project(project);
+        let mut freshness = super::Freshness::for_project(project, opts);
         let jobs = units
             .filter_map(|(src, flags)| source_job(project, opts, src, flags, None, &mut freshness))
             .collect();
@@ -195,7 +195,7 @@ pub(super) fn compile_units<'a>(
                     cmd,
                     std::slice::from_ref(&compiler),
                     None,
-                    &mut super::Freshness::for_project(project),
+                    &mut super::Freshness::for_project(project, opts),
                     || {
                         (
                             "Precompiling",
@@ -227,7 +227,7 @@ pub(super) fn compile_units<'a>(
                 src,
                 flags,
                 Some(&compiler),
-                &mut super::Freshness::for_project(project),
+                &mut super::Freshness::for_project(project, opts),
             ),
             Task::Precompile(job) => Some(job),
         };

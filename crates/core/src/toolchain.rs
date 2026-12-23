@@ -1,6 +1,6 @@
 pub mod cluster;
 
-use crate::{options::Options, process, source::Lang};
+use crate::{cond::Platform, options::Options, process, source::Lang};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -171,6 +171,46 @@ pub fn cross_driver(lang: Lang) -> &'static Compiler {
     } else {
         fallback
     }
+}
+
+/// The system that builds without `--target` are for. `CXX` can name a cross
+/// compiler, or pass a target triple to one.
+pub fn host_platform() -> Platform {
+    static HOST: LazyLock<Platform> = LazyLock::new(|| {
+        let Ok(compiler) = CPP.as_ref() else {
+            return Platform::HOST;
+        };
+        let flags = FLAGS.as_ref().map(|flags| [&flags[0], &flags[2]]);
+        let args = compiler
+            .args
+            .iter()
+            .chain(flags.into_iter().flatten().flatten());
+        target_platform(&compiler.program, args)
+    });
+    *HOST
+}
+
+fn target_platform<'a>(program: &str, args: impl Iterator<Item = &'a String>) -> Platform {
+    let mut triple = None;
+    let mut args = args.map(String::as_str);
+    while let Some(arg) = args.next() {
+        if arg == "-target" || arg == "--target" {
+            triple = args.next();
+        } else if let Some(value) = arg.strip_prefix("--target=") {
+            triple = Some(value);
+        }
+    }
+    if let Some(triple) = triple {
+        // Zig accepts "native", optionally with an ABI.
+        return match Platform::named_in(triple) {
+            None if triple.starts_with("native") => Platform::HOST,
+            platform => platform.unwrap_or_default(),
+        };
+    }
+    std::path::Path::new(program)
+        .file_name()
+        .and_then(|name| Platform::named_in(name.to_str()?))
+        .unwrap_or(Platform::HOST)
 }
 
 pub fn driver(opts: &Options, lang: Lang) -> &Compiler {
@@ -453,4 +493,33 @@ pub fn environment_identity() -> &'static str {
         parts.join("\n")
     });
     &IDENTITY
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_compiler_command_selects_the_platform() {
+        for (command, platform) in [
+            ("clang++", Platform::HOST),
+            ("zig c++", Platform::HOST),
+            ("zig c++ -target native-native-musl", Platform::HOST),
+            ("zig c++ -target x86_64-windows-gnu", Platform::Windows),
+            ("clang++ --target=arm64-apple-macos11", Platform::MacOs),
+            ("/opt/x-tools/bin/x86_64-w64-mingw32-g++", Platform::Windows),
+            ("/opt/arm-none-eabi/bin/clang++", Platform::HOST),
+            ("arm-none-eabi-g++ -mthumb", Platform::Other),
+            ("clang++ --target=riscv64-unknown-openbsd", Platform::Other),
+        ] {
+            let mut words = command.split(' ').map(str::to_owned);
+            let program = words.next().unwrap();
+            let args: Vec<_> = words.collect();
+            assert_eq!(
+                target_platform(&program, args.iter()),
+                platform,
+                "{command}"
+            );
+        }
+    }
 }

@@ -4,7 +4,7 @@ use super::{Need, Plan, Tool, Tools};
 use crate::qt::{self, QtFiles, dbus, shaders, translations, wayland};
 use crate::system::{SysDep, System};
 use crate::{glib, grammar, kde, protobuf, soap};
-use easypp_core::project_config::SoapBinding;
+use easypp_core::{cond::Platform, project_config::SoapBinding};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -48,6 +48,7 @@ impl Inputs {
         unresolved: &mut BTreeSet<String>,
         system: &System,
         soap_bindings: &[SoapBinding],
+        platform: Platform,
     ) -> Result<Self, String> {
         let kconfig: Vec<_> = files
             .iter()
@@ -58,9 +59,9 @@ impl Inputs {
             kde::kconfig_schema(config)?;
         }
         Ok(Self {
-            qt: QtFiles::from_files(base, files, moc, unresolved)?,
+            qt: QtFiles::from_files(base, files, moc, unresolved, platform)?,
             kconfig,
-            dbus: dbus::discover(base, files)?,
+            dbus: dbus::discover(base, files, platform)?,
             translations: translations::discover(base, files)?,
             wayland: wayland::discover(files, unresolved, system)?,
             shaders: shaders::discover(base, files),

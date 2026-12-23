@@ -16,7 +16,7 @@
 //! optimisation for discovery. The database also holds the CUDA architecture
 //! chosen on the first build. `easypp clean` removes the database.
 
-use easypp_core::{cross, generated, source::Lang, toolchain};
+use easypp_core::{cond::Platform, cross, generated, source::Lang, toolchain};
 use easypp_deps::system::{Answers, Snapshot, System};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -262,6 +262,7 @@ fn db_err(e: turso::Error) -> String {
 
 #[derive(Deserialize, Serialize)]
 struct SourceScan {
+    platform: Platform,
     includes: Vec<String>,
     // A presence test affects freshness but does not introduce a dependency
     // for linking or package discovery.
@@ -359,11 +360,7 @@ impl IncludeIndex {
     }
 
     /// The includes of `path`, from the index if the file is unchanged.
-    pub fn includes(
-        &mut self,
-        path: &Path,
-        parse: impl FnOnce(&str) -> Vec<String>,
-    ) -> Vec<String> {
+    pub fn includes(&mut self, path: &Path, platform: Platform) -> Vec<String> {
         let key = path.to_path_buf();
         let Ok(meta) = fs::metadata(path) else {
             return Vec::new();
@@ -378,6 +375,7 @@ impl IncludeIndex {
         if let Some((m, s, scan)) = self.entries.get(&key)
             && *m == mtime
             && *s == size
+            && scan.platform == platform
         {
             return scan.includes.clone();
         }
@@ -385,8 +383,9 @@ impl IncludeIndex {
             return Vec::new();
         };
         let text = String::from_utf8_lossy(&bytes);
-        let includes = parse(&text);
+        let includes = easypp_core::source::include_tokens(&text, platform);
         let scan = SourceScan {
+            platform,
             includes: includes.clone(),
             presence: easypp_core::source::include_presence_tests(&text),
         };
@@ -525,7 +524,7 @@ impl Cache {
     #[cfg(unix)]
     fn load(&mut self) -> Result<(), String> {
         // Bump when the tables or the saved source-scan results change.
-        const SCHEMA_VERSION: &str = "15"; // Byte-order marks, stray quotes and raw strings.
+        const SCHEMA_VERSION: &str = "16"; // Includes selected for the target platform.
 
         self.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
         if self.meta("schema")?.as_deref() != Some(SCHEMA_VERSION) {
@@ -746,7 +745,7 @@ mod tests {
         let source = dir.path().join("main.c");
         fs::write(&source, "#include <demo.h>").unwrap();
         let mut index = IncludeIndex::default();
-        index.includes(&source, easypp_core::source::include_tokens);
+        index.includes(&source, Platform::Linux);
         let snapshot = Snapshot {
             packages: vec![Package {
                 name: "demo".into(),

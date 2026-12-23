@@ -186,7 +186,7 @@ pub fn replay(
     }
     let scan = || {
         executables
-            .map(|targets| requirements::for_project(root, targets))
+            .map(|targets| requirements::for_project(root, targets, opts.platform()))
             .transpose()
     };
     let mut requirements = None;

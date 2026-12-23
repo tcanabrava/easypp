@@ -1,6 +1,7 @@
 //! Qt D-Bus generation from introspection XML owned by a component.
 
 use crate::codegen::{Context, Plan, Role, Step, Tool};
+use easypp_core::cond::Platform;
 use easypp_core::source::{Lang, include_target, include_tokens, is_header};
 use std::collections::BTreeMap;
 use std::fs;
@@ -20,7 +21,11 @@ struct Adaptor {
     header: PathBuf,
 }
 
-pub(crate) fn discover(base: &Path, files: &[PathBuf]) -> Result<Vec<Input>, String> {
+pub(crate) fn discover(
+    base: &Path,
+    files: &[PathBuf],
+    platform: Platform,
+) -> Result<Vec<Input>, String> {
     let dbus = base.join("dbus");
     let types = dbus.join("types.h");
     let types = files.contains(&types).then_some(types);
@@ -50,7 +55,7 @@ pub(crate) fn discover(base: &Path, files: &[PathBuf]) -> Result<Vec<Input>, Str
     {
         let text =
             fs::read_to_string(source).map_err(|error| format!("{}: {error}", source.display()))?;
-        for token in include_tokens(&text) {
+        for token in include_tokens(&text, platform) {
             let (include, _) = include_target(&token);
             let Some(name) = include
                 .strip_prefix("dbus/")
