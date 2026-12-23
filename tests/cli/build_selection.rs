@@ -301,17 +301,61 @@ fn uppercase_extensions_build_as_cpp() {
     .write(
         "src/libs/score/score.CPP",
         "#include \"score.hpp\"\nint score::value() { return 0; }\n",
-    )
-    .write(
-        "src/bin/app.C",
-        "#include \"score/score.hpp\"\nint main() { return score::value(); }\n",
-    )
-    .write(
-        "src/tests/score_test.CPP",
-        "#include \"score/score.hpp\"\nint main() { return score::value(); }\n",
     );
-    p.ok(&["run", "app"]);
-    assert!(p.ok(&["test"]).contains("1 passed; 0 failed"));
+    let program = "#include \"score/score.hpp\"\nint main() { return score::value(); }\n";
+    for file in [
+        "bin/a.C",
+        "bin/b.CC",
+        "bin/c.CXX",
+        "bin/d.C++",
+        "tests/t.CC",
+    ] {
+        p.write(&format!("src/{file}"), program);
+    }
+    // GCC takes some of these names for linker input unless told the language.
+    for (cc, cxx) in [("clang", "clang++"), ("gcc", "g++")] {
+        let out = Command::new(easypp())
+            .args(["test", "--release"])
+            .current_dir(&p.dir)
+            .env("CC", cc)
+            .env("CXX", cxx)
+            .output()
+            .unwrap();
+        assert!(text(&out).contains("1 passed; 0 failed"), "{}", text(&out));
+        for name in ["a", "b", "c", "d"] {
+            let out = Command::new(easypp())
+                .args(["run", name, "--release"])
+                .current_dir(&p.dir)
+                .env("CC", cc)
+                .env("CXX", cxx)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{cxx} {name}: {}", text(&out));
+        }
+    }
+    p.ok(&["export-cmake"]);
+    if have("cmake") && have("ninja") {
+        for args in [
+            &[
+                "-S",
+                ".",
+                "-B",
+                "out",
+                "-G",
+                "Ninja",
+                "-DCMAKE_CXX_COMPILER=g++",
+            ][..],
+            &["--build", "out"],
+            &["--build", "out", "--target", "test"],
+        ] {
+            let out = Command::new("cmake")
+                .args(args)
+                .current_dir(&p.dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {}", text(&out));
+        }
+    }
 }
 
 #[test]

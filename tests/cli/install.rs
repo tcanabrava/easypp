@@ -269,28 +269,42 @@ fn exported_targets_avoid_cmake_names_and_each_other() {
             "src/libs/install/install.c",
             "int unused(void) { return 0; }\n",
         );
-    p.write("src/bin/score.c", program);
+    let programs = ["all", "help", "score", "test", "test_program"];
+    for name in programs {
+        p.write(&format!("src/bin/{name}.c"), program);
+    }
     for name in ["score", "score_test", "test"] {
         p.write(&format!("src/tests/{name}.c"), program);
     }
-    p.write("src/bin/help.c", program);
-    let error = p.fails(&["export-cmake"]);
-    assert!(
-        error.contains("cannot export program 'help'") && error.contains("rename src/bin/help.c"),
-        "{error}"
-    );
-    assert!(!p.exists("CMakeLists.txt"));
-    p.remove("src/bin/help.c");
-    p.ok(&["export-cmake"]);
+    // Installed programs must still find the shared library after renaming.
+    p.ok(&["export-cmake", "--release", "--linkage", "shared"]);
     if !(have("cmake") && have("ninja")) {
         return;
     }
     run_cmake(&p.dir, &["-S", ".", "-B", "out", "-G", "Ninja"]);
     run_cmake(&p.dir, &["--build", "out"]);
     run_cmake(&p.dir, &["--build", "out", "--target", "test"]);
-    run_cmake(&p.dir, &["--install", "out", "--prefix", "prefix"]);
-    assert!(p.exists("prefix/bin/score"));
-    assert!(p.exists("prefix/lib/libinstall.a"));
+    for _ in 0..2 {
+        run_cmake(&p.dir, &["--install", "out", "--prefix", "a prefix"]);
+    }
+    let mut installed: Vec<_> = fs::read_dir(p.dir.join("a prefix/bin"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    installed.sort();
+    assert_eq!(installed, programs);
+    fs::remove_file(p.dir.join("out/libscore.so")).unwrap();
+    for name in programs {
+        let out = Command::new(p.dir.join("a prefix/bin").join(name))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{name}: {}", text(&out));
+    }
+    assert!(p.exists("a prefix/lib/libinstall.so"));
+    let manifest = fs::read_to_string(p.dir.join("out/install_manifest.txt")).unwrap();
+    for path in manifest.lines() {
+        assert!(p.dir.join(path).is_file(), "{path} in {manifest}");
+    }
     let output = Command::new("ctest")
         .args(["--test-dir", "out", "-N"])
         .current_dir(&p.dir)

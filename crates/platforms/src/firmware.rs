@@ -324,6 +324,9 @@ fn compile_flags(
             cmd.push("-std=c++23".into());
         }
         cmd.extend(["-fno-exceptions", "-fno-rtti"].map(str::to_owned));
+        if Lang::unrecognized_cpp(source) {
+            cmd.extend(["-x", "c++"].map(str::to_owned));
+        }
     }
     if board.startup != Startup::Driver && !flags().any(|flag| flag == "-fhosted") {
         cmd.push("-ffreestanding".into());

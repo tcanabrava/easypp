@@ -21,7 +21,7 @@ own builds may make additional decisions that easypp cannot report.
 - **Libraries**: every folder in `src/libs/` is a library made of its source
   files. Libraries are static by default. A folder with only headers produces
   no library file. C sources end in `.c`. C++ sources end in `.cpp`, `.cc`,
-  `.cxx`, `.c++`, `.CPP` or `.C`.
+  `.cxx` or `.c++`. `.C` and the uppercase forms of those endings also mean C++.
 - **Linking**: easypp reads the `#include`s. When `first_exec.cpp` includes
   `"static_lib1/lib1_header.hpp"`, it links `static_lib1`, plus whatever
   `static_lib1` includes from other libraries, in the right static-link order.
@@ -440,9 +440,10 @@ package looks up pkg-config dependencies when configuring the client.
   are defined together in `src/bin` and `src/tests`, respectively. The export
   preserves link and include paths, warning flags, and CTest settings, and
   puts shared sanitizer logic in `cmake/EasyppSanitizers.cmake` when needed.
-  A test that shares its name with a program gets a CMake target ending in
-  `_test`, and CTest keeps the original name. Rename a program called `test`,
-  `install` or another name that CMake reserves before exporting.
+  CMake requires distinct target names and reserves names such as `test` and
+  `install`. When a name clashes, a test's target ends in `_test`, a program's in
+  `_program` and a library's in `_lib`. CTest and the installed files keep the
+  original names.
   Use `--force` to replace existing files at the generated paths.
   Build the export and run `cmake --install build-cmake --prefix /path/to/prefix`
   to install its programs, libraries, headers, and development metadata.

@@ -12,6 +12,7 @@ use easypp_core::{
     generated,
     layout::{BIN_DIR, LIBS_DIR, TESTS_DIR},
     project_config::MANAGED_SOURCES,
+    source::Lang,
 };
 use easypp_deps::codegen::Tool;
 use easypp_deps::{codegen, dependency, gettext, glib, grammar, qt, soap, system::SysDep};
@@ -288,15 +289,11 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
     for target in project.targets() {
         let mut name = target.name.clone();
         if !assigned.insert(&target.name) {
-            // Ninja also reserves the file name, which an installed program must keep.
-            if target.kind == Kind::Bin {
-                return Err(format!(
-                    "cannot export program '{name}' because CMake reserves this name; rename {}",
-                    target.entry.display()
-                ));
-            }
             while !reserved.insert(name.clone()) {
-                name.push_str("_test");
+                name.push_str(match target.kind {
+                    Kind::Bin => "_program",
+                    Kind::Test => "_test",
+                });
             }
         }
         programs.insert(target.entry.as_path(), name);
@@ -808,6 +805,9 @@ fn component_sources(
         let path = source_path(project, dir, src);
         let flags = list(project.compile_options(src).map(|flag| quoted(flag)));
         source_options(w, &path, flags);
+        if Lang::unrecognized_cpp(src) {
+            let _ = writeln!(w, "set_property(SOURCE {path} PROPERTY LANGUAGE CXX)");
+        }
         if project.modules.provides(src) {
             sources.modules.push(path);
         } else {
@@ -1434,7 +1434,13 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &TargetNam
             );
         }
     } else {
-        let _ = writeln!(w, "easypp_install_program({name})");
+        // Ninja also reserves these file names, so restore the name when installing.
+        let installed = if name == &target.name {
+            String::new()
+        } else {
+            format!(" {}", target.name)
+        };
+        let _ = writeln!(w, "easypp_install_program({name}{installed})");
     }
     let _ = writeln!(w);
 }

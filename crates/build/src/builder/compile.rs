@@ -264,6 +264,7 @@ pub fn generated_c_flags(src: &Path) -> &'static [&'static str] {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) struct CompileClass {
     lang: Lang,
+    unrecognized: bool,
     third_party: bool,
     grammar: bool,
     c_flags: &'static [&'static str],
@@ -287,6 +288,7 @@ impl CompileClass {
         });
         Self {
             lang,
+            unrecognized: Lang::unrecognized_cpp(src),
             third_party: src.starts_with("src/thirdparty"),
             grammar,
             c_flags: generated.map(generated_c_flags).unwrap_or_default(),
@@ -377,6 +379,9 @@ fn source_class_flags(
     };
     let mut cmd = toolchain::driver(opts, lang).argv();
     cmd.push(std.into());
+    if class.unrecognized {
+        cmd.extend(["-x".into(), "c++".into()]);
+    }
     if let Some(target) = &opts.cross {
         cmd.extend(target.flags(lang));
     }

@@ -25,8 +25,15 @@ impl Lang {
             "cpp" | "cc" | "cxx" | "c++" | "CPP" | "C" | "cppm" | "ixx" | "ccm" | "cxxm" => {
                 Some(Lang::Cpp)
             }
+            _ if Self::unrecognized_cpp(path) => Some(Lang::Cpp),
             _ => None,
         }
+    }
+
+    /// Whether GCC and CMake need to be told that the file is C++.
+    pub fn unrecognized_cpp(path: &Path) -> bool {
+        path.extension()
+            .is_some_and(|ext| ext == "CC" || ext == "CXX" || ext == "C++")
     }
 }
 
@@ -607,6 +614,7 @@ const char* description = R"example(
         assert_eq!(Lang::of(Path::new("a.cc")), Some(Lang::Cpp));
         assert_eq!(Lang::of(Path::new("a.C")), Some(Lang::Cpp));
         assert_eq!(Lang::of(Path::new("a.CPP")), Some(Lang::Cpp));
+        assert_eq!(Lang::of(Path::new("a.CXX")), Some(Lang::Cpp));
         assert_eq!(Lang::of(Path::new("a.hpp")), None);
     }
 
