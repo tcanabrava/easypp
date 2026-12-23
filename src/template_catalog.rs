@@ -2,13 +2,12 @@
 
 use crate::project_templates;
 use easypp_core::{generated, layout};
+use easypp_deps::git;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use tera::Tera;
 
 const DEFAULT_MIRROR: &str = "https://github.com/tcanabrava/easypp-examples.git";
@@ -89,23 +88,8 @@ fn checkout(settings: Option<&Path>) -> Result<tempfile::TempDir, String> {
         &mirror
     };
     let dir = tempfile::tempdir().map_err(|e| format!("cannot prepare catalog checkout: {e}"))?;
-    let depth = NonZeroU32::new(1).unwrap();
-    let (mut checkout, _) = gix::prepare_clone(mirror, dir.path())
-        .map_err(|e| format!("cannot fetch example catalog revision {revision}: {e}"))?
-        .with_shallow(gix::remote::fetch::Shallow::DepthAtRemote(depth))
-        .with_revision(Some(revision.as_str()))
-        .map_err(|e| format!("cannot fetch example catalog revision {revision}: {e}"))?
-        .fetch_then_checkout(gix::progress::Discard, &AtomicBool::new(false))
+    git::checkout(mirror, dir.path(), &revision, &[], |_| Ok(()))
         .map_err(|e| format!("cannot fetch example catalog revision {revision}: {e}"))?;
-    let (_, outcome) = checkout
-        .main_worktree(gix::progress::Discard, &AtomicBool::new(false))
-        .map_err(|e| format!("cannot fetch example catalog revision {revision}: {e}"))?;
-    if let Some(err) = outcome.errors.first() {
-        return Err(format!(
-            "cannot fetch example catalog revision {revision}: {}: {}",
-            err.path, err.error
-        ));
-    }
     Ok(dir)
 }
 

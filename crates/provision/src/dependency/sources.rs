@@ -1,5 +1,6 @@
 //! Materialize source dependencies before project and HPC discovery.
 //! Only the project lock holder may publish a new copy.
+use crate::git;
 use easypp_core::{
     generated,
     project_config::{self, MANAGED_SOURCES, SourceDependency, Sources},
@@ -10,9 +11,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Error};
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 
 const RECORD: &str = ".easypp-source.json";
 const JOURNAL: &str = ".pending.json";
@@ -61,36 +60,16 @@ fn checkout(root: &Path, dest: &Path, source: &SourceDependency) -> io::Result<S
         Some(tag) => format!("refs/tags/{tag}"),
         None => source.rev.clone().unwrap(),
     };
-    let depth = NonZeroU32::new(1).unwrap();
-    let (mut checkout, _) = gix::prepare_clone(url, dest)
-        .map_err(|e| Error::other(format!("git clone failed: {e}")))?
-        .with_in_memory_config_overrides([
-            "protocol.allow=never",
-            "protocol.https.allow=always",
-            "protocol.file.allow=always",
-        ])
-        .with_shallow(gix::remote::fetch::Shallow::DepthAtRemote(depth))
-        .with_revision(Some(reference))
-        .map_err(|e| Error::other(format!("git fetch failed: {e}")))?
-        .fetch_then_checkout(gix::progress::Discard, &AtomicBool::new(false))
-        .map_err(|e| Error::other(format!("git fetch failed: {e}")))?;
-    let commit = checkout
-        .repo()
-        .head_commit()
-        .map_err(|e| Error::other(format!("git rev-parse failed: {e}")))?
-        .id
-        .to_string();
-    verify_commit(source, Some(&commit))?;
-    let (_, outcome) = checkout
-        .main_worktree(gix::progress::Discard, &AtomicBool::new(false))
-        .map_err(|e| Error::other(format!("git checkout failed: {e}")))?;
-    if let Some(err) = outcome.errors.first() {
-        return Err(Error::other(format!(
-            "git checkout failed: {}: {}",
-            err.path, err.error
-        )));
-    }
-    Ok(commit)
+    let config = [
+        "protocol.allow=never",
+        "protocol.https.allow=always",
+        "protocol.file.allow=always",
+        "gitoxide.credentials.terminalPrompt=false",
+    ];
+    git::checkout(url, dest, &reference, &config, |commit| {
+        verify_commit(source, Some(commit)).map_err(|e| e.to_string())
+    })
+    .map_err(|e| Error::other(format!("git fetch failed: {e}")))
 }
 
 // The default mirrors easypp_core::source::thirdparty_files. A published

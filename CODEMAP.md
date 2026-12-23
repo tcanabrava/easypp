@@ -37,7 +37,7 @@ flowchart TD
 | Crate | Start here |
 | --- | --- |
 | `easypp-core` | `layout` finds and locks the project root. `source` classifies files and scans source text. `options` selects build directories, and `toolchain` chooses compilers and flags. [Crate modules](crates/core/src/lib.rs) |
-| `easypp-provision` | `dependency` prepares Git and local sources alongside Conan, vcpkg, and Spack metadata. [Crate modules](crates/provision/src/lib.rs) |
+| `easypp-provision` | `dependency` prepares Git and local sources alongside Conan, vcpkg, and Spack metadata. `git` fetches single revisions for source dependencies and the example catalog. [Crate modules](crates/provision/src/lib.rs) |
 | `easypp-deps` | `system` maps headers to libraries and flags. `qt` and `kde` recognize framework inputs and tools. [Crate modules](crates/deps/src/lib.rs) |
 | `easypp-build` | `project` discovers targets and dependencies. `builder` creates and executes the build plan. `cache` stores discovery results. [Crate modules](crates/build/src/lib.rs) |
 | `easypp-runner` | `Stage` keeps executables, libraries, and generated data available across rebuilds. `testrun` shares staging and reports between native tests and the [ReFrame adapter](crates/runner/src/testrun/reframe.rs). [Runtime and debugging](crates/runner/src/lib.rs) |
@@ -106,7 +106,7 @@ at the project root.
 | Folder conventions and source scanning | [Layout and locking](crates/core/src/layout.rs) · [Project configuration](crates/core/src/project_config.rs) · [Source classification](crates/core/src/source.rs) · [Preprocessor conditions](crates/core/src/cond.rs) |
 | Generated files and concurrent writers | [Publication helpers](crates/core/src/generated.rs) · [Unix](crates/core/src/generated/unix.rs) · [Windows](crates/core/src/generated/windows.rs) · [Linux and GPFS locks](crates/core/src/generated/locking.rs) |
 | Header-to-library resolution | [`System::resolve` and dependency flags](crates/deps/src/system.rs) · [Compiler and pkg-config discovery](crates/deps/src/system/discovery.rs) |
-| Dependency provisioning | [Manager selection](crates/provision/src/dependency.rs) · [Git and local sources](crates/provision/src/dependency/sources.rs) · [Conan](crates/provision/src/conan.rs) · [vcpkg and Spack](crates/provision/src/dependency/manifests.rs) |
+| Dependency provisioning | [Manager selection](crates/provision/src/dependency.rs) · [Git and local sources](crates/provision/src/dependency/sources.rs) · [Git transport](crates/provision/src/git.rs) · [Conan](crates/provision/src/conan.rs) · [vcpkg and Spack](crates/provision/src/dependency/manifests.rs) |
 | Code generators (Qt, QML, KConfig, D-Bus, Wayland, translations, GResource, Flex/Bison, gettext) | [Steps, stages and output roles](crates/deps/src/codegen.rs) · [Per-component inputs, needs and plan](crates/deps/src/codegen/inputs.rs) · [Tool lookup and install hints](crates/deps/src/codegen/tools.rs) · [Running generators](crates/build/src/builder/plan.rs) · [Qt](crates/deps/src/qt.rs) · [KDE](crates/deps/src/kde.rs) |
 | Compiler flags, linkage, and compiler caches | [Toolchain selection](crates/core/src/toolchain.rs) · [Compiler commands](crates/build/src/builder/compile.rs) · [Linking](crates/build/src/builder.rs) · [ccache and sccache selection](crates/core/src/compiler_cache.rs) |
 | C++ modules, header units, and CUDA | [C++ module graph](crates/build/src/modules.rs) · [Module and header-unit compilation](crates/build/src/builder/compile.rs) · [CUDA toolkit and architecture selection](crates/build/src/cuda.rs) |

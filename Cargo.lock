@@ -805,7 +805,6 @@ dependencies = [
  "easypp-packaging",
  "easypp-platforms",
  "easypp-runner",
- "gix",
  "include_dir",
  "rustix 1.1.6",
  "serde",
@@ -926,6 +925,7 @@ version = "0.1.0"
 dependencies = [
  "easypp-core",
  "gix",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",

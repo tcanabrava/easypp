@@ -94,7 +94,7 @@ jobs:
         run: |
           zig version
           for tool in clang clang++ clang-format clang-tidy clang-scan-deps gcc g++ \
-            cmake ninja make pkg-config python3 timeout ar readelf flex bison msgfmt protoc nvcc \
+            cmake ninja make pkg-config python3 openssl timeout ar readelf flex bison msgfmt protoc nvcc \
             ld.lld llvm-objcopy aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ \
             arm-none-eabi-gcc arm-none-eabi-g++ arm-none-eabi-objcopy qemu-system-arm; do
             "$tool" --version

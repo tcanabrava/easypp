@@ -517,6 +517,121 @@ fn git_sources_pin_tags_reuse_offline_and_preserve_good_copies_on_failure() {
 }
 
 #[test]
+fn https_sources_follow_git_settings_and_never_ask_for_a_login() {
+    use std::io::{BufRead, BufReader, Read};
+
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let p = Project::temporary("source-https");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n")
+        .write("../srv/lib/include/value.h", "#define VALUE 11\n")
+        .write("../srv/server.py", include_str!("git_https.py"));
+    let srv = p.dir.join("../srv").canonicalize().unwrap();
+    let repo = srv.join("lib");
+    git_in(&repo, &["init", "-q"]);
+    git_in(&repo, &["add", "."]);
+    git_in(&repo, &["commit", "-qm", "first"]);
+    git_in(&repo, &["tag", "v1"]);
+    let openssl = |args: &str| {
+        let out = Command::new("openssl")
+            .current_dir(&srv)
+            .args(args.split_whitespace())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    };
+    openssl(
+        "req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 \
+         -subj /CN=easypp-test-ca -addext keyUsage=critical,keyCertSign",
+    );
+    openssl(
+        "req -x509 -newkey rsa:2048 -nodes -keyout server.key -out server.pem -days 2 \
+         -subj /CN=localhost -CA ca.pem -CAkey ca.key -addext subjectAltName=DNS:localhost \
+         -addext basicConstraints=critical,CA:FALSE -addext extendedKeyUsage=serverAuth",
+    );
+    let mut server = Server(
+        Command::new("python3")
+            .arg("server.py")
+            .current_dir(&srv)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut port = String::new();
+    BufReader::new(server.0.stdout.take().unwrap())
+        .read_line(&mut port)
+        .unwrap();
+    let port = port.trim();
+
+    let install = |url: &str, settings: &str, env: &[(&str, &str)]| {
+        p.write(
+            "easypp.conf",
+            &format!("[dependencies]\nlib={{git='{url}',tag='v1'}}\n"),
+        )
+        .write("../home/.gitconfig", settings);
+        let mut command = Command::new(easypp());
+        for name in ["http_proxy", "https_proxy", "all_proxy", "no_proxy"] {
+            command
+                .env_remove(name)
+                .env_remove(name.to_ascii_uppercase());
+        }
+        command
+            .args(["deps", "install"])
+            .current_dir(&p.dir)
+            .env("HOME", p.dir.join("../home"))
+            .env("XDG_CONFIG_HOME", p.dir.join("../home/.config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_TERMINAL_PROMPT")
+            .env_remove("GIT_ASKPASS")
+            .env_remove("SSH_ASKPASS")
+            .env_remove("GIT_SSL_CAINFO")
+            .env_remove("SSL_CERT_FILE")
+            .envs(env.iter().copied())
+            .output()
+            .unwrap()
+    };
+    let url = format!("https://localhost:{port}/lib");
+    let ca = srv.join("ca.pem");
+    let trusted = format!("[http]\nsslCAInfo={}\n", ca.display());
+
+    let out = install(&url, "", &[]);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("certificate"), "{}", text(&out));
+
+    // A proxy from the Git settings receives the request for the real host.
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = proxy.local_addr().unwrap();
+    let request = std::thread::spawn(move || {
+        let mut line = [0; 7];
+        proxy.accept().unwrap().0.read_exact(&mut line).unwrap();
+        line
+    });
+    let proxied = format!("{trusted}proxy=http://{address}\n");
+    assert!(!install(&url, &proxied, &[]).status.success());
+    assert_eq!(&request.join().unwrap(), b"CONNECT");
+
+    // The server asks for a login. Fail without opening the terminal.
+    let private = format!("https://localhost:{port}/private/lib");
+    let out = install(&private, &trusted, &[]);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("credentials"), "{}", text(&out));
+    assert!(!text(&out).contains("/dev/tty"), "{}", text(&out));
+
+    let out = install(&url, &trusted, &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    p.remove("src/thirdparty");
+    let out = install(&url, "", &[("GIT_SSL_CAINFO", ca.to_str().unwrap())]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(p.exists("src/thirdparty/.easypp/lib/include/value.h"));
+}
+
+#[test]
 fn watch_keeps_the_last_database_until_source_dependencies_match() {
     let p = Project::temporary("watch-source");
     p.write(

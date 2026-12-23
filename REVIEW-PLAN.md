@@ -1,12 +1,13 @@
 # Easypp 1.0 review tracker
 
-**Next check** — Verify hosted CI for the new native tests. GitHub listed no
-CI run for this review branch on 23 December. No 1.0 candidate has been qualified.
+**Next check** — Push this branch and verify hosted CI for the Git transport fix
+and the new native tests. GitHub listed no CI run for this review branch on
+23 December. No 1.0 candidate has been qualified.
 
 | Last reviewed on 23 December 2026 | Revision |
 | --- | --- |
-| Last reviewed code and CI | `review/1.0-native-qualification` at `bb79e4a` |
-| Last verified hosted baseline | [`b66769f` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51153820957) |
+| Last reviewed code and CI | `review/1.0-native-qualification` at `a93d8f0`, plus the Git transport fix that follows it |
+| Last verified hosted baseline | [`277e2c5` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51266181293) |
 | Development version and [example pin](catalog.rev) | `0.1.0` · [`182132a`](https://github.com/tcanabrava/easypp-examples/tree/182132aec68c44ee619b841c0edb7ac09ffe93e5) |
 
 Use this file for current status. Keep detailed reproductions and historical
@@ -28,11 +29,20 @@ for stable behavior.
 ## Open review work
 
 - [ ] **HIGH · Native toolchains.** Check [CI](.github/workflows/ci.yml) for
-  `bb79e4a` or a descendant containing both review commits. Record Apple Clang
+  `5b4944d` or a descendant containing both review commits. Record Apple Clang
   on macOS ARM64 and MSYS2 UCRT64 GCC on Windows x64. Check the compiler log,
   [native tests](tests/native_host.rs) and folder rollback tests. Verify missing
   compilers, invalid C flags, absent output, selective header rebuilds and a
   subsequent no-op build. A Windows Rust target check cannot qualify MSVC for C++.
+- [ ] **HIGH · Git transport.** The move from the Git CLI to `gix` in `94c724a`
+  and `c1ad78e` ignored `http.sslCAInfo` and `http.proxy`, stopped after 30 seconds
+  without a response, hid the cause of a failure and let `easypp deps install`
+  wait for a login on the terminal. The [shared transport](crates/provision/src/git.rs)
+  restores these behaviors on Linux, with an [HTTPS regression](tests/cli/dependency_managers.rs).
+  The timeout was checked by hand with a 33-second response. Check the fix in
+  hosted CI. The changed crates type-check for Windows, but certificate handling
+  there has not been run. `http.sslVerify=false` is still ignored, so those
+  connections fail instead of skipping verification.
 - [ ] **HIGH · Missing prerequisites.** Repeat the [negative CI checks](docs/1.0-plan.md#1-restore-confidence-in-ci)
   on hosted runners. A missing required tool must fail the relevant job. Record
   exactly which optional examples skipped and why.
@@ -57,13 +67,21 @@ for stable behavior.
 - [x] **Automation and first use.** Checked [frozen reports](tests/cli/reports.rs),
   grading outcomes, help, prefixes and completions. Generated all five completion
   scripts. Interactive checks covered Bash and Zsh.
-- [x] **Native diagnostics.** `f27c5fb` fixed false readiness when C flags were
-  invalid or the compiler produced no output. `bb79e4a` added compiler reporting
+- [x] **Native diagnostics.** `d52d77a` fixed false readiness when C flags were
+  invalid or the compiler produced no output. `5b4944d` added compiler reporting
   to CI. On Linux, 523 release tests passed across the workspace, documentation
   and ReFrame runs. Formatting, Clippy, the beginner walkthrough and installed
   student, staging, grading, fresh-cache Conan and documentation checks passed.
   Linux also type-checked the Windows Rust target with LLVM tools and MinGW
   headers. This check did not run Windows binaries.
+- [x] **Changes merged from `main`.** Reviewed `f430458` through `277e2c5` after
+  the rebase. Compared `gix` with the Git CLI for tags, pins, file modes,
+  line endings, encodings, filters, submodule folders and protocol limits.
+  Only the transport differences above needed a fix. With it, 524 release tests,
+  formatting, Clippy, the beginner walkthrough, native tests on stable Rust,
+  installed student and Conan checks and both visibility backends passed on Linux.
+  The x86-64 and ARM64 musl binaries built in the `cross` 0.2.5 images. The
+  [release workflow](.github/workflows/release.yml) has not run since the change.
 
 ## Qualify the Linux x86-64 candidate
 

@@ -61,9 +61,3 @@ easypp-hpc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { workspace = true, features = ["process"] }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-gix = { workspace = true, features = ["blocking-http-transport-reqwest-native-tls", "worktree-mutation"] }
-
-[target.'cfg(not(target_os = "windows"))'.dependencies]
-gix = { workspace = true, features = ["blocking-http-transport-reqwest-rust-tls", "worktree-mutation"] }
