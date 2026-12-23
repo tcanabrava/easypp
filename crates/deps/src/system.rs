@@ -15,11 +15,15 @@
 //! the linker drops unnecessary shared libraries with `--as-needed`.
 
 mod discovery;
+mod header_names;
 mod scripts;
 
 use self::discovery::query_pkg_flags;
 pub use self::discovery::{Package, Snapshot, package_metadata, watched_packages};
 pub(crate) use self::discovery::{pkg_config_command, pkg_variable, query_pkg_flag};
+use self::header_names::{
+    module_library, module_parts, names, ugly_companions, ugly_known_providers, without_api_digits,
+};
 
 use easypp_core::{
     cross,
@@ -179,68 +183,6 @@ fn libc_extra(include: &str) -> Option<&'static str> {
     match include {
         "math.h" | "complex.h" | "tgmath.h" | "fenv.h" => Some("m"),
         _ => None,
-    }
-}
-
-/// Packages, then libraries, for common headers whose names do not lead to
-/// them. The first installed one is used.
-fn known_providers(include: &str) -> &'static [&'static str] {
-    match include {
-        "jpeglib.h" => &["libjpeg", "jpeg"],
-        "tiffio.h" => &["libtiff-4", "tiff"],
-        "gif_lib.h" => &["libgif", "gif"],
-        "ares.h" => &["libcares", "cares"],
-        "archive_entry.h" => &["libarchive", "archive"],
-        "lz4frame.h" | "lz4hc.h" => &["liblz4", "lz4"],
-        "zdict.h" => &["libzstd", "zstd"],
-        "libaio.h" => &["libaio", "aio"],
-        "libpq-fe.h" => &["libpq", "pq"],
-        "histedit.h" | "editline/readline.h" => &["libedit", "edit"],
-        "numaif.h" => &["numa"],
-        "H5Cpp.h" => &["hdf5_cpp"],
-        // Python's other packages leave out the interpreter library.
-        "Python.h" => &["python3-embed"],
-        "SDL_image.h" | "SDL2/SDL_image.h" => &["SDL2_image"],
-        "SDL_mixer.h" | "SDL2/SDL_mixer.h" => &["SDL2_mixer"],
-        "SDL_net.h" | "SDL2/SDL_net.h" => &["SDL2_net"],
-        "SDL_ttf.h" | "SDL2/SDL_ttf.h" => &["SDL2_ttf"],
-        // glx.pc links only the GLX entry points.
-        "GL/glx.h" => &["gl", "GL"],
-        "GL/freeglut.h" => &["glut"],
-        "X11/Intrinsic.h" | "X11/Shell.h" => &["xt", "Xt"],
-        "X11/Xauth.h" => &["xau", "Xau"],
-        "X11/xpm.h" => &["xpm", "Xpm"],
-        "brotli/decode.h" => &["libbrotlidec", "brotlidec"],
-        "brotli/encode.h" => &["libbrotlienc", "brotlienc"],
-        "event2/bufferevent_ssl.h" => &["libevent_openssl", "event_openssl"],
-        "event2/thread.h" => &["libevent_pthreads", "event_pthreads"],
-        "hidapi/hidapi.h" => &["hidapi-hidraw", "hidapi-libusb"],
-        "oneapi/tbb.h" => &["tbb"],
-        "pulse/simple.h" => &["libpulse-simple", "pulse-simple"],
-        "rdma/fabric.h" => &["libfabric", "fabric"],
-        "rdma/rdma_cma.h" => &["librdmacm", "rdmacm"],
-        "security/pam_appl.h" | "security/pam_modules.h" => &["pam"],
-        "security/pam_misc.h" => &["pam_misc"],
-        "speex/speex_echo.h"
-        | "speex/speex_jitter.h"
-        | "speex/speex_preprocess.h"
-        | "speex/speex_resampler.h" => &["speexdsp"],
-        "sys/acl.h" => &["libacl", "acl"],
-        "sys/capability.h" => &["libcap", "cap"],
-        _ => match include.split_once('/').map_or("", |(folder, _)| folder) {
-            "AL" => &["openal"],
-            "CL" => &["OpenCL"],
-            "GLES2" | "GLES3" => &["glesv2", "GLESv2"],
-            "event2" => &["libevent", "event"],
-            "grpcpp" => &["grpc++"],
-            "infiniband" => &["libibverbs", "ibverbs"],
-            "json" => &["jsoncpp"],
-            "lzo" => &["lzo2"],
-            "sasl" => &["libsasl2", "sasl2"],
-            "systemd" => &["libsystemd", "systemd"],
-            "unicode" => &["icu-i18n", "icui18n"],
-            _ => &[],
-        },
     }
 }
 
@@ -672,7 +614,7 @@ impl System {
             .filter(|p| p.has_header(include));
         if let Some(first) = managed_matches.next() {
             // Components such as gtest and gmock can share an include directory.
-            let names: Vec<_> = candidates(include).into_iter().map(normalize).collect();
+            let names: Vec<_> = names(include).iter().map(|name| normalize(name)).collect();
             let rank = |p: &Package| {
                 let key = normalize(&p.name);
                 names.iter().position(|name| *name == key)
@@ -687,7 +629,7 @@ impl System {
             );
         }
 
-        if let Some(provider) = self.known_provider(include) {
+        if let Some(provider) = self.ugly_known_provider(include) {
             return (Some(provider), "library known to provide this header");
         }
 
@@ -696,13 +638,22 @@ impl System {
             if self.snapshot.builtin_dirs.contains(dir) {
                 return (None, "compiler builtin header");
             }
-            if let Some(pkg) = self.package_named_like(include) {
+            let names = self.names_from_path(include, dir);
+            if let Some(pkg) = self.package_named_like(include, &names) {
                 return (
                     Some(pkg),
                     "header is in compiler search paths; provider matches its name",
                 );
             }
-            let provider = self.infer_library(include, dir);
+            let provider = self.infer_library(include, dir, &names);
+            if !matches!(provider, Some(SysDep::Lib { .. }))
+                && let Some(package) = self.package_like_folder(include, dir)
+            {
+                return (
+                    Some(package),
+                    "header is in compiler search paths; provider matches its folder",
+                );
+            }
             if matches!(provider, Some(SysDep::Component { .. })) {
                 return (
                     provider,
@@ -735,6 +686,23 @@ impl System {
             "no compiler header or eligible package supplied this include"
         };
         (provider, rule)
+    }
+
+    /// `dep`, with the packages that its headers cannot be told apart from.
+    pub fn with_companions(&self, dep: &SysDep) -> Vec<SysDep> {
+        let names = match dep {
+            SysDep::Pkg(name) => ugly_companions(name),
+            _ => &[],
+        };
+        let installed = names
+            .iter()
+            .filter(|name| self.by_exact_name.contains_key(**name))
+            .map(|name| SysDep::Pkg((*name).to_owned()));
+        if names.is_empty() {
+            vec![dep.clone()]
+        } else {
+            installed.collect()
+        }
     }
 
     /// For a program without main(): a test framework's variant that provides
@@ -780,27 +748,111 @@ impl System {
         self.package(&format!("Qt6{rest}"))
     }
 
-    fn package_named_like(&self, include: &str) -> Option<SysDep> {
+    /// Follow links first, so that a header linked into /usr/include is known by
+    /// the folder that holds it.
+    fn names_from_path(&self, include: &str, dir: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        let real = dir.canonicalize().and_then(|dir| {
+            let file = dir.join(include).canonicalize()?;
+            Ok((dir, file))
+        });
+        if let Ok((dir, file)) = real
+            && let Some(path) = file.strip_prefix(dir).ok().and_then(Path::to_str)
+        {
+            found = names(path);
+        }
+        for name in names(include) {
+            if !found.contains(&name) {
+                found.push(name);
+            }
+        }
+        found
+    }
+
+    fn package_named_like(&self, include: &str, names: &[String]) -> Option<SysDep> {
         // A module such as <xcb/sync.h> has its own package (xcb-sync).
-        self.module_package(include).or_else(|| {
-            candidates(include).into_iter().find_map(|c| {
-                self.package(c)
-                    .or_else(|| self.package(&format!("lib{c}")))
-                    .or_else(|| {
-                        let name = c.to_ascii_lowercase();
+        module_library(include)
+            .and_then(|name| self.package_with_libraries(&name))
+            .or_else(|| self.abbreviated_module(include))
+            .or_else(|| {
+                names.iter().find_map(|name| {
+                    self.package_with_libraries(name).or_else(|| {
+                        let name = name.to_ascii_lowercase();
                         let (_, index) = self
                             .versioned_packages
                             .get(&name)
                             .or_else(|| self.versioned_packages.get(&format!("lib{name}")))?;
                         Some(SysDep::Pkg(self.snapshot.packages[*index].name.clone()))
                     })
+                })
             })
-        })
+    }
+
+    /// `name` or `lib<name>`. When both exist, one can be only for tools, as
+    /// systemd.pc is next to libsystemd.pc.
+    fn package_with_libraries(&self, name: &str) -> Option<SysDep> {
+        let links = |dep: &SysDep| {
+            matches!(dep, SysDep::Pkg(name)
+                if !self.snapshot.packages[self.by_exact_name[name]].declared_libraries.is_empty())
+        };
+        let plain = self.package(name);
+        if plain.as_ref().is_some_and(links) {
+            return plain;
+        }
+        let library = self.package(&format!("lib{name}"));
+        match plain {
+            Some(_) => library.filter(links).or(plain),
+            None => library,
+        }
+    }
+
+    /// <brotli/decode.h> belongs to libbrotlidec.
+    fn abbreviated_module(&self, include: &str) -> Option<SysDep> {
+        let (folder, module) = module_parts(include)?;
+        let (folder, module) = (normalize(folder), normalize(module));
+        let length = |name: &str| {
+            let name = name.strip_prefix("lib").unwrap_or(name);
+            let part = name.strip_prefix(folder.as_str())?;
+            (part.len() > 2 && module.starts_with(part)).then_some(part.len())
+        };
+        self.by_name
+            .iter()
+            .filter_map(|(name, index)| Some((length(name)?, *index)))
+            .max_by_key(|&(length, index)| (length, std::cmp::Reverse(index)))
+            .map(|(_, index)| SysDep::Pkg(self.snapshot.packages[index].name.clone()))
+    }
+
+    /// The package for a header's folder when the names differ by an API
+    /// version, such as lzo2 for `lzo` and libevent for `event2`, or when the
+    /// library has variants, such as hidapi-hidraw for `hidapi`.
+    fn package_like_folder(&self, include: &str, include_dir: &Path) -> Option<SysDep> {
+        let (folder, _) = include.split_once('/')?;
+        let base = without_api_digits(folder);
+        // nettle3 can hold another version of nettle. <event2/event.h> shows
+        // that event2 holds the headers of a library called event.
+        let holds_library = include_dir.join(folder).join(format!("{base}.h")).is_file();
+        let (folder, base) = (folder.to_ascii_lowercase(), base.to_ascii_lowercase());
+        let rank = |package: &Package| {
+            let name = package.name.to_ascii_lowercase();
+            let name = name.strip_prefix("lib").unwrap_or(&name);
+            if without_api_digits(name) == folder || holds_library && name == base {
+                return Some(0);
+            }
+            let variant = name.strip_prefix(folder.as_str())?.strip_prefix('-')?;
+            (holds_library && variant.starts_with(|c: char| c.is_ascii_alphabetic())).then_some(1)
+        };
+        self.snapshot
+            .packages
+            .iter()
+            .filter(|package| !package.declared_libraries.is_empty())
+            .filter_map(|package| Some((rank(package)?, package.name.len(), &package.name)))
+            .min()
+            .map(|(_, _, name)| SysDep::Pkg(name.clone()))
     }
 
     /// The installed package or library behind a header with an unrelated name.
-    fn known_provider(&self, include: &str) -> Option<SysDep> {
-        let names = known_providers(include);
+    fn ugly_known_provider(&self, include: &str) -> Option<SysDep> {
+        let names = ugly_known_providers(include);
         let compiler_dir = self.compiler_header_dir(include);
         let package = names.iter().find_map(|name| {
             let index = *self.by_exact_name.get(*name)?;
@@ -827,16 +879,15 @@ impl System {
         }
     }
 
-    fn module_package(&self, include: &str) -> Option<SysDep> {
-        self.package(&module_library(include)?)
-    }
-
-    fn infer_library(&self, include: &str, include_dir: &Path) -> Option<SysDep> {
+    fn infer_library(&self, include: &str, include_dir: &Path, names: &[String]) -> Option<SysDep> {
         let module = module_library(include);
         let found = module
             .as_deref()
             .into_iter()
-            .chain(candidates(include))
+            .chain(names.iter().map(String::as_str))
+            // <libaio.h> belongs to libaio.so.
+            .flat_map(|name| [Some(name), name.strip_prefix("lib")])
+            .flatten()
             .find_map(|name| {
                 let dir = self
                     .snapshot
@@ -1149,60 +1200,6 @@ impl System {
     }
 }
 
-/// Names a header might be named after: `SDL2/SDL.h` -> [SDL2, SDL].
-fn candidates(include: &str) -> Vec<&str> {
-    let path = Path::new(include);
-    // Xlib extensions share the X11 include tree but have distinct link libraries.
-    let mut out = match include {
-        "X11/Xlib-xcb.h" => vec!["x11-xcb", "X11-xcb"],
-        "X11/extensions/sync.h" => vec!["xext", "Xext"],
-        "X11/extensions/scrnsaver.h" => vec!["xscrnsaver", "Xss"],
-        _ => Vec::new(),
-    };
-    let mut stem = path.file_stem().and_then(|name| name.to_str());
-    if include.starts_with("X11/extensions/") {
-        out.extend(stem.take());
-    }
-    if include.contains('/')
-        && let Some(first) = path.components().next()
-    {
-        let folder = first.as_os_str().to_str();
-        // <GLFW/glfw3.h> and <xcb/xcb_cursor.h> name a library more precisely
-        // than their folder does.
-        out.extend(stem.filter(|stem| {
-            folder.is_some_and(|folder| normalize(stem).starts_with(&normalize(folder)))
-        }));
-        out.extend(folder);
-    }
-    // A bare basename (e.g. json.pc for <vendor/json.hpp>) is not
-    // evidence of ownership. Keep the namespace for nested headers.
-    if !include.contains('/') {
-        out.extend(stem);
-    }
-    if include == "bzlib.h" {
-        // The bzip2 pkg-config package links libbz2. Some installs ship
-        // the header and library without a .pc file.
-        out.extend(["bzip2", "bz2"]);
-    }
-    out.dedup();
-    out
-}
-
-/// `prefix_module` for `<prefix/module.hpp>` or `<prefix/module/...>`, the
-/// naming used by Boost (`libboost_json`) and Abseil (`libabsl_strings`).
-fn module_library(include: &str) -> Option<String> {
-    let (prefix, module) = module_parts(include)?;
-    Some(format!("{prefix}_{module}"))
-}
-
-fn module_parts(include: &str) -> Option<(&str, &str)> {
-    let mut parts = Path::new(include).components();
-    let prefix = parts.next()?.as_os_str().to_str()?;
-    let second = Path::new(parts.next()?.as_os_str());
-    let module = second.file_stem()?.to_str()?;
-    Some((prefix, module))
-}
-
 /// Rank matches by path depth, include version, GTK variant and package specificity.
 fn compare_header_matches(
     include: &str,
@@ -1215,6 +1212,29 @@ fn compare_header_matches(
         .cmp(&left_dir.components().count())
         .then_with(|| include_version(right, right_dir).cmp(&include_version(left, left_dir)))
         .then_with(|| gtk_variant(right_dir).cmp(&gtk_variant(left_dir)))
+        .then_with(|| {
+            // <SDL_image.h> in the SDL2 folder belongs to SDL2_image. <Python.h>
+            // in python3.14 belongs to python-3.14-embed, because python-3.14
+            // is for extension modules and links nothing.
+            let rank = |package: &Package, dir: &Path| {
+                let folder = dir.file_name().and_then(|name| name.to_str());
+                let names = names(&format!("{}/{include}", folder.unwrap_or_default()));
+                let links = !package.declared_libraries.is_empty();
+                let package = normalize(&package.name);
+                let matches = names.iter().enumerate().filter_map(|(position, name)| {
+                    let name = normalize(name);
+                    let detail = match (package == name, links) {
+                        (true, true) => 0,
+                        (false, true) if package.starts_with(&name) => 1,
+                        (true, false) => 2,
+                        _ => return None,
+                    };
+                    Some((position, detail))
+                });
+                matches.min().unwrap_or((names.len(), 0))
+            };
+            rank(left, left_dir).cmp(&rank(right, right_dir))
+        })
         .then_with(|| {
             let prefix = include.split_once('/').map(|(name, _)| name);
             let matches = |p: &Package| prefix.is_some_and(|s| p.name.eq_ignore_ascii_case(s));
@@ -1262,7 +1282,9 @@ fn version(name: &str) -> Vec<u32> {
 
 /// `gtk+-3.0` -> `gtk30`, `SDL2` -> `sdl2`.
 fn normalize(name: &str) -> String {
-    name.chars()
+    // <grpcpp/grpcpp.h> belongs to grpc++.
+    name.replace("++", "pp")
+        .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
         .collect()
@@ -1697,23 +1719,9 @@ mod tests {
     }
 
     #[test]
-    fn header_name_candidates() {
-        assert_eq!(candidates("SDL2/SDL.h"), vec!["SDL2"]);
-        assert_eq!(candidates("zlib.h"), vec!["zlib"]);
-        assert_eq!(candidates("bzlib.h"), vec!["bzlib", "bzip2", "bz2"]);
-        assert_eq!(candidates("fmt/fmt.h"), vec!["fmt"]);
-        assert_eq!(candidates("GLFW/glfw3.h"), vec!["glfw3", "GLFW"]);
-        assert_eq!(candidates("vendor/json.hpp"), vec!["vendor"]);
+    fn normalizes_package_names() {
         assert_eq!(normalize("gtk+-3.0"), "gtk30");
-        assert_eq!(
-            module_library("boost/json.hpp").as_deref(),
-            Some("boost_json")
-        );
-        assert_eq!(
-            module_library("boost/program_options/variables_map.hpp").as_deref(),
-            Some("boost_program_options")
-        );
-        assert_eq!(module_library("zlib.h"), None);
+        assert_eq!(normalize("grpc++"), "grpcpp");
     }
 
     #[test]

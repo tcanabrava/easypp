@@ -997,14 +997,35 @@ fn headers_lead_to_packages_with_other_names() {
         ("unicode/unistr.h", Some("icu-i18n")),
         ("xcb/xcb_cursor.h", Some("xcb-cursor")),
         ("GL/glx.h", Some("gl")),
+        ("event2/event.h", Some("libevent")),
+        ("lzo/lzo1x.h", Some("lzo2")),
+        ("brotli/decode.h", Some("libbrotlidec")),
+        ("hidapi/hidapi.h", Some("hidapi-hidraw")),
+        ("X11/xpm.h", Some("xpm")),
+        ("SDL2/SDL_image.h", Some("SDL2_image")),
+        // The package's own include folder names the library.
+        ("SDL_image.h", Some("SDL2_image")),
+        ("Python.h", Some("python-3.14-embed")),
+        // The folder behind a link names the library.
+        ("unrelated.h", Some("libnamed")),
         // A file name alone does not identify the library.
         ("vendor/json.hpp", None),
+        // Neither does an inner folder, or one shared with the C library.
+        ("spdlogish/fmt/fmt.h", None),
+        ("sys/mount.h", None),
     ];
     let mut main = String::new();
     for (header, _) in headers {
-        p.write(&format!("sdk/include/{header}"), "#pragma once\n");
+        let path = match header {
+            "SDL_image.h" => "SDL2/SDL_image.h",
+            "Python.h" => "python3.14/Python.h",
+            "unrelated.h" => "named/unrelated.h",
+            _ => header,
+        };
+        p.write(&format!("sdk/include/{path}"), "#pragma once\n");
         main += &format!("#include <{header}>\n");
     }
+    std::os::unix::fs::symlink("named/unrelated.h", p.dir.join("sdk/include/unrelated.h")).unwrap();
     for package in [
         "glfw3",
         "libjpeg",
@@ -1016,10 +1037,40 @@ fn headers_lead_to_packages_with_other_names() {
         "gl",
         "glx",
         "json",
+        "libevent",
+        "lzo2",
+        "libbrotlicommon",
+        "libbrotlidec",
+        "hidapi-hidraw",
+        "hidapi-libusb",
+        "x11",
+        "xpm",
+        "sdl2",
+        "SDL2_image",
+        "SDL2_ttf",
+        "python-3.14",
+        "python-3.14-embed",
+        "libnamed",
+        "fmt",
+        "mount",
     ] {
+        let folder = match package {
+            "sdl2" | "SDL2_image" | "SDL2_ttf" => "/SDL2",
+            "python-3.14" | "python-3.14-embed" => "/python3.14",
+            _ => "",
+        };
+        // These describe the service manager, and extension modules that leave
+        // Python out. Neither links a library.
+        let libs = match package {
+            "systemd" | "python-3.14" => String::new(),
+            _ => format!("-l{package}"),
+        };
         p.write(
             &format!("sdk/pc/{package}.pc"),
-            &format!("Name: {package}\nDescription: test\nVersion: 1\nLibs: -l{package}\n"),
+            &format!(
+                "Name: {package}\nDescription: test\nVersion: 1\nLibs: {libs}\n\
+                 Cflags: -I${{pcfiledir}}/../include{folder}\n"
+            ),
         );
     }
     p.write(
@@ -1044,6 +1095,64 @@ fn headers_lead_to_packages_with_other_names() {
             .lines()
             .find_map(|line| line.trim().strip_prefix("Provider "));
         assert_eq!(provider, package, "{header}:\n{details}");
+    }
+}
+
+#[test]
+fn icu_headers_link_all_icu_libraries() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("icu-companions");
+    p.write("sdk/include/unicode/unistr.h", "int icu_common();\n")
+        .write("sdk/include/unicode/ustdio.h", "int icu_stdio();\n");
+    for (package, library, function) in [
+        ("icu-uc", "icuuc", "icu_common"),
+        ("icu-i18n", "icui18n", "icu_international"),
+        ("icu-io", "icuio", "icu_stdio"),
+    ] {
+        let source = format!("sdk/{library}.cpp");
+        p.write(&source, &format!("int {function}() {{ return 0; }}\n"));
+        p.write(
+            &format!("sdk/pc/{package}.pc"),
+            &format!(
+                "Name: {package}\nDescription: test\nVersion: 1\n\
+                 Libs: -L${{pcfiledir}}/../lib -l{library}\n"
+            ),
+        );
+        fs::create_dir_all(p.dir.join("sdk/lib")).unwrap();
+        let built = Command::new("clang++")
+            .args(["-shared", "-fPIC", &source, "-o"])
+            .arg(format!("sdk/lib/lib{library}.so"))
+            .current_dir(&p.dir)
+            .status();
+        assert!(built.unwrap().success());
+    }
+    p.write("src/libs/words/words.hpp", "#pragma once\nint words();\n")
+        .write(
+            "src/libs/words/words.cpp",
+            "#include \"words.hpp\"\n#include <unicode/unistr.h>\n\
+             int words() { return icu_common(); }\n",
+        )
+        .write(
+            "src/bin/direct.cpp",
+            "#include <unicode/unistr.h>\n#include <unicode/ustdio.h>\n\
+             int main() { return icu_common() + icu_stdio(); }\n",
+        )
+        .write(
+            "src/bin/through.cpp",
+            "#include \"words/words.hpp\"\nint main() { return words(); }\n",
+        );
+    for name in ["direct", "through"] {
+        let out = Command::new(easypp())
+            .args(["run", name])
+            .current_dir(&p.dir)
+            .env("CPATH", p.dir.join("sdk/include"))
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("sdk/pc"))
+            .env_remove("PKG_CONFIG_PATH")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{name}:\n{}", text(&out));
     }
 }
 

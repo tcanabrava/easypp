@@ -109,7 +109,7 @@ impl BuildInputs {
 
 /// One representative use per dependency. A public use wins over any
 /// number of implementation uses, including other headers of the same package.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Origin {
     pub file: PathBuf,
     pub public: bool,
@@ -621,13 +621,16 @@ fn discover(
             || !lib.has_objects()
             || !lib.build.codegen.is_empty()
             || !generated.files(&lib.dir).is_empty();
-        let mut direct: BTreeSet<_> = lib
-            .build
-            .header_libraries
-            .values()
-            .flatten()
-            .cloned()
-            .collect();
+        let mut direct = BTreeSet::new();
+        for dep in lib.build.header_libraries.values().flatten() {
+            for companion in system.with_companions(dep) {
+                if let Some(origin) = lib.visibility.system.get(dep).cloned() {
+                    let known = lib.visibility.system.entry(companion.clone());
+                    known.or_insert(origin);
+                }
+                direct.insert(companion);
+            }
+        }
         direct.extend(packages);
         lib.build.system = direct.into_iter().collect();
         lib.native_flags = system.native_flags(&lib.public_system().cloned().collect());
@@ -694,7 +697,9 @@ fn discover(
                     .iter()
                     .filter(move |dep| !public_only || !lib.visibility.private_system(dep))
             });
-            let deps = build.header_libraries.values().flatten().chain(inherited);
+            let own = build.header_libraries.values().flatten();
+            let own: Vec<_> = own.flat_map(|dep| system.with_companions(dep)).collect();
+            let deps = own.iter().chain(inherited);
             // Only dependencies from includes or libraries can supply a missing main().
             let mut ordered: Vec<_> = if defines_main {
                 deps.cloned().collect()

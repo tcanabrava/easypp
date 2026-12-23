@@ -361,8 +361,10 @@ package looks up pkg-config dependencies when configuring the client.
   links the library that provides it. It checks these rules in order:
   1. A pkg-config package named like the header: `<SDL2/SDL.h>` → `sdl2`,
      `<curl/curl.h>` → `libcurl`, `<GLFW/glfw3.h>` → `glfw3`, `<zlib.h>` → `zlib`.
-     Easypp also knows some common headers with unrelated names, such as
-     `<jpeglib.h>` → `libjpeg` and `<unicode/unistr.h>` → `icu-i18n`.
+     Folder, file name and symbolic links all count: `<event2/event.h>` →
+     `libevent`, `<gif_lib.h>` → `gif`. A [table of workarounds](header-providers.md)
+     covers common headers with unrelated names, such as `<jpeglib.h>` →
+     `libjpeg` and `<unicode/unistr.h>` → `icu-i18n`.
   2. A package whose own include folder holds the header: `<SDL.h>` is in
      `/usr/include/SDL2`, `<gtk/gtk.h>` in `/usr/include/gtk-4.0`. If several
      packages match, it prefers the most specific path and newest-looking

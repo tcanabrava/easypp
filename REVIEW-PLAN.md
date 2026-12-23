@@ -113,12 +113,16 @@ for stable behavior.
   cannot index GCC's objects, so Easypp now uses the `gcc-ar` that matches the compiler.
   See the [regression](tests/cli/libraries.rs).
 - [x] **HIGH · Header providers.** `<GLFW/glfw3.h>`, an example in the documentation, no
-  longer linked GLFW after `fba9e46`. Comparing 3,466 installed headers with the
-  packages that own them on Arch Linux also exposed common libraries that were never
-  found, including libjpeg, libtiff, GLU, GLEW, ICU, libevent and libsystemd. The
-  [resolver](crates/deps/src/system.rs) now links 125 more of these headers. Rarely
-  included headers without a matching name still need `EASYPP_HEADER_PROVIDERS`, which
-  used to reject every package whose headers are in `/usr/include`.
+  longer linked GLFW after `fba9e46`. Comparing installed headers with the packages that
+  own them on Arch Linux also exposed common libraries that were never found, including
+  libjpeg, libtiff, GLU, GLEW, ICU, libevent and libsystemd. Easypp now reads more from a
+  header's [path](crates/deps/src/system/header_names.rs): its folder, its file name and
+  the folder behind a symbolic link. Headers that say nothing about their library are in
+  a table of workarounds, and a [guide](docs/header-providers.md) lists what each library
+  could change. ICU programs failed to link because only one of its three libraries was
+  used. Rarely included headers without a matching name still need
+  `EASYPP_HEADER_PROVIDERS`, which used to reject every package whose headers are in
+  `/usr/include`.
   `<stacktrace>` links GCC's separate library. See the [regressions](tests/cli/libraries.rs).
 - [x] **HIGH · Archive ownership.** `easypp package`, merged in pull request 28,
   recorded the builder's account in `.tar.zst` files and its umask in every format.
