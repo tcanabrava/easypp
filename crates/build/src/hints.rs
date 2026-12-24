@@ -112,7 +112,13 @@ fn package_search(name: &str) -> String {
 }
 
 /// Help for `undefined reference to ...` (GNU ld) and `undefined symbol: ...` (lld).
-pub fn link(project: &Project, build: &BuildInputs, output: &str, verbose: bool) -> Vec<String> {
+pub fn link(
+    project: &Project,
+    build: &BuildInputs,
+    shared: bool,
+    output: &str,
+    verbose: bool,
+) -> Vec<String> {
     if misses_sanitizer_runtime(output) {
         return vec![
             "Debug builds need the compiler's sanitizer runtime. Install compiler-rt on Arch or \
@@ -138,7 +144,10 @@ pub fn link(project: &Project, build: &BuildInputs, output: &str, verbose: bool)
     let mut hints: Vec<_> = symbols
         .iter()
         .take(5)
-        .map(|symbol| undefined(symbol, &sources))
+        .map(|symbol| {
+            defined_elsewhere(symbol, &sources, build, shared)
+                .unwrap_or_else(|| undefined(symbol, &sources))
+        })
         .collect();
     let mut inferred = BTreeSet::new();
     let mut without_library = BTreeSet::new();
@@ -186,6 +195,81 @@ fn misses_sanitizer_runtime(output: &str) -> bool {
                 .iter()
                 .any(|name| line.contains(name))
     })
+}
+
+/// Help for a symbol whose definition is in a project library that this target
+/// does not link, or that a shared library may not export.
+fn defined_elsewhere(
+    symbol: &str,
+    files: &[(PathBuf, String)],
+    build: &BuildInputs,
+    shared: bool,
+) -> Option<String> {
+    let library = |path: &Path| {
+        let name = path.strip_prefix(LIBS_DIR).ok()?.components().next()?;
+        Some(name.as_os_str().to_str()?.to_owned())
+    };
+    let virtual_class = symbol
+        .strip_prefix("vtable for ")
+        .or_else(|| symbol.strip_prefix("typeinfo for "))
+        .map(|class| class.rsplit("::").next().unwrap_or(class));
+    let name = base_name(symbol);
+    let class = class_name(symbol);
+    let defined_here = |text: &str| match (virtual_class, class) {
+        (Some(class), _) => text.contains(&format!("{class}::")),
+        (None, Some(class)) if text.contains(&format!("{class}::{name}")) => true,
+        _ => defines(text, &name),
+    };
+    let own = |path: &Path| {
+        let owner = library(path);
+        build
+            .sources
+            .iter()
+            .any(|source| source == path || (owner.is_some() && library(source) == owner))
+    };
+    let definitions: Vec<_> = files
+        .iter()
+        .filter(|(path, text)| !is_header(path) && defined_here(text))
+        .map(|(path, _)| path)
+        .collect();
+    // A definition this target already compiles is the one that does not match.
+    if definitions.iter().any(|path| own(path)) {
+        return None;
+    }
+    let (file, owner) = definitions
+        .iter()
+        .find_map(|path| Some((path.display(), library(path)?)))?;
+    if definitions
+        .iter()
+        .filter_map(|path| library(path))
+        .any(|name| build.libs.contains(&name))
+    {
+        return shared.then(|| {
+            format!(
+                "`{symbol}` is needed, and {file} defines something called '{name}'. The \
+                 shared library {owner} may not export it (-fvisibility=hidden hides what \
+                 has no export macro); `--linkage static` can link it. Otherwise make the \
+                 definition match the declaration"
+            )
+        });
+    }
+    let headers: Vec<_> = files
+        .iter()
+        .filter(|(path, _)| is_header(path) && library(path).as_ref() == Some(&owner))
+        .collect();
+    let header = headers
+        .iter()
+        .find(|(_, text)| mentions(text, &name))
+        .or(headers.first());
+    let remedy = match header {
+        Some((header, _)) => format!("include one of its headers, such as {}", header.display()),
+        None => format!("declare it in a header in {LIBS_DIR}/{owner} and include that header"),
+    };
+    Some(format!(
+        "`{symbol}` is needed, and {file} defines something called '{name}', but this target \
+         does not link the library {owner}: easypp links the project libraries whose headers \
+         are included. Instead of declaring it again, {remedy}"
+    ))
 }
 
 fn undefined(symbol: &str, files: &[(PathBuf, String)]) -> String {
@@ -398,11 +482,26 @@ mod tests {
             "ld.lld: error: cannot open /usr/lib/clang/18/lib/linux/libclang_rt.asan-x86_64.a: No such file or directory",
             "/usr/bin/ld: cannot find -lasan: No such file or directory",
         ] {
-            let help = link(&Project::default(), &BuildInputs::default(), line, false);
+            let help = link(
+                &Project::default(),
+                &BuildInputs::default(),
+                false,
+                line,
+                false,
+            );
             assert!(help.len() == 1 && help[0].contains("--release"), "{help:?}");
         }
         let other = "/usr/bin/ld: cannot find -lz: No such file or directory";
-        assert!(link(&Project::default(), &BuildInputs::default(), other, false).is_empty());
+        assert!(
+            link(
+                &Project::default(),
+                &BuildInputs::default(),
+                false,
+                other,
+                false
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -424,6 +523,50 @@ mod tests {
         assert!(defines(source, "twice"));
         assert!(!defines(call, "twice"));
         assert!(!mentions("int thrice(int);", "twice"));
+    }
+
+    #[test]
+    fn names_the_library_that_holds_an_undefined_symbol() {
+        let files = [
+            (
+                "src/libs/m/m.hpp",
+                "int half(int);\nstruct S { virtual int f(); };\n",
+            ),
+            (
+                "src/libs/m/m.cpp",
+                "int half(int x) { return x / 2; }\nint S::f() { return 1; }\n",
+            ),
+            ("src/libs/bare/bare.cpp", "int lone() { return 1; }\n"),
+        ]
+        .map(|(path, text)| (PathBuf::from(path), text.to_owned()));
+        let mut build = BuildInputs {
+            sources: vec!["src/bin/app.cpp".into()],
+            ..Default::default()
+        };
+        for symbol in ["half(int)", "S::f()", "vtable for S"] {
+            let help = defined_elsewhere(symbol, &files, &build, false).unwrap();
+            assert!(help.contains("does not link the library m:"), "{help}");
+            assert!(help.contains("src/libs/m/m.hpp"), "{help}");
+        }
+        let help = defined_elsewhere("lone()", &files, &build, false).unwrap();
+        assert!(
+            help.contains("declare it in a header in src/libs/bare"),
+            "{help}"
+        );
+        assert_eq!(defined_elsewhere("absent()", &files, &build, false), None);
+
+        // A selected static library contains everything it defines.
+        build.libs = vec!["m".into()];
+        assert_eq!(defined_elsewhere("half(int)", &files, &build, false), None);
+        let help = defined_elsewhere("half(int)", &files, &build, true).unwrap();
+        assert!(help.contains("may not export it"), "{help}");
+
+        // While linking the library itself, its own definition does not match.
+        let library = BuildInputs {
+            sources: vec!["src/libs/m/other.cpp".into()],
+            ..Default::default()
+        };
+        assert_eq!(defined_elsewhere("half(int)", &files, &library, true), None);
     }
 
     #[test]

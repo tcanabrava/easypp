@@ -899,6 +899,7 @@ pub fn run_step(
             for hint in hints::link(
                 project,
                 build,
+                opts.shared,
                 &String::from_utf8_lossy(&out.stderr),
                 opts.verbose,
             ) {
