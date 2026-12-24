@@ -235,6 +235,9 @@ for stable behavior.
   Monitor, built and then stopped at startup. [Regression](tests/cli/desktop.rs).
 - [x] **MEDIUM · GLib callbacks in debug builds.** With Clang, libgweather and libsoup stopped
   where they call a callback cast to a type such as `GFunc`. [Regression](tests/cli/desktop.rs).
+- [x] **MEDIUM · Relative paths in exported compile rules.** Flags such as `-Iinclude` worked
+  natively, but the exported CMake project looked for the folder in its build
+  directory. [Regression](tests/cli/editor_tools.rs).
 
 ## Development checks completed
 

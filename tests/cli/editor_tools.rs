@@ -663,6 +663,50 @@ flags = ["-DANSWER_OFFSET={offset}"]
 }
 
 #[test]
+fn cmake_export_resolves_relative_paths_in_compile_rules() {
+    let p = Project::temporary("source-option-paths");
+    // The compiler looks for `limit.h` in its working folder, then in the
+    // include folders, so only the forced include with a folder is a path.
+    p.write(
+        "easypp.conf",
+        r#"[[compile]]
+path = "src/bin"
+flags = ["-Iextra/joined", "-I", "extra/split", "-isystem", "extra/system", "-iquote./extra/quote", "-include", "extra/forced.h", "-include", "limit.h", "-DNAME=\"src/bin\""]
+"#,
+    )
+    .write("extra/joined/joined.h", "#define JOINED 1\n")
+    .write("extra/joined/limit.h", "#define LIMIT 16\n")
+    .write("extra/split/split.h", "#define SPLIT 2\n")
+    .write("extra/system/system.h", "#define SYSTEM 4\n")
+    .write("extra/quote/quote.h", "#define QUOTE 8\n")
+    .write("extra/forced.h", "#define FORCED 32\n")
+    .write(
+        "src/bin/sum.c",
+        "#include <joined.h>\n#include <split.h>\n#include <system.h>\n#include \"quote.h\"\n#include <string.h>\nint main(void) { return JOINED + SPLIT + SYSTEM + QUOTE + LIMIT + FORCED != 63 || strcmp(NAME, \"src/bin\") != 0; }\n",
+    );
+    p.ok(&["run"]);
+    if !have("cmake") {
+        return;
+    }
+    p.ok(&["export-cmake"]);
+    for args in [
+        &["-S", ".", "-B", "build-cmake"][..],
+        &["--build", "build-cmake"],
+    ] {
+        let out = Command::new("cmake")
+            .args(args)
+            .current_dir(&p.dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    }
+    let status = Command::new(p.dir.join("build-cmake/sum"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
 fn cmake_export_rejects_names_cmake_cannot_represent() {
     let p = Project::new("cmake-names");
     p.write("src/bin/another program.cpp", "int main() {}\n");
