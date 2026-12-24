@@ -223,6 +223,10 @@ for stable behavior.
   `[[compile]]` rules did not reach them. [Regression](tests/cli/generators.rs).
 - [x] **HIGH · GDBus services in debug builds.** With Clang, a service stopped in generated
   code on its first method call. [Regression](tests/cli/schema.rs).
+- [x] **INFO · GNOME projects.** json-glib, GSound, libnotify, gnome-autoar, Template-GLib,
+  Jsonrpc-GLib, Totem PL Parser, GNOME Font Viewer, Zenity and GNOME Logs build
+  natively and as exported CMake projects, and a second build does nothing. Their 25
+  ported tests pass. GLib enums and marshallers come from `easypp/generate.py`.
 
 ## Development checks completed
 
