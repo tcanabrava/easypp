@@ -199,6 +199,10 @@ for stable behavior.
 - [x] **LOW · Other Qt inputs.** Easypp did not accept `#include "private/moc_a.cpp"`, stopped
   when a second header had the same name but nothing for moc, and took a plugin's
   `daemon.json` for the header of its D-Bus adaptor.
+- [x] **MEDIUM · Valgrind headers.** A program that included `<valgrind/memcheck.h>` did not
+  link, because `valgrind.pc` is for writing Valgrind tools. Easypp now
+  [skips libraries with their own startup code](crates/deps/src/system.rs).
+- [x] **LOW · Qt Test modules.** `<QtTestWidgets>` compiled but did not link QtWidgets.
 - [x] **INFO · KDE Frameworks tiers 3 and 4.** All 22 frameworks build, including KIO and
   KTextEditor, and a second build does nothing. Of 243 upstream tests, 236 pass. The
   other 7 also fail with upstream's own build in the same headless session. The ports

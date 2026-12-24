@@ -410,6 +410,10 @@ package looks up pkg-config dependencies when configuring the client.
   Explicit pkg-config providers and libraries outside the linker search
   path keep their original selection. Native builds do not run CMake.
 
+  On Linux, Easypp links nothing for a header the compiler finds by itself when the
+  libraries of its package contain their own startup code (`_start`). Those libraries
+  are for standalone tools. For example, `<valgrind/memcheck.h>` needs no library.
+
   On fresh and cached native builds, Easypp checks whether the linked
   executable uses the shared library supplied by the SDK next to the
   selected headers. For example, if the SDK supplies `libvendor_json.so.8`

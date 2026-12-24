@@ -1022,6 +1022,30 @@ fn qt_forms_find_the_headers_of_their_widgets() {
 }
 
 #[test]
+fn qt_widget_test_header_links_the_widgets_module() {
+    if !have("pkg-config")
+        || !Command::new("pkg-config")
+            .args(["--exists", "Qt6Widgets", "Qt6Test"])
+            .status()
+            .is_ok_and(|status| status.success())
+    {
+        return;
+    }
+    let project = Project::temporary("qt-test-widgets");
+    project.write(
+        "src/tests/check.cpp",
+        "#include <QtTestWidgets>\nclass Check : public QObject {\n    Q_OBJECT\nprivate slots:\n    void widgets() { QVERIFY(qApp->inherits(\"QApplication\")); }\n};\nQTEST_MAIN(Check)\n#include \"check.moc\"\n",
+    );
+    let output = Command::new(easypp())
+        .arg("test")
+        .current_dir(&project.dir)
+        .env("QT_QPA_PLATFORM", "offscreen")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+}
+
+#[test]
 #[ignore = "requires Qt 6 base development tools"]
 fn qt_designer_form_with_multiline_root_builds() {
     let example = example_path("desktop/qt/qt-tasks");

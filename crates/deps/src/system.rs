@@ -245,6 +245,26 @@ fn has_library(dir: &Path, name: &str) -> bool {
     })
 }
 
+/// The null-terminated names in the symbol index of a static archive.
+fn archive_symbols(path: &Path) -> Option<Vec<u8>> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut header = [0; 68];
+    file.read_exact(&mut header).ok()?;
+    // Offsets come first, 32 or 64 bits wide.
+    let width = match header[8..24].trim_ascii() {
+        b"/" => 4,
+        b"/SYM64/" => 8,
+        _ => return None,
+    };
+    let size = std::str::from_utf8(header[56..66].trim_ascii()).ok()?;
+    let mut index = Vec::new();
+    file.take(size.parse().ok()?).read_to_end(&mut index).ok()?;
+    let count = index.get(..width)?;
+    let count = count.iter().fold(0, |n, &byte| n << 8 | usize::from(byte));
+    let names = count.checked_add(1)?.checked_mul(width)?;
+    index.get(names..).map(<[u8]>::to_vec)
+}
+
 fn flag_dirs<'a>(flags: &'a [String], prefix: &'a str) -> impl Iterator<Item = &'a Path> {
     flags
         .iter()
@@ -558,6 +578,39 @@ impl System {
     }
 
     fn lookup(&self, include: &str) -> (Option<SysDep>, &'static str) {
+        let found = self.find_provider(include);
+        if let Some(SysDep::Pkg(name)) = &found.0
+            && pinned_provider(include).is_none()
+            && self.compiler_header_dir(include).is_some()
+            && self.links_startup_code(name)
+        {
+            return (
+                None,
+                "header is in compiler search paths; its package links only standalone tools",
+            );
+        }
+        found
+    }
+
+    /// Whether a package links an archive that defines `_start`. The C library
+    /// already gives programs one, so such archives are for standalone tools:
+    /// valgrind.pc is for writing Valgrind tools, not for <valgrind/memcheck.h>.
+    fn links_startup_code(&self, name: &str) -> bool {
+        let flags = &self.snapshot.packages[self.by_exact_name[name]].libs;
+        let archive = |library: &str| {
+            let dir = flag_dirs(flags, "-L").find(|dir| has_library(dir, library))?;
+            let shared = dir.join(format!("lib{library}.so")).exists();
+            (!shared).then(|| dir.join(format!("lib{library}.a")))
+        };
+        cfg!(target_os = "linux")
+            && flags
+                .iter()
+                .filter_map(|flag| archive(flag.strip_prefix("-l")?))
+                .filter_map(|path| archive_symbols(&path))
+                .any(|names| names.split(|&byte| byte == 0).any(|name| name == b"_start"))
+    }
+
+    fn find_provider(&self, include: &str) -> (Option<SysDep>, &'static str) {
         if let Some(name) = pinned_provider(include) {
             return (
                 self.named_provider(name),
@@ -1002,6 +1055,12 @@ impl System {
         if let SysDep::Pkg(package) = dep
             && pinned_provider(include).is_none()
         {
+            // <QtTestWidgets> makes QTEST_MAIN use QtWidgets.
+            if package == "Qt6Test"
+                && let Some(module) = include.rsplit('/').next().unwrap().strip_prefix("QtTest")
+            {
+                all.extend(self.exact_package(&format!("Qt6{module}")));
+            }
             let flags = &self.snapshot.packages[self.by_exact_name[package]].libs;
             all.extend(ugly_companions(include, package).iter().filter_map(|name| {
                 if self.by_exact_name.contains_key(*name) {
@@ -2440,6 +2499,46 @@ mod tests {
                 "-lm"
             ]
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn packages_with_startup_code_do_not_link_into_programs() {
+        let root = std::env::temp_dir().join(format!("easypp-startup-{}", std::process::id()));
+        fs::create_dir_all(root.join("include/tracer")).unwrap();
+        fs::write(root.join("include/tracer/client.h"), "").unwrap();
+        let archive = |names: &str| {
+            let index = [&[0, 0, 0, 2, 0, 0, 0, 8, 0, 0, 0, 8], names.as_bytes()].concat();
+            let mut bytes = b"!<arch>\n".to_vec();
+            bytes.extend(format!("{:<48}{:<10}`\n", "/", index.len()).bytes());
+            bytes.extend(index);
+            fs::write(root.join("libtracer.a"), bytes).unwrap();
+        };
+        let resolve = |include: &str| {
+            let snapshot = Snapshot {
+                include_dirs: vec![root.join("include")],
+                packages: vec![Package {
+                    name: "tracer".into(),
+                    include_dirs: vec![root.join("include/tracer")],
+                    cflags: Vec::new(),
+                    libs: vec![format!("-L{}", root.display()), "-ltracer".into()],
+                    declared_libraries: vec!["tracer".into()],
+                }],
+                ..Snapshot::default()
+            };
+            snapshot.into_system().resolve(include)
+        };
+        let package = Some(SysDep::Pkg("tracer".into()));
+        archive("memcpy\0restart_start\0");
+        assert_eq!(resolve("tracer/client.h"), package);
+        archive("memcpy\0_start\0");
+        assert_eq!(resolve("tracer/client.h"), None);
+        // This spelling needs the folder in the package's flags.
+        assert_eq!(resolve("client.h"), package);
+        fs::write(root.join("libtracer.so"), "").unwrap();
+        assert_eq!(resolve("tracer/client.h"), package);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
