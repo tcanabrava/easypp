@@ -238,6 +238,41 @@ pub(super) fn in_path(tool: &str) -> bool {
     easypp_core::process::in_path(tool) || unavailable(tool)
 }
 
+/// An MSVC Windows SDK written by `xwin splat` or an equivalent tool.
+pub(super) fn msvc_sdk() -> Option<PathBuf> {
+    // Reuse the production lookup so this test tracks the SDK easypp would pick.
+    easypp_core::cross::Target::new("x86_64-pc-windows-msvc".into(), None, false)
+        .ok()
+        .and_then(|target| target.sysroot)
+}
+
+/// Whether the MSVC cross toolchain and a Windows SDK are present.
+pub(super) fn msvc_available() -> bool {
+    if !(have("clang") && have("clang++") && have("llvm-ar") && in_path("lld-link")) {
+        return false;
+    }
+    msvc_sdk().is_some() || unavailable("a Windows SDK (xwin splat --output DIR)")
+}
+
+/// Every file below `root` carrying `extension`, skipping the stamp folders.
+pub(super) fn outputs_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                if entry.file_name() != ".easypp-stamps" {
+                    stack.push(path);
+                }
+            } else if path.extension().is_some_and(|ext| ext == extension) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
 /// Record a missing prerequisite. The test may then skip and still pass.
 pub(super) fn unavailable(name: &str) -> bool {
     note(&format!("{name} is unavailable"));

@@ -95,7 +95,9 @@ fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Resu
     }
     if let Some(target) = &opts.cross {
         ui::status("Target", &target.description());
-        if target.mxe.is_none() {
+        if target.is_msvc() {
+            ui::warn("Windows executables run on Windows or with Wine. Nothing to check here.");
+        } else if target.mxe.is_none() {
             match target.emulator() {
                 Ok(emulator) => {
                     ok &= tool(&emulator.to_string_lossy(), "Install QEMU user-mode tools.");

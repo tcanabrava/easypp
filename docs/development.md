@@ -113,6 +113,24 @@ Miri's default isolation. Keep using native `cargo test` for the
 filesystem and database tests and for the CLI suite, which starts external
 programs.
 
+### Windows MSVC checks
+
+The Windows MSVC job unpacks the Microsoft CRT and Windows SDK with a pinned
+`xwin`, then cross-builds the MSVC fixtures and, once the pinned catalog
+revision contains it, the Windows example. It does not execute the produced
+`.exe`. To run the same checks locally, install Clang, `llvm-ar` and
+`lld-link`, and point `XWIN_CACHE_DIR` at the directory holding `splat`:
+
+```sh
+cargo install xwin
+xwin --accept-license splat --output "$PWD/xwin/splat"
+XWIN_CACHE_DIR="$PWD/xwin" cargo test --locked --release --test cli msvc -- --include-ignored
+```
+
+The tests locate the SDK through the same lookup easypp uses, so a missing SDK
+is reported as an unavailable prerequisite rather than a build failure. See the
+[MSVC platform guide](platforms.md#cross-compiling-for-windows-with-msvc).
+
 ### ReFrame checks
 
 The ReFrame job runs independently of the main Linux suite. It checks that

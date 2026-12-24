@@ -164,6 +164,49 @@ jobs:
       - name: Report compiler cache use
         run: ccache --show-stats
 
+  msvc:
+    name: Windows MSVC cross-compilation
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    env:
+      EASYPP_EXAMPLES_DIR: ${{ github.workspace }}/catalog
+      # easypp looks for an unpacked Windows SDK in cache/splat under this directory.
+      XWIN_CACHE_DIR: ${{ github.workspace }}/xwin
+    steps:
+      - name: Install Clang, LLVM's archiver and linker, and Rust
+        run: pacman -Syu --noconfirm --needed git rust clang llvm lld curl tar gzip
+
+      # xwin fetches the Microsoft CRT and SDK under its EULA. The download is
+      # checksum-checked before it runs, and acceptance is explicit.
+      - name: Install the pinned xwin SDK fetcher
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o xwin.tar.gz https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/xwin-0.10.0-x86_64-unknown-linux-musl.tar.gz
+          echo 'd870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88  xwin.tar.gz' | sha256sum --check
+          mkdir xwin-tool
+          tar -xf xwin.tar.gz -C xwin-tool --strip-components=1
+          echo "$RUNNER_TEMP/xwin-tool" >> "$GITHUB_PATH"
+
+      - *checkout
+
+      - uses: Swatinem/rust-cache@v2
+      - *revision
+      - *catalog
+
+      - name: Unpack a Windows SDK and verify the MSVC toolchain
+        run: |
+          xwin --version
+          xwin --accept-license splat --output "$XWIN_CACHE_DIR/splat"
+          test -d "$XWIN_CACHE_DIR/splat/crt/include"
+          test -d "$XWIN_CACHE_DIR/splat/sdk/lib/ucrt/x86_64"
+          for tool in clang clang++ llvm-ar; do
+            "$tool" --version > /dev/null
+          done
+          test -x "$(command -v lld-link)" || { echo "Missing required tool: lld-link" >&2; exit 1; }
+
+      - name: Cross-build the MSVC fixtures and the catalog example
+        run: cargo test --locked --release --test cli msvc -- --include-ignored
+
   reframe:
     name: ReFrame integration
     runs-on: ubuntu-latest

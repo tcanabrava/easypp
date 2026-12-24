@@ -117,6 +117,55 @@ impl Mxe {
     }
 }
 
+/// The ABI component of a triple, such as `msvc`, `gnu`, or `darwin`.
+fn abi(triple: &str) -> &str {
+    triple.rsplit('-').next().unwrap_or_default()
+}
+
+/// Clang has no `--sysroot` for the MSVC ABI, so a Windows SDK's header roots
+/// are passed one by one. The CRT comes first so its headers win over any
+/// copies inside the SDK.
+const MSVC_INCLUDES: [&str; 5] = [
+    "crt/include",
+    "sdk/include/ucrt",
+    "sdk/include/um",
+    "sdk/include/shared",
+    "sdk/include/winrt",
+];
+
+/// Library roots of a Windows SDK, joined with the architecture directory.
+const MSVC_LIB_ROOTS: [&str; 3] = ["crt/lib", "sdk/lib/ucrt", "sdk/lib/um"];
+
+/// The architecture directory names a Windows SDK may use for a triple.
+/// `xwin splat` writes the canonical names unless asked to keep Microsoft's.
+fn msvc_arch_names(triple: &str) -> &'static [&'static str] {
+    match triple.split('-').next() {
+        Some("x86_64") => &["x64", "x86_64"],
+        Some("i686") => &["x86"],
+        Some("aarch64") => &["arm64", "aarch64"],
+        _ => &[],
+    }
+}
+
+/// Whether a directory is a Windows SDK this target can build against.
+fn is_windows_sdk(root: &Path, triple: &str) -> bool {
+    MSVC_INCLUDES.iter().any(|dir| root.join(dir).is_dir())
+        && msvc_arch_names(triple).iter().any(|arch| {
+            MSVC_LIB_ROOTS
+                .iter()
+                .any(|lib| root.join(lib).join(arch).is_dir())
+        })
+}
+
+/// An `xwin splat` output, which `xwin` writes into its cache directory.
+fn xwin_splat(triple: &str) -> Option<PathBuf> {
+    let cache = std::env::var_os("XWIN_CACHE_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache/xwin")))?;
+    let splat = cache.join("splat");
+    is_windows_sdk(&splat, triple).then_some(splat)
+}
+
 /// A basic spelling check only. The selected compiler validates the target
 /// itself, so each toolchain family keeps its own target grammar; easypp
 /// forwards the string unchanged.
@@ -184,8 +233,23 @@ impl Target {
         {
             return Mxe::target(&triple, path);
         }
-        let default = Path::new("/usr").join(&triple);
-        let sysroot = if let Some(dir) = path.or_else(|| default.is_dir().then_some(default)) {
+        if abi(&triple) == "msvc" {
+            for lang in [Lang::C, Lang::Cpp] {
+                let driver = toolchain::cross_driver(lang);
+                if toolchain::program_is_zig(driver.program()) {
+                    return Err(format!(
+                        "zig cannot provide the MSVC libc for {triple}. Build it with clang: CC=clang CXX=clang++ easypp build --target {triple}"
+                    ));
+                }
+            }
+        }
+        let default = if abi(&triple) == "msvc" {
+            xwin_splat(&triple)
+        } else {
+            let default = Path::new("/usr").join(&triple);
+            default.is_dir().then_some(default)
+        };
+        let sysroot = if let Some(dir) = path.or(default) {
             let root = dir
                 .canonicalize()
                 .ok()
@@ -201,13 +265,24 @@ impl Target {
                     "The {triple} sysroot must be a separate target directory. Pass --sysroot DIR."
                 ));
             }
+            if abi(&triple) == "msvc" && !is_windows_sdk(&root, &triple) {
+                return Err(format!(
+                    "{} is not a Windows SDK for {triple}. Run `xwin splat --output DIR` and pass it with --sysroot DIR, or provide crt/include and crt/lib/<architecture>.",
+                    root.display()
+                ));
+            }
             Some(root)
         } else {
             compiler_sysroot(&triple)
         };
         if sysroot.is_none() && !kernel_build {
+            let sdk_hint = if abi(&triple) == "msvc" {
+                "Create one with `xwin splat --output DIR`. Clang and lld-link must be on PATH."
+            } else {
+                "Install the target SDK or pass --sysroot DIR if headers or libraries are missing."
+            };
             ui::warn(&format!(
-                "No external sysroot found for {triple}. Using compiler defaults. Install the target SDK or pass --sysroot DIR if headers or libraries are missing."
+                "No external sysroot found for {triple}. Using compiler defaults. {sdk_hint}"
             ));
         }
         Ok(Self {
@@ -222,6 +297,11 @@ impl Target {
             Some(root) => format!("{} (sysroot {})", self.triple, root.display()),
             None => format!("{} (compiler defaults)", self.triple),
         }
+    }
+
+    /// Whether the target uses the Windows MSVC ABI and needs a Windows SDK.
+    pub fn is_msvc(&self) -> bool {
+        abi(&self.triple) == "msvc"
     }
 
     /// The architecture component of the triple, such as `aarch64`.
@@ -271,7 +351,15 @@ impl Target {
     pub fn flags(&self, lang: Lang) -> Vec<String> {
         let mut flags = self.driver(lang).target_args(&self.triple);
         if let Some(root) = &self.sysroot {
-            flags.push(format!("--sysroot={}", root.display()));
+            if self.is_msvc() {
+                flags.extend(
+                    MSVC_INCLUDES
+                        .iter()
+                        .map(|dir| format!("-isystem{}", root.join(dir).display())),
+                );
+            } else {
+                flags.push(format!("--sysroot={}", root.display()));
+            }
         }
         flags
     }
@@ -286,13 +374,24 @@ impl Target {
             .join(format!("{:016x}", hash.finish()))
     }
 
-    fn lib_dirs(&self) -> impl Iterator<Item = PathBuf> + '_ {
+    fn lib_dirs(&self) -> Vec<PathBuf> {
+        if self.is_msvc() {
+            return msvc_arch_names(&self.triple)
+                .iter()
+                .flat_map(|arch| {
+                    MSVC_LIB_ROOTS
+                        .iter()
+                        .map(move |lib| Path::new(lib).join(arch))
+                })
+                .collect();
+        }
         [
             Path::new("lib").join(&self.triple),
             Path::new("usr/lib").join(&self.triple),
         ]
         .into_iter()
         .chain(["lib64", "usr/lib64", "lib", "usr/lib"].map(PathBuf::from))
+        .collect()
     }
 
     pub fn pkg_config_dirs(&self) -> Vec<PathBuf> {
@@ -300,6 +399,7 @@ impl Target {
             return Vec::new();
         };
         self.lib_dirs()
+            .into_iter()
             .chain(["usr/share", "share"].map(PathBuf::from))
             .map(|dir| root.join(dir).join("pkgconfig"))
             .collect()
@@ -307,12 +407,16 @@ impl Target {
 
     pub fn link_flags(&self, lang: Lang) -> Vec<String> {
         let mut flags = self.flags(lang);
+        if self.is_msvc() && !toolchain::is_zig(lang) {
+            flags.push("-fuse-ld=lld-link".into());
+        }
         // Zig applies --sysroot to absolute -L paths itself.
         if let Some(root) = &self.sysroot
             && !toolchain::is_zig(lang)
         {
             for dir in self
                 .lib_dirs()
+                .into_iter()
                 .map(|dir| root.join(dir))
                 .filter(|dir| dir.is_dir())
             {
@@ -342,10 +446,11 @@ impl Target {
     }
 
     pub fn emulator(&self) -> Result<PathBuf, String> {
-        if self.mxe.is_some() {
-            return Err(
-                "MXE builds Windows executables. Run the .exe on Windows or with Wine.".into(),
-            );
+        if self.mxe.is_some() || self.is_msvc() {
+            return Err(format!(
+                "{} builds Windows executables. Run the .exe on Windows or with Wine.",
+                self.triple
+            ));
         }
         // QEMU's user-mode tools run only Linux programs.
         let system = match Platform::named_in(&self.triple) {
@@ -389,6 +494,7 @@ pub fn command(target: Option<&Target>, exe: &Path) -> Result<Command, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn target(triple: &str) -> Target {
         Target {
@@ -430,6 +536,64 @@ mod tests {
         assert_eq!(target("arm-linux-gnueabihf").kernel().unwrap().arch, "arm");
         assert!(target("s390x-linux-gnu").kernel().is_none());
         assert_eq!(target("s390x-linux-gnu").qemu_user(), "s390x");
+    }
+
+    #[test]
+    fn msvc_targets_use_sdk_headers_and_lld_link() {
+        let msvc = target("x86_64-pc-windows-msvc");
+        assert!(msvc.is_msvc());
+        let flags = msvc.flags(Lang::Cpp);
+        assert!(flags.contains(&"--target=x86_64-pc-windows-msvc".into()));
+        assert!(
+            flags
+                .iter()
+                .any(|flag| flag == "-isystem/nonexistent/crt/include"),
+            "{flags:?}"
+        );
+        assert!(!flags.iter().any(|flag| flag.starts_with("--sysroot")));
+        assert_eq!(
+            msvc.link_flags(Lang::Cpp).last().unwrap(),
+            "-fuse-ld=lld-link"
+        );
+        assert!(msvc.lib_dirs().contains(&Path::new("crt/lib").join("x64")));
+
+        let gnu = target("x86_64-windows-gnu");
+        assert!(!gnu.is_msvc());
+        assert!(
+            gnu.flags(Lang::C)
+                .contains(&"--sysroot=/nonexistent".into())
+        );
+        assert!(
+            !gnu.link_flags(Lang::C)
+                .contains(&"-fuse-ld=lld-link".into())
+        );
+    }
+
+    #[test]
+    fn a_windows_sdk_is_recognised_by_its_headers_and_architecture() {
+        let root = tempfile::tempdir().unwrap();
+        let sdk = root.path().join("splat");
+        fs::create_dir_all(sdk.join("crt/include")).unwrap();
+        fs::create_dir_all(sdk.join("sdk/lib/um/x64")).unwrap();
+        assert!(is_windows_sdk(&sdk, "x86_64-pc-windows-msvc"));
+        // `xwin splat` writes either Microsoft's or the canonical name.
+        fs::rename(sdk.join("sdk/lib/um/x64"), sdk.join("sdk/lib/um/x86_64")).unwrap();
+        assert!(is_windows_sdk(&sdk, "x86_64-pc-windows-msvc"));
+        assert!(!is_windows_sdk(&sdk, "aarch64-pc-windows-msvc"));
+        assert!(!is_windows_sdk(root.path(), "x86_64-pc-windows-msvc"));
+    }
+
+    #[test]
+    fn a_msvc_sysroot_without_a_windows_layout_is_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let error = Target::new(
+            "x86_64-pc-windows-msvc".into(),
+            Some(root.path().to_owned()),
+            false,
+        )
+        .unwrap_err();
+        assert!(error.contains("is not a Windows SDK"), "{error}");
+        assert!(error.contains("xwin splat"), "{error}");
     }
 
     #[test]

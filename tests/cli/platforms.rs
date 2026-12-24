@@ -831,6 +831,167 @@ fn matching_gnu_cross_drivers_select_the_target_themselves() {
 }
 
 #[test]
+fn msvc_targets_use_sdk_headers_instead_of_a_sysroot() {
+    let p = Project::temporary("msvc-sdk-flags");
+    p.write("src/bin/demo.c", "int main(void) { return 0; }\n")
+        .write("sdk/crt/include/.keep", "")
+        .write("sdk/sdk/lib/um/x64/.keep", "")
+        .write("driver", "#!/bin/sh\necho \"$*\" >> driver.log\n");
+    let driver = p.dir.join("driver");
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env("CC", &driver)
+        .env("CXX", &driver)
+        .args([
+            "info",
+            "--target",
+            "x86_64-pc-windows-msvc",
+            "--sysroot",
+            "sdk",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let log = fs::read_to_string(p.dir.join("driver.log")).unwrap();
+    assert!(
+        text(&out).contains(&format!("(sysroot {})", p.dir.join("sdk").display())),
+        "{}",
+        text(&out)
+    );
+    assert!(
+        log.contains(&format!(
+            "-isystem{}",
+            p.dir.join("sdk").join("crt/include").display()
+        )),
+        "{log}"
+    );
+    assert!(
+        log.contains("-isystem") && !log.contains("--sysroot="),
+        "MSVC targets must not pass --sysroot: {log}"
+    );
+}
+
+#[test]
+fn msvc_sysroots_are_rejected_before_the_build() {
+    let p = Project::new("msvc-sdk-missing");
+    p.write("src/bin/demo.c", "int main(void) { return 0; }\n");
+    let run = |args: &[&str]| {
+        Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("CC", "clang")
+            .env("CXX", "clang++")
+            .env("XWIN_CACHE_DIR", &p.dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["build", "--target", "x86_64-pc-windows-msvc"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    let message = text(&out);
+    assert!(
+        message.contains("No external sysroot found for x86_64-pc-windows-msvc")
+            && message.contains("xwin splat"),
+        "{message}"
+    );
+    let out = run(&[
+        "build",
+        "--target",
+        "x86_64-pc-windows-msvc",
+        "--sysroot",
+        "src",
+    ]);
+    assert!(!out.status.success(), "{}", text(&out));
+    let message = text(&out);
+    assert!(
+        message.contains("is not a Windows SDK") && message.contains("xwin splat"),
+        "{message}"
+    );
+}
+
+#[test]
+fn zig_is_not_an_msvc_compiler() {
+    if !in_path("zig") {
+        unavailable("zig");
+        return;
+    }
+    let p = Project::new("msvc-zig");
+    p.write("src/bin/demo.c", "int main(void) { return 0; }\n");
+    let out = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env("CC", "zig cc")
+        .env("CXX", "zig c++")
+        .env("XWIN_CACHE_DIR", &p.dir)
+        .args(["build", "--target", "x86_64-pc-windows-msvc"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("zig cannot provide the MSVC libc") && text(&out).contains("clang"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn windows_msvc_build_produces_a_windows_executable() {
+    // lld-link does not accept --version on every build of LLVM, so look it up.
+    if !have("clang") || !have("clang++") || !have("llvm-ar") || !in_path("lld-link") {
+        return;
+    }
+    let Some(sdk) = msvc_sdk() else {
+        unavailable("a Windows SDK (xwin splat --output DIR)");
+        return;
+    };
+    let p = Project::new("msvc-cross");
+    p.write(
+        "src/libs/sum/sum.h",
+        "#pragma once\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nint sum(int left, int right);\n#ifdef __cplusplus\n}\n#endif\n",
+    )
+    .write(
+        "src/libs/sum/sum.c",
+        "#include \"sum.h\"\nint sum(int left, int right) { return left + right; }\n",
+    )
+    .write(
+        "src/bin/check.c",
+        "#include <stdio.h>\n#include \"sum/sum.h\"\nint main(void) { printf(\"MSVC %d\\n\", sum(19, 23)); return 0; }\n",
+    );
+    let out = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env("CC", "clang")
+        .env("CXX", "clang++")
+        .args([
+            "build",
+            "--target",
+            "x86_64-pc-windows-msvc",
+            "--sysroot",
+            sdk.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let build = p.dir.join("build");
+    let archives = outputs_with_extension(&build, "a");
+    assert!(
+        archives
+            .iter()
+            .any(|path| path.file_name() == Some("libsum.a".as_ref())),
+        "{archives:?}"
+    );
+    let exes = outputs_with_extension(&build, "exe");
+    assert!(!exes.is_empty(), "no .exe output");
+    for exe in exes {
+        let bytes = fs::read(&exe).unwrap();
+        assert!(
+            bytes.starts_with(b"MZ"),
+            "{} is not a PE file",
+            exe.display()
+        );
+    }
+}
+
+#[test]
 fn firmware_and_userspace_share_generator_jobs() {
     if !have("arm-none-eabi-gcc") || !have("python3") {
         return;

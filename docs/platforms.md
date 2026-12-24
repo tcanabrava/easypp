@@ -299,6 +299,40 @@ requires distributing the relevant DLLs. Project libraries remain static.
 Run the resulting `.exe` on Windows or with Wine. Qt and KDE code generation
 remain unavailable for cross builds.
 
+## Cross-compiling for Windows with MSVC
+
+`--target x86_64-pc-windows-msvc` builds with Clang, LLVM's `lld-link` linker and
+`llvm-ar`, all of which must be on PATH. Zig is rejected for this target: it
+resolves the libc itself, and refuses to provide one for the MSVC ABI even when
+header and library paths are passed to it. Choose `x86_64`, `i686` or `aarch64`.
+
+Clang ignores `--sysroot` for the MSVC ABI, so easypp passes a Windows SDK's header
+directories as `-isystem` paths and its library directories as `-L` paths. Create
+an SDK with [`xwin`](https://github.com/Jake-Shadle/xwin), which downloads the
+Microsoft CRT and Windows SDK packages under Microsoft's license. The CRT package
+also carries the C++ standard library headers:
+
+```sh
+cargo install xwin
+xwin --accept-license splat --output "$HOME/.cache/xwin/splat"
+```
+
+easypp takes `XWIN_CACHE_DIR/splat`, `~/.cache/xwin/splat`, or any SDK given with
+`--sysroot DIR`. It accepts a directory that has at least one of `crt/include`,
+`sdk/include/ucrt`, `sdk/include/um`, `sdk/include/shared` or `sdk/include/winrt`,
+and at least one architecture directory under `crt/lib`, `sdk/lib/ucrt` or
+`sdk/lib/um`. `xwin splat` names those directories `x64`, `x86` or `arm64`, or
+`--preserve-ms-arch-notation` keeps Microsoft's names; easypp accepts either. Pass
+`xwin --arch ARCH` to fetch an architecture other than the default `x86_64`.
+
+```sh
+easypp build --release --target x86_64-pc-windows-msvc
+```
+
+`run` and `test` refuse a Windows executable on a non-Windows host; run it on
+Windows or under Wine. Sanitizers, Qt and KDE code generation remain unavailable
+for cross builds.
+
 ## Cross-compiling for Linux in QEMU
 
 Use `--target TRIPLE` to cross-compile with Clang or the drivers selected
