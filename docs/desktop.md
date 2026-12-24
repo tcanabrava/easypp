@@ -103,3 +103,5 @@
   and links `gio-2.0`. Generation uses `--output-directory`, which requires
   `gdbus-codegen` from GLib 2.52 or later. Native builds and CMake exports both support generation.
   Library installations include the generated header.
+  The [bus counter example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/gio/bus-counter/) has a
+  service, a client and a test that needs no D-Bus session.
