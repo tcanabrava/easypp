@@ -23,6 +23,10 @@ pub struct Inputs {
     pub grammar: Vec<grammar::Input>,
     pub protobuf: Vec<protobuf::Input>,
     pub soap: Vec<soap::Input>,
+    /// Project folders with headers that generated files name without a folder.
+    pub quote_dirs: BTreeSet<PathBuf>,
+    /// Folders of the component with headers that its files include as <config.h>.
+    pub angle_dirs: BTreeSet<PathBuf>,
 }
 
 /// What a component's generators need to plan their commands.
@@ -59,6 +63,8 @@ impl Inputs {
             kde::kconfig_schema(config)?;
         }
         Ok(Self {
+            quote_dirs: BTreeSet::new(),
+            angle_dirs: BTreeSet::new(),
             qt: QtFiles::from_files(base, files, moc, unresolved, platform)?,
             kconfig,
             dbus: dbus::discover(base, files, platform)?,
@@ -226,7 +232,7 @@ impl Inputs {
             self.binding_dirs()
                 .map(|dir| format!("-I{}", gen_dir.join(dir).display())),
         );
-        for dir in &self.qt.form_dirs {
+        for dir in &self.quote_dirs {
             flags.extend(["-iquote".into(), dir.display().to_string()]);
         }
         flags
@@ -264,6 +270,11 @@ impl Inputs {
     /// Include flags the component's own sources compile with.
     pub fn include_flags(&self, gen_dir: &Path) -> Vec<String> {
         let mut flags = self.public_include_flags(gen_dir);
+        flags.extend(
+            self.angle_dirs
+                .iter()
+                .map(|dir| format!("-I{}", dir.display())),
+        );
         if self.uses_dbus() {
             // qdbusxml2cpp names its generated header relative to the project root.
             flags.extend(["-iquote".into(), ".".into()]);

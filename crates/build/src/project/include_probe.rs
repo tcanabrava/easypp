@@ -6,8 +6,8 @@ use super::{
     shared_export_symbol,
 };
 use crate::builder;
+use easypp_core::source::Lang;
 use easypp_core::{depfile, generated, options::Options, parallel, process, ui};
-use easypp_core::{project_config, source::Lang};
 use easypp_deps::system::{SysDep, System};
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
@@ -47,7 +47,11 @@ impl Discovery<'_> {
 
     pub(super) fn source_flags(&self, src: &Path, flags: &[String]) -> Vec<String> {
         let mut args = builder::source_flags(self.opts, src, self.system_includes, flags);
-        args.extend(project_config::compile_options(&self.config.compile, src).cloned());
+        args.extend(
+            self.generated
+                .compile_options(&self.config.compile, src)
+                .cloned(),
+        );
         args
     }
 
@@ -70,6 +74,7 @@ impl Discovery<'_> {
                 .collect();
             let mut flags = self.compile_flags(entry, &dependencies, *library);
             flags.extend_from_slice(extra_flags);
+            flags.extend(scan.component_include_flags());
             for src in &scan.macro_sources {
                 requests.push(Probe {
                     component: index,

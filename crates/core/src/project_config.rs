@@ -272,16 +272,17 @@ pub struct CompileRule {
 
 pub fn compile_options<'a>(
     rules: &'a [CompileRule],
-    source: &'a Path,
-) -> impl Iterator<Item = &'a String> {
-    rules
+    source: &Path,
+) -> impl Iterator<Item = &'a String> + use<'a> {
+    let matching: Vec<_> = rules
         .iter()
-        .filter(move |rule| {
+        .filter(|rule| {
             source
                 .strip_prefix(&rule.scope)
                 .is_ok_and(|relative| rule.path.matches(relative))
         })
-        .flat_map(|rule| &rule.flags)
+        .collect();
+    matching.into_iter().flat_map(|rule| &rule.flags)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]

@@ -769,6 +769,7 @@ struct Sources {
     include_dirs: Vec<String>,
     definitions: Vec<String>,
     quote_dirs: Vec<String>,
+    private_dirs: Vec<String>,
     form_dirs: BTreeSet<String>,
 }
 
@@ -804,10 +805,13 @@ impl Sources {
                 list(self.form_dirs)
             );
         }
+        for dir in self.private_dirs {
+            let _ = writeln!(w, "target_include_directories({target} PRIVATE \"{dir}\")");
+        }
         for dir in self.quote_dirs {
             let _ = writeln!(
                 w,
-                "target_compile_options({target} PRIVATE \"SHELL:-iquote \\\"{dir}\\\"\")"
+                "target_compile_options({target} {scope} \"$<BUILD_INTERFACE:-iquote{dir}>\")"
             );
         }
         w.push_str(&self.qml);
@@ -865,8 +869,13 @@ fn component_sources(
             .collect(),
         quote_dirs: build
             .codegen
-            .qt
-            .form_dirs
+            .quote_dirs
+            .iter()
+            .map(|dir| build_source_body(project, dir))
+            .collect(),
+        private_dirs: build
+            .codegen
+            .angle_dirs
             .iter()
             .map(|dir| build_source_body(project, dir))
             .collect(),
@@ -1191,7 +1200,12 @@ fn grammar_sources(
         } else {
             emit_command(w, &step);
         }
-        generated_options(w, &step.output, grammar::flags(input.lang));
+        let flags: Vec<_> = grammar::flags(input.lang)
+            .iter()
+            .copied()
+            .chain(project.compile_options(&input.path).map(String::as_str))
+            .collect();
+        generated_options(w, &step.output, &flags);
         sources.files.extend(outputs());
     }
 }
