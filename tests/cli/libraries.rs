@@ -1445,6 +1445,71 @@ fn libraries_that_only_ship_a_cmake_package_are_found() {
     );
 }
 
+/// `<config.h>` is how Autoconf and Meson projects include their own settings.
+#[test]
+fn config_header_belongs_to_the_project() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("own-config-header");
+    p.write("sdk/include/tracer/config.h", "#define VALUE 1\n")
+        .write("sdk/include/tracer/more.h", "#define MORE_HEADER <stddef.h>\n")
+        .write(
+            "sdk/pc/tracer.pc",
+            "Name: tracer\nDescription: fixture\nVersion: 1\nCflags: -I${pcfiledir}/../include/tracer\n",
+        )
+        .write("src/libs/calc/config.h", "#define VALUE 40\n")
+        .write("src/libs/calc/calc.h", "int calc(void);\n")
+        // The macro makes easypp ask the compiler for the includes.
+        .write(
+            "src/libs/calc/parts/calc.c",
+            "#include <more.h>\n#include MORE_HEADER\n#include <config.h>\n#include \"../calc.h\"\nint calc(void) { return VALUE; }\n",
+        )
+        .write("src/bin/app/config.h", "#define VALUE 2\n")
+        .write(
+            "src/bin/app/main.c",
+            "#include <more.h>\n#include <config.h>\n#include \"calc/calc.h\"\nint main(void) { return calc() + VALUE != 42; }\n",
+        );
+    let run = |args: &[&str]| {
+        let out = Command::new(easypp())
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_PATH", p.dir.join("sdk/pc"))
+            .output()
+            .unwrap();
+        (out.status.success(), text(&out))
+    };
+    let (ok, out) = run(&["run", "--release"]);
+    assert!(ok, "{out}");
+    if have("cmake") && have("ninja") {
+        let (ok, out) = run(&["export-cmake"]);
+        assert!(ok, "{out}");
+        for args in [
+            &["-S", ".", "-B", "out", "-G", "Ninja"][..],
+            &["--build", "out"],
+        ] {
+            let out = Command::new("cmake")
+                .args(args)
+                .current_dir(&p.dir)
+                .env("PKG_CONFIG_PATH", p.dir.join("sdk/pc"))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+        }
+        let status = Command::new(p.dir.join("out/app")).status().unwrap();
+        assert!(status.success());
+    }
+
+    // The header of another library needs its folder, whatever is installed.
+    p.write(
+        "src/tests/check.c",
+        "#include \"config.h\"\nint main(void) { return VALUE != 40; }\n",
+    );
+    let (ok, out) = run(&["build", "--tests", "--release"]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("write #include \"calc/config.h\""), "{out}");
+}
+
 /// GLib, GObject and GIO share one include folder, which only glib-2.0.pc names.
 #[test]
 fn a_header_links_the_library_with_its_functions() {

@@ -15,6 +15,7 @@ use easypp_core::{
 };
 use easypp_deps::{
     codegen::{self, Stage, Step as CodegenStep},
+    grammar::Generator,
     protobuf, qt,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -79,8 +80,8 @@ pub(super) struct Component<'a> {
     originals: &'a [PathBuf],
     /// Compiler flags for the component, including generated include paths.
     cflags: Vec<String>,
-    /// Compiler flags of moc output whose header matches a compile rule.
-    moc_cflags: HashMap<PathBuf, Vec<String>>,
+    /// Compiler flags of generated files whose input matches a compile rule.
+    input_cflags: HashMap<PathBuf, Vec<String>>,
     pub(super) plan: codegen::Plan,
 }
 
@@ -98,7 +99,7 @@ impl Component<'_> {
     }
 
     pub(super) fn cflags(&self, source: &Path) -> &[String] {
-        self.moc_cflags.get(source).unwrap_or(&self.cflags)
+        self.input_cflags.get(source).unwrap_or(&self.cflags)
     }
 
     pub(super) fn produces_library(&self, opts: &Options) -> bool {
@@ -183,21 +184,27 @@ fn component<'a>(
         );
     }
     // moc has to see the same declarations as the compiler, and its output
-    // includes the header it was made from.
-    let mut moc_cflags = HashMap::new();
-    for step in plan.steps.iter_mut().filter(|step| step.tool == qt::MOC) {
+    // includes the header it was made from. Grammars contain code of their own.
+    let mut input_cflags = HashMap::new();
+    for step in plan.steps.iter_mut() {
+        let moc = step.tool == qt::MOC;
+        if !moc && Generator::from_path(&step.input).is_none() {
+            continue;
+        }
         let options: Vec<_> = project.compile_options(&step.input).cloned().collect();
         if options.is_empty() {
             continue;
         }
-        step.cmd
-            .extend(qt::moc_flags(&toolchain::expanded_compile_flags(&options)));
-        moc_cflags.insert(step.output.clone(), [cflags.as_slice(), &options].concat());
+        if moc {
+            step.cmd
+                .extend(qt::moc_flags(&toolchain::expanded_compile_flags(&options)));
+        }
+        input_cflags.insert(step.output.clone(), [cflags.as_slice(), &options].concat());
     }
     Component {
         originals: &build.sources,
         cflags,
-        moc_cflags,
+        input_cflags,
         plan,
     }
 }

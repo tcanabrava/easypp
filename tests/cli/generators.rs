@@ -784,3 +784,58 @@ else:
     let unchanged = project.ok(&["build", "--release"]);
     assert!(!unchanged.contains("Generating"), "{unchanged}");
 }
+
+/// glib-mkenums and glib-genmarshal write C files that include the header they
+/// were made from and need the definitions of their library.
+#[test]
+fn generated_sources_use_the_headers_and_rules_of_their_component() {
+    if !have("python3") {
+        return;
+    }
+    let p = Project::temporary("generated-source-context");
+    p.write(
+        "easypp.conf",
+        "[[compile]]\npath = \"src/libs/shape\"\nflags = [\"-DSHAPE_COMPILATION=40\", \"-Wno-unused-parameter\"]\n",
+    )
+    .write("src/libs/shape/shape.h", "int shape_names(int unused);\n")
+    .write("src/libs/shape/shape.c", "#include \"shape.h\"\n")
+    .write("src/bin/show.c", "#include \"shape/shape.h\"\nint main(void) { return shape_names(1) != 40; }\n")
+    .write("easypp/generate.py", r##"import json, sys
+from pathlib import Path
+if sys.argv[1] == "plan":
+    print(json.dumps([dict(name="names", component="src/libs/shape", inputs=["src/libs/shape/shape.h"], outputs=["shape-names.c"])]))
+else:
+    (Path(sys.argv[3]) / "shape-names.c").write_text('#include "shape.h"\nint shape_names(int unused) { return SHAPE_COMPILATION; }\n')
+"##);
+    p.ok(&["run"]);
+    assert!(!p.ok(&["run"]).contains("Compiling"));
+    if have("flex") && have("bison") {
+        // The generated headers.tab.h includes a header next to its grammar.
+        p.write("src/libs/shape/words.h", "int words(void);\n")
+            .write("src/libs/shape/headers.y", "%code requires {\n#include \"words.h\"\n}\n%{\nint yylex(void);\nstatic void yyerror(const char *text) { (void)text; }\n%}\n%%\nstart: ;\n%%\nint yylex(void) { return 0; }\n")
+            .write("src/libs/shape/words.l", "%option noyywrap noinput nounput\n%{\n#include \"words.h\"\n%}\n%%\n. ;\n%%\nint words(void) { return SHAPE_COMPILATION; }\n")
+            .write("src/bin/show.c", "#include \"shape/shape.h\"\n#include \"headers.tab.h\"\nint main(void) { return shape_names(1) != words(); }\n");
+        p.ok(&["run"]);
+    }
+    if !have("cmake") || !have("ninja") {
+        return;
+    }
+    p.ok(&["export-cmake"]);
+    for args in [
+        &["-S", ".", "-B", "out", "-G", "Ninja"][..],
+        &["--build", "out"],
+    ] {
+        let output = Command::new("cmake")
+            .current_dir(&p.dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+    }
+    assert!(
+        Command::new(p.dir.join("out/show"))
+            .status()
+            .unwrap()
+            .success()
+    );
+}

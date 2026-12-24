@@ -269,8 +269,8 @@ impl Project {
         &self.exclude
     }
 
-    pub fn compile_options<'a>(&'a self, source: &'a Path) -> impl Iterator<Item = &'a String> {
-        project_config::compile_options(&self.compile, source)
+    pub fn compile_options(&self, source: &Path) -> impl Iterator<Item = &String> + use<'_> {
+        self.generated.compile_options(&self.compile, source)
     }
 
     /// Compiler and linker response files used by the selected targets and
@@ -973,7 +973,8 @@ impl Discovery<'_> {
             &self.config.soap,
             self.opts.platform(),
         )?;
-        build.codegen.qt.form_dirs = scan.form_dirs;
+        build.codegen.quote_dirs = scan.quote_dirs;
+        build.codegen.angle_dirs = scan.angle_dirs;
         build.header_libraries = self.header_libraries(scan.external, name)?;
         let mut packages = build.codegen.packages(self.system)?;
         if crate::cuda::contains_sources(&build.sources) {

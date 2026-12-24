@@ -39,7 +39,10 @@ own builds may make additional decisions that easypp cannot report.
   header is always written with its folder: `#include "static_lib1/lib1_header.hpp"`.
   Inside a library, its own headers can be included as `"lib1_header.hpp"`
   (quoted includes are found next to the including file). Writing a bare
-  `"lib1_header.hpp"` elsewhere gets a warning naming the right form. Each
+  `"lib1_header.hpp"` elsewhere gets a warning naming the right form.
+  An angled include such as `<config.h>` also finds a header next to the
+  source or at the top of its component, if no installed package has that
+  header. A project's own `config.h` always comes before one from a package. Each
   `src/thirdparty/<x>/` folder (or its `include/` sub-folder, or its `src/`
   sub-folder when only that one holds headers) goes on with
   `-isystem`, so warnings from third-party code don't break the build. A
@@ -223,7 +226,7 @@ build or clean that same project.
 Easypp orders the jobs, runs independent jobs in parallel, and reruns jobs
 when their declarations, scripts, or inputs change or an output is missing.
 The component can include generated headers and compile generated C and C++
-sources. A generated `.qrc` goes through `rcc`, which also tracks the assets
+sources, which can include headers from the top of the component by name. A generated `.qrc` goes through `rcc`, which also tracks the assets
 it references. `easypp info` and `easypp info --check` inspect the source tree
 without running the hook. CMake export runs the hook to discover generated
 sources and records the jobs it found. CMake checks the plan at configure time
@@ -680,7 +683,8 @@ flags = ["-DDOUBLE_PRECISION=1"]
 Patterns are project-relative and can use `*` within a path component or `**`
 for nested folders. A matching folder applies to its contents. Each flag is
 one compiler argument. Matching compile rules are applied in file order,
-after project-wide compiler flags. Compilation databases and CMake exports
+after project-wide compiler flags. They also apply to the C and C++ files
+that Flex, Bison or `easypp/generate.py` make for that path. Compilation databases and CMake exports
 include the scoped flags and omit excluded sources.
 
 For Qt classes, moc reads the preprocessor flags of the rules that match its

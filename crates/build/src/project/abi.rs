@@ -1,6 +1,6 @@
 //! ABI options have to agree even when the SDK that supplied them is private.
 use super::{Discovery, Library};
-use easypp_core::{project_config, source::Lang, toolchain};
+use easypp_core::{source::Lang, toolchain};
 use easypp_deps::system::{SysDep, System};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -198,7 +198,7 @@ impl Discovery<'_> {
         }
         for source in sources {
             abi.check_overrides(
-                project_config::compile_options(&self.config.compile, source),
+                self.generated.compile_options(&self.config.compile, source),
                 &source.display().to_string(),
             )?;
         }

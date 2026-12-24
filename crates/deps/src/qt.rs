@@ -71,9 +71,6 @@ pub struct QtFiles {
     /// Headers whose moc output a source includes, with the name it uses.
     included_moc: HashMap<PathBuf, String>,
     pub ui: Vec<PathBuf>,
-    /// Folders of forms that name a header next to them. The header generated
-    /// from such a form is elsewhere and still includes it by that name.
-    pub form_dirs: BTreeSet<PathBuf>,
     pub qrc: Vec<PathBuf>,
     pub qml: Option<QmlResources>,
     sdk_metatypes: Vec<PathBuf>,
@@ -198,7 +195,6 @@ impl QtFiles {
             moc,
             included_moc,
             ui: with_ext("ui").into_iter().filter(|p| is_qt_ui(p)).collect(),
-            form_dirs: BTreeSet::new(),
             qrc,
             qml,
             sdk_metatypes: Vec::new(),
@@ -828,7 +824,6 @@ mod tests {
             ],
             included_moc: HashMap::new(),
             ui: vec!["a/window.ui".into()],
-            form_dirs: BTreeSet::new(),
             qrc: vec![],
             qml: None,
             sdk_metatypes: Vec::new(),

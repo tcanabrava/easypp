@@ -8,7 +8,7 @@ use easypp_core::{
     source::{DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, has_header_extension, include_target},
     ui,
 };
-use easypp_deps::system::SysDep;
+use easypp_deps::{grammar::Generator, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 pub(super) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
+
+const PRIVATE_CONFIG: &str = "config.h";
 
 impl Discovery<'_> {
     /// Finds the header the same way the compiler will: next to the including
@@ -57,6 +59,51 @@ impl Discovery<'_> {
             .map(|dir| dir.join(include))
             .find(|candidate| candidate.is_file())
             .and_then(|candidate| fs::canonicalize(candidate).ok())
+    }
+
+    /// Autoconf and Meson projects each have a config.h of their own. One that
+    /// a package happens to install says nothing about this project.
+    fn has_package_for(&self, include: &str) -> bool {
+        include != PRIVATE_CONFIG && self.system.resolve(include).is_some()
+    }
+
+    /// The folder of the component that has a header its file names without that
+    /// folder: `<config.h>`, as Autotools and Meson projects write it, or a
+    /// generated file that includes the header it was made from. Installed
+    /// packages come first, as their headers do for the compiler.
+    fn component_dir_with(
+        &self,
+        entry: &Path,
+        file: &Path,
+        source: &Path,
+        include: &str,
+        search_here: bool,
+    ) -> Option<PathBuf> {
+        let generated = search_here
+            && self
+                .generated
+                .include_dir(entry)
+                .is_some_and(|dir| source.starts_with(dir));
+        if self.system.has_compiler_header(include) || (!generated && self.has_package_for(include))
+        {
+            return None;
+        }
+        let root = if entry.is_dir() {
+            entry
+        } else {
+            entry.parent()?
+        };
+        let beside = source
+            .strip_prefix(&self.canonical_root)
+            .unwrap_or(source)
+            .parent()?;
+        [beside, root]
+            .into_iter()
+            .find(|dir| {
+                let header = dir.join(include);
+                header.is_file() && canonical(&header) != file
+            })
+            .map(Path::to_owned)
     }
 
     /// Check reachable library headers for macro includes without expanding
@@ -255,8 +302,21 @@ impl Discovery<'_> {
                     }
                     continue;
                 }
-                let Some(header) = self.resolve_include(&file, include, search_here, generated)
-                else {
+                let found = self
+                    .resolve_include(&file, include, search_here, generated)
+                    .or_else(|| {
+                        let dir =
+                            self.component_dir_with(entry, &file, source, include, search_here)?;
+                        let header = canonical(&dir.join(include));
+                        let dirs = if search_here {
+                            &mut scan.quote_dirs
+                        } else {
+                            &mut scan.angle_dirs
+                        };
+                        dirs.insert(dir);
+                        Some(header)
+                    });
+                let Some(header) = found else {
                     // Qt sources can include their moc output without declaring
                     // a class that needs it. moc then writes an empty file.
                     if let Some(original) = own.get(&file)
@@ -280,6 +340,12 @@ impl Discovery<'_> {
                                  write #include \"{lib}/{include}\""
                             )
                         });
+                        if search_here
+                            && include == PRIVATE_CONFIG
+                            && !self.system.has_compiler_header(include)
+                        {
+                            continue;
+                        }
                     }
                     if let Some(check) = check_header {
                         let source = own.get(&file).copied().unwrap_or(&file);
@@ -294,12 +360,14 @@ impl Discovery<'_> {
                     scan.external.insert(include.to_string());
                     continue;
                 };
-                if source.extension() == Some(OsStr::new("ui"))
+                // The file generated from this one is in another folder.
+                if (source.extension() == Some(OsStr::new("ui"))
+                    || Generator::from_path(source).is_some())
                     && search_here
                     && let Some(dir) = source.parent()
                     && dir.join(include).is_file()
                 {
-                    scan.form_dirs.insert(dir.to_owned());
+                    scan.quote_dirs.insert(dir.to_owned());
                 }
                 let owner = self.owner(&header);
                 if public
@@ -385,6 +453,17 @@ pub(super) struct Scan {
     /// One of its own files defines main().
     pub(super) defines_main: bool,
     pub(super) macro_sources: Vec<PathBuf>,
-    /// Folders of forms that name a header next to them.
-    pub(super) form_dirs: BTreeSet<PathBuf>,
+    /// Project folders with headers that generated files name without a folder.
+    pub(super) quote_dirs: BTreeSet<PathBuf>,
+    /// Folders of the component with headers included as <config.h>.
+    pub(super) angle_dirs: BTreeSet<PathBuf>,
+}
+
+impl Scan {
+    /// The flags with which the build finds headers of the component itself.
+    pub(super) fn component_include_flags(&self) -> impl Iterator<Item = String> {
+        let flag = |name: &'static str| move |dir: &PathBuf| format!("{name}{}", dir.display());
+        let quoted = self.quote_dirs.iter().map(flag("-iquote"));
+        quoted.chain(self.angle_dirs.iter().map(flag("-I")))
+    }
 }

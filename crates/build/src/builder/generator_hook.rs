@@ -11,7 +11,8 @@ use easypp_core::{
     layout::{BIN_DIR, BUILD_DIR, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR, sorted_entries},
     options::Options,
     parallel::TaskGraph,
-    process, project_config,
+    process,
+    project_config::{self, CompileRule},
     source::executable_name,
     ui,
 };
@@ -94,6 +95,20 @@ impl Generated {
         self.components
             .get(component)
             .map_or(&[], |part| &part.files)
+    }
+
+    /// Compile rules name project folders, so a generated file follows the
+    /// rules for its path below its component.
+    pub fn compile_options<'a>(
+        &self,
+        rules: &'a [CompileRule],
+        source: &Path,
+    ) -> impl Iterator<Item = &'a String> + use<'a> {
+        let path = self.components.iter().find_map(|(component, part)| {
+            let path = source.strip_prefix(&part.directory).ok()?;
+            Some(component.join(path))
+        });
+        project_config::compile_options(rules, path.as_deref().unwrap_or(source))
     }
 
     pub fn include_dir(&self, component: &Path) -> Option<&Path> {

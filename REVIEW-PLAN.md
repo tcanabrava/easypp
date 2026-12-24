@@ -215,6 +215,12 @@ for stable behavior.
   [picks the package whose library exports the names in the header](crates/deps/src/system/exports.rs).
   On an Arch machine this corrected 1,000 of 11,554 headers without a table of names, and
   none got worse. [Regression](tests/cli/libraries.rs).
+- [x] **HIGH · A project's own `config.h`.** `#include <config.h>` read the file of an
+  unrelated package, such as Valgrind's, without a message.
+  [Regression](tests/cli/libraries.rs).
+- [x] **MEDIUM · Context of generated sources.** Files from Flex, Bison and
+  `easypp/generate.py` could not include the headers of their component by name, and
+  `[[compile]]` rules did not reach them. [Regression](tests/cli/generators.rs).
 
 ## Development checks completed
 
