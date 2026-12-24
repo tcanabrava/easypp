@@ -74,6 +74,26 @@ fn missing_header(project: &Project, name: &str) -> String {
             lib.name, lib.name
         );
     }
+    let mut found = None;
+    for dir in [LIBS_DIR, BIN_DIR, TESTS_DIR] {
+        walk_all(Path::new(dir), |path, _| {
+            if found.is_none() && path.ends_with(name) {
+                found = Some(path);
+            }
+        });
+    }
+    if let Some(header) = found {
+        let place = header.display();
+        return match header.strip_prefix(LIBS_DIR) {
+            Ok(path) => format!(
+                "'{name}' is at {place}; write its path below {LIBS_DIR}: \"{}\"",
+                path.display()
+            ),
+            Err(_) => {
+                format!("'{name}' is at {place}; write its path relative to the file that needs it")
+            }
+        };
+    }
     // A bare class header can live under any Qt 5 module.
     let qt = Path::new("/usr/include/qt");
     if qt.join(name).exists()

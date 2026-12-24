@@ -768,6 +768,8 @@ struct Sources {
     modules: Vec<String>,
     include_dirs: Vec<String>,
     definitions: Vec<String>,
+    quote_dirs: Vec<String>,
+    form_dirs: BTreeSet<String>,
 }
 
 impl Sources {
@@ -793,6 +795,19 @@ impl Sources {
             let _ = writeln!(
                 w,
                 "target_compile_definitions({target} PRIVATE {definitions})"
+            );
+        }
+        if !self.form_dirs.is_empty() {
+            let _ = writeln!(
+                w,
+                "set_property(TARGET {target} PROPERTY AUTOUIC_SEARCH_PATHS {})",
+                list(self.form_dirs)
+            );
+        }
+        for dir in self.quote_dirs {
+            let _ = writeln!(
+                w,
+                "target_compile_options({target} PRIVATE \"SHELL:-iquote \\\"{dir}\\\"\")"
             );
         }
         w.push_str(&self.qml);
@@ -839,6 +854,21 @@ fn component_sources(
 ) -> Sources {
     let mut sources = Sources {
         definitions: moc_definitions(project, build),
+        // AUTOUIC looks for a form only next to the source that uses it.
+        form_dirs: build
+            .codegen
+            .qt
+            .ui
+            .iter()
+            .filter_map(|form| form.parent())
+            .map(|dir| format!("\"{}\"", build_source_body(project, dir)))
+            .collect(),
+        quote_dirs: build
+            .codegen
+            .qt
+            .form_dirs()
+            .map(|dir| build_source_body(project, dir))
+            .collect(),
         ..Sources::default()
     };
     let inputs = &build.codegen;

@@ -523,8 +523,18 @@ fn qt_source_can_include_the_moc_output_of_its_header() {
             "#include \"counter.hpp\"\n#include \"moc_counter.cpp\"\n#include \"counter.moc\"\n",
         )
         .write(
+            "src/libs/counter/private/clock.hpp",
+            "#pragma once\n#include <QObject>\nclass Clock : public QObject { Q_OBJECT };\n",
+        )
+        .write(
+            "src/libs/counter/clock.cpp",
+            "#include \"private/clock.hpp\"\n#include \"private/moc_clock.cpp\"\n",
+        )
+        // The same name without anything for moc.
+        .write("src/libs/counter/ticks/counter.hpp", "#pragma once\nstruct Ticks;\n")
+        .write(
             "src/bin/check.cpp",
-            "#include \"counter/counter.hpp\"\nint main() { Counter counter; return !counter.inherits(\"Counter\"); }\n",
+            "#include \"counter/counter.hpp\"\n#include \"counter/private/clock.hpp\"\nint main() { Counter counter; Clock clock; return !counter.inherits(\"Counter\") || !clock.inherits(\"Clock\"); }\n",
         );
     let result = project.ok(&["run", "--release", "--linkage", "shared"]);
     assert!(result.contains("Generating moc predefines"), "{result}");
@@ -532,7 +542,7 @@ fn qt_source_can_include_the_moc_output_of_its_header() {
     assert!(
         !result
             .lines()
-            .any(|line| line.contains("Compiling") && line.contains("moc_counter.cpp")),
+            .any(|line| line.contains("Compiling") && line.contains("moc_c")),
         "{result}"
     );
     let unchanged = project.ok(&["run", "--release", "--linkage", "shared"]);
@@ -702,6 +712,8 @@ fn qt_dbus_generates_proxy_and_typed_adaptor_from_the_same_xml() {
     project
         .write(schema, xml)
         .write(types_header, types)
+        // Plugin metadata often has the name of the class too.
+        .write("src/bin/echo/receiver.json", "{}\n")
         .write(
             "src/bin/echo/receiver.h",
             "#pragma once\n#include <QObject>\n#include <QStringList>\nclass Receiver : public QObject {\npublic:\n    QList<QStringList> Echo(const QList<QStringList> &message) { return message; }\n};\n",
@@ -923,6 +935,90 @@ int main() {
     assert!(changed.contains(local), "{changed}");
     project.remove("build/release/gen/bin/wayland/qwayland-easypp-example.h");
     assert_eq!(run().matches("Generating qtwaylandscanner").count(), 1);
+}
+
+#[test]
+fn qt_forms_find_the_headers_of_their_widgets() {
+    if !have("pkg-config")
+        || !Command::new("pkg-config")
+            .args(["--exists", "Qt6OpenGLWidgets"])
+            .status()
+            .is_ok_and(|status| status.success())
+    {
+        return;
+    }
+    let widget = |name: &str| {
+        format!(
+            "#pragma once\n#include <QWidget>\nclass {name} : public QWidget {{\n    Q_OBJECT\npublic:\n    using QWidget::QWidget;\n}};\n"
+        )
+    };
+    let project = Project::temporary("qt-form-widgets");
+    let form = "src/bin/app/forms/form.ui";
+    let text = r#"<ui version="4.0">
+ <class>Form</class>
+ <widget class="QWidget" name="Form">
+  <widget class="Knob" name="knob"/>
+  <widget class="Lamp" name="lamp"/>
+  <widget class="Dial" name="dial"/>
+  <widget class="QOpenGLWidget" name="view"/>
+ </widget>
+ <customwidgets>
+  <customwidget><class>Knob</class><extends>QWidget</extends><header>string.h</header></customwidget>
+  <customwidget><class>Lamp</class><extends>QWidget</extends><header>parts/lamp.h</header></customwidget>
+  <customwidget><class>Dial</class><extends>QWidget</extends><header>dial/dial.h</header></customwidget>
+ </customwidgets>
+</ui>
+"#;
+    project
+        .write(form, text)
+        // Only the form may find this one: <string.h> stays the system header.
+        .write("src/bin/app/forms/string.h", &widget("Knob"))
+        .write("src/bin/app/forms/parts/lamp.h", &widget("Lamp"))
+        .write("src/libs/dial/dial.h", &widget("Dial"))
+        .write("src/libs/dial/dial.cpp", "#include \"dial.h\"\n")
+        .write(
+            "src/bin/app/main.cpp",
+            "#include \"ui_form.h\"\n#include <QApplication>\n#include <string.h>\nint main(int argc, char **argv) {\n    QApplication app(argc, argv);\n    QWidget window;\n    Ui::Form form;\n    form.setupUi(&window);\n    return strlen(form.dial->metaObject()->className()) != 4 || !form.view || !form.knob || !form.lamp;\n}\n",
+        );
+    project.ok(&["build"]);
+    let app = |path: &str| {
+        let status = Command::new(project.dir.join(path))
+            .env("QT_QPA_PLATFORM", "offscreen")
+            .status();
+        assert!(status.unwrap().success(), "{path}");
+    };
+    app("build/debug/bin/app");
+    let unchanged = project.ok(&["build"]);
+    assert!(!unchanged.contains("Compiling"), "{unchanged}");
+
+    if have("cmake") && have("ninja") {
+        project.ok(&["export-cmake"]);
+        run_cmake(&project, &["-S", ".", "-B", "build-cmake", "-G", "Ninja"]);
+        run_cmake(&project, &["--build", "build-cmake"]);
+        app("build-cmake/app");
+    }
+
+    project.write(form, &text.replace("dial/dial.h", "dial.h"));
+    let missing = project.fails(&["build"]);
+    assert!(
+        missing.contains("form.ui needs \"dial.h\", which is in library 'dial'"),
+        "{missing}"
+    );
+
+    project.write(form, &text.replace("parts/lamp.h", "lamp.h"));
+    let missing = project.fails(&["build"]);
+    assert!(
+        missing.contains("'lamp.h' is at src/bin/app/forms/parts/lamp.h; write its path relative"),
+        "{missing}"
+    );
+    project
+        .write("src/libs/dial/parts/hand.h", &widget("Hand"))
+        .write(form, &text.replace("parts/lamp.h", "hand.h"));
+    let missing = project.fails(&["build"]);
+    assert!(
+        missing.contains("write its path below src/libs: \"dial/parts/hand.h\""),
+        "{missing}"
+    );
 }
 
 #[test]

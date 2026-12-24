@@ -18,16 +18,16 @@ use crate::system::SysDep;
 use easypp_core::{
     cond::Platform,
     layout,
-    source::{Lang, include_target, include_tokens, is_header},
+    source::{Lang, has_header_extension, include_target, include_tokens},
     ui,
 };
 use quick_xml::escape::escape;
 use quick_xml::{Reader, events::Event};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -68,8 +68,12 @@ pub fn sdk_metatypes_directory(registrar: &Path) -> Option<PathBuf> {
 pub struct QtFiles {
     /// Headers and sources containing Q_OBJECT and friends, or requested by an explicit include.
     pub moc: Vec<PathBuf>,
-    included_moc: HashSet<PathBuf>,
+    /// Headers whose moc output a source includes, with the name it uses.
+    included_moc: HashMap<PathBuf, String>,
     pub ui: Vec<PathBuf>,
+    /// Folders of forms that name a header next to them. The header generated
+    /// from such a form is elsewhere and still includes it by that name.
+    form_dirs: BTreeSet<PathBuf>,
     pub qrc: Vec<PathBuf>,
     pub qml: Option<QmlResources>,
     sdk_metatypes: Vec<PathBuf>,
@@ -182,18 +186,38 @@ impl QtFiles {
         } else {
             None
         };
-        let included_moc = included_moc_headers(files, unresolved, platform)?;
-        for header in &included_moc {
+        let included_moc = included_moc_headers(files, &moc, unresolved, platform)?;
+        for header in included_moc.keys() {
             if !moc.contains(header) {
                 moc.push(header.clone());
             }
         }
         moc.sort_unstable();
         moc.dedup();
+        let mut ui = with_ext("ui");
+        let mut form_dirs = BTreeSet::new();
+        ui.retain(|form| {
+            let Some(includes) = fs::read(form)
+                .ok()
+                .and_then(|bytes| form_includes(&String::from_utf8_lossy(&bytes)))
+            else {
+                return false;
+            };
+            let dir = form.parent().unwrap_or(Path::new(""));
+            let local = |token: &String| {
+                let (header, beside) = include_target(token);
+                beside && dir.join(header).is_file()
+            };
+            if includes.iter().any(local) {
+                form_dirs.insert(dir.to_owned());
+            }
+            true
+        });
         Ok(QtFiles {
             moc,
             included_moc,
-            ui: with_ext("ui").into_iter().filter(|p| is_qt_ui(p)).collect(),
+            ui,
+            form_dirs,
             qrc,
             qml,
             sdk_metatypes: Vec::new(),
@@ -211,29 +235,42 @@ impl QtFiles {
             .map(PathBuf::as_path)
     }
 
+    pub fn form_dirs(&self) -> impl Iterator<Item = &Path> {
+        self.form_dirs.iter().map(PathBuf::as_path)
+    }
+
     pub fn qml_header_dirs(&self) -> std::collections::BTreeSet<&Path> {
         self.moc_headers().filter_map(Path::parent).collect()
     }
 }
 
-fn moc_header_stem(include: &str) -> Option<&str> {
-    include.strip_prefix("moc_")?.strip_suffix(".cpp")
+/// The folder and stem of the header behind `moc_a.cpp` or `private/moc_a.cpp`.
+fn moc_header(include: &str) -> Option<(&Path, &str)> {
+    let path = Path::new(include);
+    let stem = path.file_name()?.to_str()?;
+    let stem = stem.strip_prefix("moc_")?.strip_suffix(".cpp")?;
+    let folder = path.parent()?;
+    folder
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        .then_some((folder, stem))
 }
 
 fn included_moc_headers(
     files: &[PathBuf],
+    needs_moc: &[PathBuf],
     unresolved: &BTreeSet<String>,
     platform: Platform,
-) -> Result<HashSet<PathBuf>, String> {
-    let mut included = HashSet::new();
-    if !unresolved
-        .iter()
-        .any(|name| moc_header_stem(name).is_some())
-    {
+) -> Result<HashMap<PathBuf, String>, String> {
+    let mut included = HashMap::new();
+    if !unresolved.iter().any(|name| moc_header(name).is_some()) {
         return Ok(included);
     }
-    let headers: Vec<_> = files.iter().filter(|input| is_header(input)).collect();
-    let mut outputs = std::collections::HashMap::new();
+    let headers: Vec<_> = files
+        .iter()
+        .filter(|input| has_header_extension(input))
+        .collect();
+    let mut outputs = HashMap::new();
     for source in files
         .iter()
         .filter(|path| Lang::of(path) == Some(Lang::Cpp))
@@ -242,29 +279,36 @@ fn included_moc_headers(
             .map_err(|error| format!("cannot read {}: {error}", source.display()))?;
         for token in include_tokens(&text, platform) {
             let (include, _) = include_target(&token);
-            let Some(stem) = moc_header_stem(include).filter(|_| unresolved.contains(include))
+            let Some((folder, stem)) = moc_header(include).filter(|_| unresolved.contains(include))
             else {
                 continue;
             };
-            let mut candidates = headers
+            let mut candidates: Vec<_> = headers
                 .iter()
                 .copied()
-                .filter(|header| header.file_stem().is_some_and(|name| name == stem));
-            let Some(first) = candidates.next() else {
-                continue;
+                .filter(|header| {
+                    header.file_stem().is_some_and(|name| name == stem)
+                        && header.parent().is_some_and(|dir| dir.ends_with(folder))
+                })
+                .collect();
+            // Another header can have the same name and nothing for moc.
+            if candidates.iter().any(|header| needs_moc.contains(header)) {
+                candidates.retain(|header| needs_moc.contains(header));
+            }
+            let header = match candidates[..] {
+                [] => continue,
+                [header] => header,
+                _ => {
+                    let beside = source.parent().map(|dir| dir.join(folder));
+                    candidates
+                        .into_iter()
+                        .find(|header| header.parent() == beside.as_deref())
+                        .ok_or_else(|| {
+                            format!("{}: multiple moc headers match {include}", source.display())
+                        })?
+                }
             };
-            let header = if let Some(second) = candidates.next() {
-                std::iter::once(first)
-                    .chain(std::iter::once(second))
-                    .chain(candidates)
-                    .find(|header| header.parent() == source.parent())
-                    .ok_or_else(|| {
-                        format!("{}: multiple moc headers match {include}", source.display())
-                    })?
-            } else {
-                first
-            };
-            if let Some(previous) = outputs.insert(stem.to_owned(), header)
+            if let Some(previous) = outputs.insert(include.to_owned(), header)
                 && previous != header
             {
                 return Err(format!(
@@ -273,7 +317,7 @@ fn included_moc_headers(
                     header.display()
                 ));
             }
-            included.insert(header.clone());
+            included.insert(header.clone(), include.to_owned());
         }
     }
     Ok(included)
@@ -339,18 +383,71 @@ fn qml_module(base: &Path) -> Result<Option<QmlModule>, String> {
     }))
 }
 
-fn is_qt_ui(path: &Path) -> bool {
-    let Ok(mut reader) = Reader::from_file(path) else {
-        return false;
-    };
-    let mut buffer = Vec::new();
-    loop {
-        match reader.read_event_into(&mut buffer) {
-            Ok(Event::Start(root) | Event::Empty(root)) => return root.name().as_ref() == "ui",
-            Ok(Event::Eof) | Err(_) => return false,
-            _ => buffer.clear(),
+/// The headers that uic includes for a Qt Designer form, written as
+/// `easypp_core::source::include_tokens` writes them. None for other XML files,
+/// such as GTK's `.ui` files.
+pub fn form_includes(text: &str) -> Option<Vec<String>> {
+    let mut reader = Reader::from_str(text);
+    let mut open: Vec<String> = Vec::new();
+    let mut widgets = BTreeSet::new();
+    let mut custom = HashSet::new();
+    let mut includes = Vec::new();
+    let mut location = None;
+    let mut form = false;
+    // uic reports the errors of a broken form.
+    while let Ok(event) = reader.read_event() {
+        match &event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                let name = tag.name().as_ref().to_owned();
+                if !form && name != "ui" {
+                    return None;
+                }
+                form = true;
+                let attribute = |name: &str| {
+                    let attribute = tag.try_get_attribute(name).ok()??;
+                    Some(attribute.value.into_owned())
+                };
+                if name == "widget" {
+                    widgets.extend(attribute("class"));
+                }
+                location = attribute("location");
+                if matches!(event, Event::Start(_)) {
+                    open.push(name);
+                }
+            }
+            Event::End(_) => {
+                open.pop();
+            }
+            Event::Text(text) => {
+                let text = text.trim();
+                let quote = match open.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                    ["ui", "customwidgets", "customwidget", "class"] => {
+                        custom.insert(text.to_owned());
+                        continue;
+                    }
+                    ["ui", "customwidgets", "customwidget", "header"] => '"',
+                    ["ui", "includes", "include"] => '<',
+                    _ => continue,
+                };
+                let quote = match location.as_deref() {
+                    Some("global") => '<',
+                    Some("local") => '"',
+                    _ => quote,
+                };
+                if !text.is_empty() {
+                    includes.push(format!("{quote}{text}"));
+                }
+            }
+            Event::Eof => break,
+            _ => {}
         }
     }
+    // Every Qt widget has a header of the same name.
+    let qt = widgets
+        .iter()
+        .filter(|class| class.starts_with('Q') && !custom.contains(*class));
+    includes.extend(qt.map(|class| format!("<{class}")));
+    form.then_some(includes)
 }
 
 /// Only Qt 6 is supported.
@@ -557,17 +654,19 @@ pub(crate) fn plan(
     let inputs = files
         .moc
         .iter()
-        .filter(|path| files.included_moc.contains(*path))
+        .filter(|path| files.included_moc.contains_key(*path))
         .chain(
             files
                 .moc
                 .iter()
-                .filter(|path| !files.included_moc.contains(*path)),
+                .filter(|path| !files.included_moc.contains_key(*path)),
         );
     for input in inputs {
         let is_source = Lang::of(input).is_some();
         let output = if is_source {
             gen_dir.join(format!("{}.moc", stem(input)))
+        } else if let Some(include) = files.included_moc.get(input) {
+            unique(include.trim_end_matches(".cpp").to_owned(), ".cpp")
         } else {
             unique(format!("moc_{}", stem(input)), ".cpp")
         };
@@ -575,7 +674,7 @@ pub(crate) fn plan(
         if is_source {
             step = step.stage(Stage::MocSource);
         }
-        if !is_source && !files.included_moc.contains(input) {
+        if !is_source && !files.included_moc.contains_key(input) {
             step = step.role(Role::Source);
         }
         if (module.is_some() || ctx.collect_qml_metatypes) && !is_source {
@@ -761,6 +860,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn forms_list_the_headers_of_their_widgets() {
+        let form = r#"<?xml version="1.0"?>
+<ui version="4.0">
+ <widget class="QWidget" name="Form">
+  <widget class="Line" name="line"/>
+  <widget class="QSvgWidget" name="image"/>
+  <widget class="QPlot" name="plot"/>
+  <widget class="Bare" name="bare"/>
+ </widget>
+ <customwidgets>
+  <customwidget><class>QPlot</class><header>plots/plot.h</header></customwidget>
+  <customwidget><class>Dial</class><header location="global">Dial</header></customwidget>
+  <customwidget><class>Bare</class><extends>QWidget</extends></customwidget>
+ </customwidgets>
+ <includes>
+  <include location="local">local.h</include>
+  <include>global.h</include>
+ </includes>
+ <resources><include location="icons.qrc"/></resources>
+</ui>"#;
+        assert_eq!(
+            form_includes(form).unwrap(),
+            [
+                "\"plots/plot.h",
+                "<Dial",
+                "\"local.h",
+                "<global.h",
+                "<QSvgWidget",
+                "<QWidget"
+            ]
+        );
+        assert_eq!(form_includes("<interface><object/></interface>"), None);
+        assert_eq!(form_includes("not XML"), None);
+        let broken = "<ui><widget class=\"QDial\"></ui>";
+        assert_eq!(form_includes(broken).unwrap(), ["<QDial"]);
+    }
+
+    #[test]
     fn reads_missing_qml_import_diagnostics() {
         assert_eq!(
             missing_import("qrc:/Main.qml:2:1: module \"QtQuick.Controls\" is not installed"),
@@ -789,8 +926,9 @@ mod tests {
                 "b/window.hpp".into(),
                 "a/main.cpp".into(),
             ],
-            included_moc: HashSet::new(),
+            included_moc: HashMap::new(),
             ui: vec!["a/window.ui".into()],
+            form_dirs: BTreeSet::new(),
             qrc: vec![],
             qml: None,
             sdk_metatypes: Vec::new(),

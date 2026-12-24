@@ -226,6 +226,9 @@ impl Inputs {
             self.binding_dirs()
                 .map(|dir| format!("-I{}", gen_dir.join(dir).display())),
         );
+        for dir in self.qt.form_dirs() {
+            flags.extend(["-iquote".into(), dir.display().to_string()]);
+        }
         flags
     }
 

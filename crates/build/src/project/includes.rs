@@ -268,11 +268,18 @@ impl Discovery<'_> {
                         continue;
                     }
                     if let Some(lib) = self.library_with_file(include) {
-                        ui::warn(&format!(
-                            "{} includes \"{include}\", which is in library '{lib}': \
-                             write #include \"{lib}/{include}\"",
-                            self.display(&file)
-                        ));
+                        let file = self.display(&file);
+                        ui::warn(&if source.extension() == Some(OsStr::new("ui")) {
+                            format!(
+                                "{file} needs \"{include}\", which is in library '{lib}': \
+                                 set the widget's header file to {lib}/{include}"
+                            )
+                        } else {
+                            format!(
+                                "{file} includes \"{include}\", which is in library '{lib}': \
+                                 write #include \"{lib}/{include}\""
+                            )
+                        });
                     }
                     if let Some(check) = check_header {
                         let source = own.get(&file).copied().unwrap_or(&file);

@@ -2,7 +2,7 @@
 
 use crate::codegen::{Context, Plan, Role, Step, Tool};
 use easypp_core::cond::Platform;
-use easypp_core::source::{Lang, include_target, include_tokens, is_header};
+use easypp_core::source::{Lang, has_header_extension, include_target, include_tokens, is_header};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -98,7 +98,7 @@ pub(crate) fn discover(
                 let headers: Vec<_> = files
                     .iter()
                     .filter(|path| {
-                        is_header(path)
+                        has_header_extension(path)
                             && path.parent() == Some(base)
                             && path
                                 .file_stem()

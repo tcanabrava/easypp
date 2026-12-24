@@ -9,11 +9,17 @@
   - **moc**: a header with `Q_OBJECT`, `Q_GADGET` or `Q_NAMESPACE` gets
     `moc_<name>.cpp`, compiled into its library or program. A `.cpp` with
     `Q_OBJECT` gets `<name>.moc`, for `#include "<name>.moc"` at its end.
+    A source can also include the output for a header, as `"moc_<name>.cpp"` or
+    `"folder/moc_<name>.cpp"`.
     The compiler's predefined macros are available to moc, so guards such
     as `#ifdef __linux__` work in these headers.
   - [Document Qt Test slots](build.md#test-documentation) with `easypp doc --tests`.
     Run the tests separately with `easypp test`.
   - **uic**: `form.ui` gives `ui_form.h`, generated before anything compiles.
+    The headers of a form's widgets count as includes, so their libraries link
+    without further setup. In Designer's **Promote to** dialog, enter a header file
+    relative to the form, `library/widget.h` for a widget of a project library,
+    or the header of an installed library.
   - **rcc**: `res.qrc` gives `qrc_res.cpp`. For a library, the resources are
     linked straight into each program that uses it (in a static archive they
     would be dropped), and editing a file the `.qrc` lists regenerates it.

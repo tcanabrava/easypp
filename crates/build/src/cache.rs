@@ -393,7 +393,11 @@ impl IncludeIndex {
             return Vec::new();
         };
         let text = String::from_utf8_lossy(&bytes);
-        let includes = easypp_core::source::include_tokens(&text, platform);
+        let includes = if path.extension().is_some_and(|ext| ext == "ui") {
+            easypp_deps::qt::form_includes(&text).unwrap_or_default()
+        } else {
+            easypp_core::source::include_tokens(&text, platform)
+        };
         let scan = SourceScan {
             platform,
             includes: includes.clone(),
@@ -534,7 +538,7 @@ impl Cache {
     #[cfg(unix)]
     fn load(&mut self) -> Result<(), String> {
         // Bump when the tables or the saved source-scan results change.
-        const SCHEMA_VERSION: &str = "21"; // CMake targets have their own dependency kind.
+        const SCHEMA_VERSION: &str = "22"; // Forms list the headers of their widgets.
 
         self.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
         if self.meta("schema")?.as_deref() != Some(SCHEMA_VERSION) {

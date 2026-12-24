@@ -191,6 +191,18 @@ for stable behavior.
   after all other lookups. The provider and flags of 6,338 KDE headers stayed the same,
   except for 27 that had no provider before. Ambiguous or unreadable targets are named in
   the error message. Running CMake for the few packages that need it is left for later.
+- [x] **HIGH · Widgets in Qt Designer forms.** Easypp never read the headers a form names. A
+  promoted widget did not compile, and `QSvgWidget` or `QOpenGLWidget` did not link.
+  These headers now [count as includes](docs/desktop.md), and exported CMake projects
+  find forms in other folders. The help for a missing header now says where
+  the project has it. [Regression](tests/cli/desktop.rs).
+- [x] **LOW · Other Qt inputs.** Easypp did not accept `#include "private/moc_a.cpp"`, stopped
+  when a second header had the same name but nothing for moc, and took a plugin's
+  `daemon.json` for the header of its D-Bus adaptor.
+- [x] **INFO · KDE Frameworks tiers 3 and 4.** All 22 frameworks build, including KIO and
+  KTextEditor, and a second build does nothing. Of 243 upstream tests, 236 pass. The
+  other 7 also fail with upstream's own build in the same headless session. The ports
+  merge or move files where two libraries include each other's headers.
 
 ## Development checks completed
 
