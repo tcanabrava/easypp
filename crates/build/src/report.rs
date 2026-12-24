@@ -455,6 +455,12 @@ pub fn snapshot(
             "catalogs": project.gettext.iter().map(|catalog| catalog.source()).collect::<Vec<_>>(),
         });
     }
+    if let Some(schemas) = &project.gsettings {
+        report["gsettings"] = json!({
+            "glib-compile-schemas": process::program_identity("glib-compile-schemas"),
+            "schemas": schemas.files(),
+        });
+    }
     if matches!(
         kind,
         TargetKind::Programs | TargetKind::TestBuild { binaries: true }

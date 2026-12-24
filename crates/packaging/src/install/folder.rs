@@ -43,6 +43,11 @@ impl Destination {
         })
     }
 
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn is_staged(&self) -> bool {
+        self.staged
+    }
+
     fn path(&self, root: &Path) -> PathBuf {
         self.prefix.clone().unwrap_or_else(|| root.join("install"))
     }
@@ -200,9 +205,10 @@ pub fn uninstall(
     }
     let root = canonical_project(root)?;
     let prefix = destination.path(&root);
-    let count = destination
-        .update(&root, &BTreeMap::new(), &BTreeMap::new(), true, &cancelled)
-        .map_err(|e| format!("cannot uninstall from {}: {e}", prefix.display()))?;
+    let count = super::updating_schemas(&prefix, || {
+        destination.update(&root, &BTreeMap::new(), &BTreeMap::new(), true, &cancelled)
+    })
+    .map_err(|e| format!("cannot uninstall from {}: {e}", prefix.display()))?;
     ui::status(
         "Uninstalled",
         &format!("{count} file(s) from {}", prefix.display()),

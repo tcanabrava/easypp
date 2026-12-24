@@ -55,8 +55,8 @@ pub fn reframe_checks(root: &Path) -> Result<Vec<PathBuf>, String> {
 struct Test {
     name: String,
     exe: PathBuf,
-    /// Links Qt, so it runs with Qt's test defaults.
-    qt: bool,
+    /// Defaults for variables that the user has not set.
+    environment: Vec<(&'static str, &'static str)>,
 }
 
 /// Keep tests, their shared libraries, and already built project programs
@@ -69,10 +69,17 @@ pub struct Tests {
 pub fn snapshot(stage: crate::Stage, opts: &Options, targets: &[&Target]) -> Result<Tests, String> {
     let mut tests = Vec::with_capacity(targets.len());
     for target in targets {
+        let mut environment = Vec::new();
+        if target.build.system.iter().any(easypp_deps::qt::is_qt) {
+            environment.extend(easypp_deps::qt::TEST_ENVIRONMENT);
+        }
+        if stage.gsettings {
+            environment.extend(easypp_deps::gsettings::TEST_ENVIRONMENT);
+        }
         tests.push(Test {
             name: target.name.clone(),
             exe: stage.executable(opts, target)?,
-            qt: target.build.system.iter().any(easypp_deps::qt::is_qt),
+            environment,
         });
     }
     Ok(Tests { stage, tests })
@@ -347,13 +354,12 @@ impl Test {
         cross: Option<&cross::Target>,
     ) -> Result<std::process::Command, String> {
         let mut command = crate::command(root, &self.exe, cross)?;
-        if self.qt {
-            command.envs(
-                easypp_deps::qt::TEST_ENVIRONMENT
-                    .into_iter()
-                    .filter(|(name, _)| std::env::var_os(name).is_none()),
-            );
-        }
+        command.envs(
+            self.environment
+                .iter()
+                .copied()
+                .filter(|(name, _)| std::env::var_os(name).is_none()),
+        );
         Ok(command)
     }
 }
@@ -773,11 +779,12 @@ mod tests {
         .map(|(name, exe)| Test {
             name: name.into(),
             exe,
-            qt: false,
+            environment: Vec::new(),
         });
         let suite = Tests {
             stage: crate::Stage {
                 build: PathBuf::new(),
+                gsettings: false,
                 dir: tempfile::tempdir_in(root).unwrap(),
             },
             tests: tests.into(),

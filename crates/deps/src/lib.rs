@@ -7,6 +7,7 @@ pub mod codegen;
 pub mod gettext;
 pub mod glib;
 pub mod grammar;
+pub mod gsettings;
 pub mod kde;
 pub mod protobuf;
 pub mod qt;

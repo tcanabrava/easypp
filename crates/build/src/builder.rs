@@ -613,6 +613,9 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             .iter()
             .map(|catalog| generated_share(opts).join(catalog.destination())),
     );
+    if project.gsettings.is_some() {
+        expected.insert(generated_share(opts).join(easypp_deps::gsettings::CACHE));
+    }
     if plan.components().any(|c| c.plan.uses(easypp_deps::qt::MOC)) {
         expected.insert(moc_predefines_path(opts));
     }

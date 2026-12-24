@@ -105,3 +105,17 @@
   Library installations include the generated header.
   The [bus counter example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/gio/bus-counter/) has a
   service, a client and a test that needs no D-Bus session.
+- **GSettings**: put `org.example.App.gschema.xml` in `data/`, or keep all
+  schemas in `data/glib-2.0/schemas/`. Easypp runs `glib-compile-schemas`, and
+  the programs that `easypp run`, `test` and `debug` start find the result. A
+  broken schema fails the build. Tests keep their settings in memory, so they
+  leave your own settings alone. Set `GSETTINGS_BACKEND` to use another backend.
+  `.enums.xml` and `.gschema.override` files belong next to the schemas. If the
+  project makes an `.enums.xml` file from C headers, run `glib-mkenums` yourself
+  and keep the result in `data/`.
+
+  `easypp install` puts the schemas in `share/glib-2.0/schemas` and updates the
+  cache there, which all programs in the prefix share. `easypp uninstall`
+  updates it again. With `DESTDIR` and in packages the cache is left out,
+  because Linux distributions build it when they install a package. CMake exports do
+  the same.

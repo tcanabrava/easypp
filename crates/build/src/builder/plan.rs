@@ -477,6 +477,12 @@ pub(super) fn run_codegen(
         .gettext
         .iter()
         .map(|catalog| catalog.step(&share, &project.tools))
+        .chain(
+            project
+                .gsettings
+                .iter()
+                .map(|schemas| schemas.step(&share, &project.tools)),
+        )
         .collect();
     if plans.iter().any(|component| component.plan.uses(qt::MOC)) {
         project_steps.push(moc_predefines(opts));

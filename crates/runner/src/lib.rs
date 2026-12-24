@@ -12,6 +12,8 @@ use std::process::{Command, ExitCode};
 
 pub struct Stage {
     build: PathBuf,
+    /// The project has GSettings schemas.
+    gsettings: bool,
     dir: tempfile::TempDir,
 }
 
@@ -27,11 +29,15 @@ impl Stage {
     pub fn new(project: &Project, opts: &Options) -> Result<Self, String> {
         let stage = Self {
             build: opts.dir(),
+            gsettings: project.gsettings.is_some(),
             dir: generated::runtime_stage(&project.root)?,
         };
         let generated = builder::generated_share(opts);
         for catalog in &project.gettext {
             stage.link(&generated.join(catalog.destination()))?;
+        }
+        if project.gsettings.is_some() {
+            stage.link(&generated.join(easypp_deps::gsettings::CACHE))?;
         }
         // Windows program DLLs are already included in the bin directory below.
         if opts.shared && (!cfg!(windows) || !project.tests.is_empty()) {
