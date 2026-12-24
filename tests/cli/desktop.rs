@@ -520,7 +520,7 @@ fn qt_source_can_include_the_moc_output_of_its_header() {
         )
         .write(
             "src/libs/counter/counter.cpp",
-            "#include \"counter.hpp\"\n#include \"moc_counter.cpp\"\n",
+            "#include \"counter.hpp\"\n#include \"moc_counter.cpp\"\n#include \"counter.moc\"\n",
         )
         .write(
             "src/bin/check.cpp",

@@ -10,6 +10,7 @@ use easypp_core::{
 };
 use easypp_deps::system::SysDep;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -256,6 +257,16 @@ impl Discovery<'_> {
                 }
                 let Some(header) = self.resolve_include(&file, include, search_here, generated)
                 else {
+                    // Qt sources can include their moc output without declaring
+                    // a class that needs it. moc then writes an empty file.
+                    if let Some(original) = own.get(&file)
+                        && Path::new(include).file_name() == Some(OsStr::new(include))
+                        && Path::new(include).extension() == Some(OsStr::new("moc"))
+                        && Path::new(include).file_stem() == original.file_stem()
+                    {
+                        scan.moc.push((*original).clone());
+                        continue;
+                    }
                     if let Some(lib) = self.library_with_file(include) {
                         ui::warn(&format!(
                             "{} includes \"{include}\", which is in library '{lib}': \
@@ -329,6 +340,7 @@ impl Discovery<'_> {
             }
         }
         scan.moc.sort();
+        scan.moc.dedup();
         scan
     }
 }
