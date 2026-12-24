@@ -10,7 +10,7 @@ pub fn flags(lang: Lang) -> &'static [&'static str] {
     match lang {
         Lang::Cpp => &["-Wno-error"],
         _ => &[
-            "-std=gnu23",
+            "-std=gnu2x",
             "-Wno-unused-function",
             "-Wno-unused-but-set-variable",
             "-Wno-error",

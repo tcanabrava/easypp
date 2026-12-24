@@ -385,3 +385,41 @@ fn compile_database_keeps_program_and_test_with_the_same_name() {
         );
     }
 }
+
+/// GCC 13, the default on Ubuntu 24.04 and many clusters, only knows C23 as c2x.
+#[cfg(unix)]
+#[test]
+fn c_sources_build_with_a_compiler_that_predates_the_c23_spelling() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have("gcc") {
+        return;
+    }
+    let p = Project::temporary("older-gcc");
+    p.write(
+        "bin/older-gcc",
+        "#!/bin/sh\nfor arg; do case $arg in -std=c23|-std=gnu23)\n\
+         echo \"gcc: error: unrecognized command-line option '$arg'\" >&2; exit 1;;\nesac; done\n\
+         exec gcc \"$@\"\n",
+    )
+    .write(
+        "src/thirdparty/twice/twice.h",
+        "#pragma once\nint twice(int value);\n",
+    )
+    .write(
+        "src/thirdparty/twice/twice.c",
+        "#include \"twice.h\"\nint twice(int value) { return 2 * value; }\n",
+    )
+    .write(
+        "src/bin/app.c",
+        "#include <twice/twice.h>\nint main(void) { bool ok = twice(2) == 4; return !ok; }\n",
+    );
+    let compiler = p.dir.join("bin/older-gcc");
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(easypp())
+        .args(["run", "--release"])
+        .env("CC", &compiler)
+        .current_dir(&p.dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+}
