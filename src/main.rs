@@ -866,7 +866,22 @@ fn pick_target<'a>(
             }),
         None => match project.bins.as_slice() {
             [only] => Ok(only),
-            [] => Err("there is nothing to run: src/bin has no .c/.cpp files".into()),
+            [] => {
+                let excluded = project_config::read(&project.root)?.exclude;
+                let skipped = layout::sorted_entries(&project.root.join(BIN_DIR))
+                    .iter()
+                    .filter(|entry| source::executable_name(entry).is_some())
+                    .any(|entry| {
+                        let relative = entry.strip_prefix(&project.root).unwrap_or(entry);
+                        project_config::excluded(&excluded, relative)
+                    });
+                Err(if skipped {
+                    "there is nothing to run: exclude in easypp.conf leaves out the programs in src/bin"
+                } else {
+                    "there is nothing to run: src/bin has no .c/.cpp files"
+                }
+                .into())
+            }
             _ => Err(format!(
                 "several programs exist; pick one: easypp {} <{}>",
                 if with_tests { "debug" } else { "run" },

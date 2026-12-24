@@ -524,7 +524,7 @@ impl Cache {
     #[cfg(unix)]
     fn load(&mut self) -> Result<(), String> {
         // Bump when the tables or the saved source-scan results change.
-        const SCHEMA_VERSION: &str = "18"; // Header paths lead to a library.
+        const SCHEMA_VERSION: &str = "19"; // Include folders of packages lead to a library.
 
         self.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
         if self.meta("schema")?.as_deref() != Some(SCHEMA_VERSION) {

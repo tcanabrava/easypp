@@ -28,6 +28,7 @@ packages, with and without `lib` in front, and then with library files.
 | The folder without its API version, or the package without it | `<event2/event.h>` → `libevent`, `<lzo/lzo1x.h>` → `lzo2` |
 | The rest of the path, in folders that many projects share (`X11`, `google`, `oneapi`, `security`) | `<X11/Xft/Xft.h>` → `xft` |
 | The folder that holds the header, for packages with their own include folder | `<SDL_image.h>` in `SDL2/` → `SDL2_image` |
+| The package whose include folder is part of the path | `<mysql/mysql.h>` is in `/usr/include/mysql` → `mysqlclient` |
 | The folder that a symbolic link points to | `<foo.h>` → `bar/foo.h` → `bar` |
 
 Other inner folders do not count, because they often hold a copy of another library:
@@ -55,11 +56,15 @@ including the header from the new folder.
 |---|---|---|---|
 | `ares.h` | `libcares` | `cares/` | [c-ares](https://c-ares.org/) |
 | `bzlib.h` | `bzip2` | `bzip2/` | [bzip2](https://sourceware.org/bzip2/) |
+| `cblas.h` | `cblas` | `cblas/`, see below | [BLAS](https://www.netlib.org/blas/) and [OpenBLAS](https://www.openblas.net/) |
+| `gelf.h` | `libelf` | `libelf/` | [elfutils](https://sourceware.org/elfutils/) |
+| `elfutils/` | `libdw` | `libdw/` | [elfutils](https://sourceware.org/elfutils/) |
 | `H5Cpp.h` | `hdf5_cpp` | `hdf5_cpp/` | [HDF5](https://www.hdfgroup.org/hdf5) |
 | `histedit.h`, `editline/readline.h` | `libedit` | `libedit/` | [libedit](https://thrysoee.dk/editline/) |
 | `jpeglib.h` | `libjpeg` | `jpeg/` | [libjpeg-turbo](https://libjpeg-turbo.org/) |
 | `lz4frame.h`, `lz4hc.h` | `liblz4` | `lz4/` | [LZ4](https://lz4.github.io/lz4/) |
 | `numaif.h` | `numa` | `numa/` | [numactl](https://github.com/numactl/numactl) |
+| `pcre2.h` | `libpcre2-8` | None, see below | [PCRE2](https://github.com/PCRE2Project/pcre2) |
 | `tiffio.h` | `libtiff-4` | `tiff/` | [libtiff](http://www.simplesystems.org/libtiff/) |
 | `zdict.h` | `libzstd` | `zstd/` | [Zstandard](https://facebook.github.io/zstd/) |
 | `event2/bufferevent_ssl.h` | `libevent_openssl` | `event_openssl/` | [libevent](https://libevent.org/) |
@@ -67,6 +72,7 @@ including the header from the new folder.
 | `GL/freeglut.h` | `glut` | `glut/` | [FreeGLUT](https://freeglut.sourceforge.net/) |
 | `GL/glx.h` | `gl` | None, see below | [libglvnd](https://gitlab.freedesktop.org/glvnd/libglvnd) |
 | `GLES2/`, `GLES3/` | `glesv2` | `glesv2/` | [libglvnd](https://gitlab.freedesktop.org/glvnd/libglvnd) |
+| `xf86drm.h`, `xf86drmMode.h` | `libdrm` | `libdrm/` | [libdrm](https://gitlab.freedesktop.org/mesa/drm) |
 | `rdma/fabric.h` | `libfabric` | `fabric/` | [libfabric](https://ofiwg.github.io/libfabric/) |
 | `rdma/rdma_cma.h` | `librdmacm` | `rdmacm/` | [rdma-core](https://github.com/linux-rdma/rdma-core) |
 | `infiniband/` | `libibverbs` | `ibverbs/` | [rdma-core](https://github.com/linux-rdma/rdma-core) |
@@ -77,7 +83,12 @@ including the header from the new folder.
 | `X11/Xauth.h` | `xau` | `Xau/` | [X.Org](https://xorg.freedesktop.org/) libXau |
 | `X11/Xlib-xcb.h` | `x11-xcb` | `X11-xcb/` | [X.Org](https://xorg.freedesktop.org/) libX11 |
 | `X11/extensions/scrnsaver.h` | `xscrnsaver` | `xscrnsaver/` | [X.Org](https://xorg.freedesktop.org/) libXScrnSaver |
-| `X11/extensions/sync.h` | `xext` | `Xext/` | [X.Org](https://xorg.freedesktop.org/) libXext |
+| `X11/extensions/dpms.h`, `X11/extensions/shape.h`, `X11/extensions/sync.h`, `X11/extensions/Xdbe.h`, `X11/extensions/XShm.h` | `xext` | `Xext/` | [X.Org](https://xorg.freedesktop.org/) libXext |
+| `X11/extensions/XInput.h`, `X11/extensions/XInput2.h` | `xi` | `Xi/` | [X.Org](https://xorg.freedesktop.org/) libXi |
+| `X11/extensions/record.h`, `X11/extensions/XTest.h` | `xtst` | `Xtst/` | [X.Org](https://xorg.freedesktop.org/) libXtst |
+| `X11/extensions/xf86vmode.h` | `xxf86vm` | `Xxf86vm/` | [X.Org](https://xorg.freedesktop.org/) libXxf86vm |
+| `X11/extensions/Xvlib.h` | `xv` | `Xv/` | [X.Org](https://xorg.freedesktop.org/) libXv |
+| `X11/Xaw/` | `xaw7` | `xaw7/` | [X.Org](https://xorg.freedesktop.org/) libXaw |
 | `AL/` | `openal` | `openal/` | [OpenAL Soft](https://github.com/kcat/openal-soft) |
 | `CL/` | `OpenCL` | `OpenCL/` | [OpenCL headers](https://github.com/KhronosGroup/OpenCL-Headers) |
 | `json/` | `jsoncpp` | `jsoncpp/` | [JsonCpp](https://github.com/open-source-parsers/jsoncpp) |
@@ -90,11 +101,23 @@ A few need more than a new folder:
 - The `AL`, `CL`, `GLES2` and `GLES3` paths come from the Khronos and OpenAL
   specifications, and other vendors install them too. A link at the old path is the only
   realistic change.
-- ICU installs the headers of three libraries in `unicode/`, and nothing in them says
-  which is which. Its `icu-i18n` package does not bring in the others, so a second table,
-  `UGLY_COMPANIONS`, adds `icu-uc` and `icu-io`. On Linux the linker drops the unused
-  ones. A folder for each library, or public `Requires` lines in the `.pc` files, would
-  make this unnecessary.
+- `<cblas.h>` is a standard interface with several implementations. Easypp tries
+  `cblas`, `openblas` and `blas`, in that order.
+
+## Headers that need several libraries
+
+A second table, `UGLY_COMPANIONS`, covers headers that can need more libraries than the
+one that supplies them. On Linux the linker drops the ones a program does not use.
+
+| Header | Found in | Also linked | Reason |
+|---|---|---|---|
+|`unicode/`| `icu-i18n` | `icu-uc`, `icu-io` | ICU has one folder for three libraries, and nothing in the headers says which is which. |
+|`pcre2.h`| `libpcre2-8` | `libpcre2-16`, `libpcre2-32` | A macro in the source picks the character size, and with it the library. |
+|`H5Cpp.h`| `hdf5` | `hdf5_cpp` | Debian and Ubuntu ship no package file for the C++ library. |
+|`CL/`| `cuda` | `OpenCL` | The CUDA toolkit has a copy of the OpenCL headers, but `cuda.pc` leaves out the library. |
+
+A folder for each ICU library, or public `Requires` lines in its `.pc` files, would remove
+the first entry. A `hdf5_cpp.pc` file would remove the third.
 
 ## Changing the table
 

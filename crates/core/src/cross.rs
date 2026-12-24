@@ -1,5 +1,5 @@
 //! Target toolchains and optional SDKs, with QEMU user mode for Linux.
-use crate::{source::Lang, toolchain, ui};
+use crate::{cond::Platform, source::Lang, toolchain, ui};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
@@ -346,6 +346,18 @@ impl Target {
             return Err(
                 "MXE builds Windows executables. Run the .exe on Windows or with Wine.".into(),
             );
+        }
+        // QEMU's user-mode tools run only Linux programs.
+        let system = match Platform::named_in(&self.triple) {
+            Some(Platform::Windows) => Some("Windows"),
+            Some(Platform::MacOs) => Some("macOS"),
+            _ => None,
+        };
+        if let Some(system) = system {
+            return Err(format!(
+                "Easypp cannot run {} programs. Copy the program to {system} to run it.",
+                self.triple
+            ));
         }
         let qemu = format!("qemu-{}", self.qemu_user());
         [qemu.clone(), format!("{qemu}-static")]

@@ -622,8 +622,9 @@ fn discover(
             || !lib.build.codegen.is_empty()
             || !generated.files(&lib.dir).is_empty();
         let mut direct = BTreeSet::new();
-        for dep in lib.build.header_libraries.values().flatten() {
-            for companion in system.with_companions(dep) {
+        for (header, dep) in &lib.build.header_libraries {
+            let Some(dep) = dep else { continue };
+            for companion in system.with_companions(header, dep) {
                 if let Some(origin) = lib.visibility.system.get(dep).cloned() {
                     let known = lib.visibility.system.entry(companion.clone());
                     known.or_insert(origin);
@@ -697,8 +698,12 @@ fn discover(
                     .iter()
                     .filter(move |dep| !public_only || !lib.visibility.private_system(dep))
             });
-            let own = build.header_libraries.values().flatten();
-            let own: Vec<_> = own.flat_map(|dep| system.with_companions(dep)).collect();
+            let own: Vec<_> = build
+                .header_libraries
+                .iter()
+                .filter_map(|(header, dep)| Some((header, dep.as_ref()?)))
+                .flat_map(|(header, dep)| system.with_companions(header, dep))
+                .collect();
             let deps = own.iter().chain(inherited);
             // Only dependencies from includes or libraries can supply a missing main().
             let mut ordered: Vec<_> = if defines_main {

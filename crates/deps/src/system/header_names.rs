@@ -14,13 +14,18 @@ use std::path::Path;
 const UGLY_KNOWN_PROVIDERS: &[(&str, &[&str])] = &[
     ("ares.h", &["libcares", "cares"]),
     ("bzlib.h", &["bzip2", "bz2"]),
+    ("cblas.h", &["cblas", "openblas", "blas"]),
+    ("gelf.h", &["libelf", "elf"]),
     ("H5Cpp.h", &["hdf5_cpp"]),
     ("histedit.h", &["libedit", "edit"]),
     ("jpeglib.h", &["libjpeg", "jpeg"]),
     ("lz4frame.h", &["liblz4", "lz4"]),
     ("lz4hc.h", &["liblz4", "lz4"]),
     ("numaif.h", &["numa"]),
+    ("pcre2.h", &["libpcre2-8", "pcre2-8"]),
     ("tiffio.h", &["libtiff-4", "tiff"]),
+    ("xf86drm.h", &["libdrm", "drm"]),
+    ("xf86drmMode.h", &["libdrm", "drm"]),
     ("zdict.h", &["libzstd", "zstd"]),
     ("editline/readline.h", &["libedit", "edit"]),
     (
@@ -43,9 +48,21 @@ const UGLY_KNOWN_PROVIDERS: &[(&str, &[&str])] = &[
     ("X11/Xauth.h", &["xau", "Xau"]),
     ("X11/Xlib-xcb.h", &["x11-xcb", "X11-xcb"]),
     ("X11/extensions/scrnsaver.h", &["xscrnsaver", "Xss"]),
+    ("X11/extensions/dpms.h", &["xext", "Xext"]),
+    ("X11/extensions/shape.h", &["xext", "Xext"]),
     ("X11/extensions/sync.h", &["xext", "Xext"]),
+    ("X11/extensions/Xdbe.h", &["xext", "Xext"]),
+    ("X11/extensions/XShm.h", &["xext", "Xext"]),
+    ("X11/extensions/XInput.h", &["xi", "Xi"]),
+    ("X11/extensions/XInput2.h", &["xi", "Xi"]),
+    ("X11/extensions/record.h", &["xtst", "Xtst"]),
+    ("X11/extensions/XTest.h", &["xtst", "Xtst"]),
+    ("X11/extensions/xf86vmode.h", &["xxf86vm", "Xxf86vm"]),
+    ("X11/extensions/Xvlib.h", &["xv", "Xv"]),
+    ("X11/Xaw/", &["xaw7", "Xaw"]),
     ("AL/", &["openal"]),
     ("CL/", &["OpenCL"]),
+    ("elfutils/", &["libdw", "dw"]),
     ("GLES2/", &["glesv2", "GLESv2"]),
     ("GLES3/", &["glesv2", "GLESv2"]),
     ("infiniband/", &["libibverbs", "ibverbs"]),
@@ -56,22 +73,35 @@ const UGLY_KNOWN_PROVIDERS: &[(&str, &[&str])] = &[
 pub(super) fn ugly_known_providers(include: &str) -> &'static [&'static str] {
     UGLY_KNOWN_PROVIDERS
         .iter()
-        .find(|(header, _)| {
-            *header == include || header.ends_with('/') && include.starts_with(header)
-        })
+        .find(|(header, _)| covers(header, include))
         .map_or(&[], |(_, names)| names)
 }
 
-/// Packages that share one header folder without saying which header belongs to
-/// which. Any of the headers can need all of them. This is a workaround too,
-/// explained in the same document.
-const UGLY_COMPANIONS: &[(&str, &[&str])] = &[("icu-i18n", &["icu-io", "icu-i18n", "icu-uc"])];
+fn covers(header: &str, include: &str) -> bool {
+    header == include || header.ends_with('/') && include.starts_with(header)
+}
 
-pub(super) fn ugly_companions(package: &str) -> &'static [&'static str] {
+/// Headers that can need more than the package that supplies them, with that
+/// package and the others. This is a workaround too, explained in the same
+/// document.
+const UGLY_COMPANIONS: &[(&str, &str, &[&str])] = &[
+    ("H5Cpp.h", "hdf5", &["hdf5_cpp"]),
+    ("pcre2.h", "libpcre2-8", &["libpcre2-16", "libpcre2-32"]),
+    ("CL/", "cuda", &["OpenCL"]),
+    ("unicode/", "icu-i18n", &["icu-io", "icu-uc"]),
+];
+
+/// `package` can carry a version or variant, as in cuda-12.4 and hdf5-serial.
+pub(super) fn ugly_companions(include: &str, package: &str) -> &'static [&'static str] {
     UGLY_COMPANIONS
         .iter()
-        .find(|(name, _)| *name == package)
-        .map_or(&[], |(_, names)| names)
+        .find(|(header, name, _)| {
+            covers(header, include)
+                && package
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+        })
+        .map_or(&[], |(_, _, names)| names)
 }
 
 /// Folders that several projects install into. The rest of the path names the
@@ -203,7 +233,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("docs/header-providers.md lacks {header}"));
             assert!(row.contains(&format!("`{}`", names[0])), "{row}");
         }
-        for name in UGLY_COMPANIONS.iter().flat_map(|(_, names)| *names) {
+        for name in UGLY_COMPANIONS.iter().flat_map(|(_, _, names)| *names) {
             assert!(guide.contains(&format!("`{name}`")), "{name}");
         }
         for line in guide.lines().filter(|line| line.starts_with("| `")) {

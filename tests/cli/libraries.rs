@@ -1002,6 +1002,16 @@ fn headers_lead_to_packages_with_other_names() {
         ("brotli/decode.h", Some("libbrotlidec")),
         ("hidapi/hidapi.h", Some("hidapi-hidraw")),
         ("X11/xpm.h", Some("xpm")),
+        ("X11/extensions/XShm.h", Some("xext")),
+        ("X11/Xaw/Form.h", Some("xaw7")),
+        ("pcre2.h", Some("libpcre2-8")),
+        // The include folder of a package with another name holds this one.
+        ("mysql/mysql.h", Some("mysqlclient")),
+        ("python3.14/Python.h", Some("python-3.14-embed")),
+        // Several packages share a folder.
+        ("samba-4.0/libsmbclient.h", Some("smbclient")),
+        // A header-only package's folder can be used by others.
+        ("eigen3/Eigen/Core", Some("eigen3")),
         ("SDL2/SDL_image.h", Some("SDL2_image")),
         // The package's own include folder names the library.
         ("SDL_image.h", Some("SDL2_image")),
@@ -1053,16 +1063,28 @@ fn headers_lead_to_packages_with_other_names() {
         "libnamed",
         "fmt",
         "mount",
+        "xext",
+        "xaw7",
+        "libpcre2-8",
+        "libpcre2-32",
+        "mysqlclient",
+        "ldb",
+        "smbclient",
+        "eigen3",
+        "ceres",
     ] {
         let folder = match package {
+            "mysqlclient" => "/mysql",
+            "ldb" | "smbclient" => "/samba-4.0",
+            "eigen3" | "ceres" => "/eigen3",
             "sdl2" | "SDL2_image" | "SDL2_ttf" => "/SDL2",
             "python-3.14" | "python-3.14-embed" => "/python3.14",
             _ => "",
         };
-        // These describe the service manager, and extension modules that leave
-        // Python out. Neither links a library.
+        // These describe the service manager, extension modules that leave
+        // Python out, and a header-only library.
         let libs = match package {
-            "systemd" | "python-3.14" => String::new(),
+            "systemd" | "python-3.14" | "eigen3" => String::new(),
             _ => format!("-l{package}"),
         };
         p.write(

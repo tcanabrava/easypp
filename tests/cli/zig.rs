@@ -234,6 +234,25 @@ fn zig_cross_builds_link_libraries_included_for_the_target() {
     );
     for triple in ["x86_64-windows-gnu", "aarch64-macos"] {
         zig_run(&p, &["build", "--target", triple], "zig cc", "zig c++");
+        // An installed qemu-aarch64 cannot run these either.
+        let out = Command::new(easypp())
+            .args(["run", "--target", triple])
+            .current_dir(&p.dir)
+            .env("CC", "zig cc")
+            .env("CXX", "zig c++")
+            .output()
+            .unwrap();
+        let system = if triple.contains("windows") {
+            "Windows"
+        } else {
+            "macOS"
+        };
+        assert!(
+            !out.status.success()
+                && text(&out).contains(&format!("Copy the program to {system} to run it.")),
+            "{}",
+            text(&out)
+        );
     }
 }
 

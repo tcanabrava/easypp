@@ -63,6 +63,13 @@ fn excluded_platform_components_do_not_enter_discovery_or_the_build() {
     );
     p.ok(&["info", "--check"]);
     p.ok(&["build"]);
+    let config = std::fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
+    p.write("easypp.conf", r#"exclude = ["src/bin/client.c"]"#);
+    assert!(
+        p.fails(&["run"])
+            .contains("exclude in easypp.conf leaves out the programs in src/bin")
+    );
+    p.write("easypp.conf", &config);
     assert!(
         p.fails(&["build", "--board", "skipped"])
             .contains("excluded")

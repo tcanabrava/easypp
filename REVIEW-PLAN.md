@@ -120,10 +120,17 @@ for stable behavior.
   the folder behind a symbolic link. Headers that say nothing about their library are in
   a table of workarounds, and a [guide](docs/header-providers.md) lists what each library
   could change. ICU programs failed to link because only one of its three libraries was
-  used. Rarely included headers without a matching name still need
+  used. The same comparison on Ubuntu 24.04, and linking a real call from each of 145
+  common headers there and on Arch, exposed more: MySQL, PCRE2, elfutils, Xaw, HDF5 for C++
+  and X11's shared memory, input and test extensions. A package's own include folder
+  now identifies its headers. Rarely included headers without a matching name still need
   `EASYPP_HEADER_PROVIDERS`, which used to reject every package whose headers are in
   `/usr/include`.
   `<stacktrace>` links GCC's separate library. See the [regressions](tests/cli/libraries.rs).
+- [x] **LOW · Unclear run errors.** `easypp run` for a Windows or macOS target handed the
+  program to QEMU, which cannot run it, or asked for QEMU to be installed. When `exclude`
+  left out every program, the error said that there were none. Both now
+  [say](crates/core/src/cross.rs) what is wrong.
 - [x] **HIGH · Archive ownership.** `easypp package`, merged in pull request 28,
   recorded the builder's account in `.tar.zst` files and its umask in every format.
   Extracting one as root could hand `/usr` to an ordinary user or close it to

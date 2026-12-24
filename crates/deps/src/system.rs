@@ -639,13 +639,37 @@ impl System {
                 return (None, "compiler builtin header");
             }
             let names = self.names_from_path(include, dir);
-            if let Some(pkg) = self.package_named_like(include, &names) {
-                return (
-                    Some(pkg),
-                    "header is in compiler search paths; provider matches its name",
-                );
+            let named = self.package_named_like(include, &names);
+            let named_rule = "header is in compiler search paths; provider matches its name";
+            if named.as_ref().is_some_and(|dep| self.links_libraries(dep)) {
+                return (named, named_rule);
+            }
+            let owner = self.package_with_folder(include, dir);
+            let owner_rule = "header is in the include folder of this package";
+            if let Some(SysDep::Pkg(name)) = &named {
+                // python-3.14 links nothing, but python-3.14-embed does. An
+                // unrelated owner may only use a header-only library's folder.
+                let related = owner.filter(|owner| {
+                    matches!(owner, SysDep::Pkg(owner)
+                        if normalize(owner).starts_with(&normalize(name)))
+                });
+                return if related.is_some() {
+                    (related, owner_rule)
+                } else {
+                    (named, named_rule)
+                };
             }
             let provider = self.infer_library(include, dir, &names);
+            let linked_component = matches!(
+                provider,
+                Some(SysDep::Component {
+                    library: Some(_),
+                    ..
+                })
+            );
+            if !linked_component && owner.is_some() {
+                return (owner, owner_rule);
+            }
             if !matches!(provider, Some(SysDep::Lib { .. }))
                 && let Some(package) = self.package_like_folder(include, dir)
             {
@@ -688,21 +712,30 @@ impl System {
         (provider, rule)
     }
 
-    /// `dep`, with the packages that its headers cannot be told apart from.
-    pub fn with_companions(&self, dep: &SysDep) -> Vec<SysDep> {
-        let names = match dep {
-            SysDep::Pkg(name) => ugly_companions(name),
-            _ => &[],
-        };
-        let installed = names
-            .iter()
-            .filter(|name| self.by_exact_name.contains_key(**name))
-            .map(|name| SysDep::Pkg((*name).to_owned()));
-        if names.is_empty() {
-            vec![dep.clone()]
-        } else {
-            installed.collect()
+    /// `dep`, after the other libraries that a program using `include` can need.
+    pub fn with_companions(&self, include: &str, dep: &SysDep) -> Vec<SysDep> {
+        let mut all = Vec::new();
+        if let SysDep::Pkg(package) = dep
+            && pinned_provider(include).is_none()
+        {
+            let flags = &self.snapshot.packages[self.by_exact_name[package]].libs;
+            all.extend(ugly_companions(include, package).iter().filter_map(|name| {
+                if self.by_exact_name.contains_key(*name) {
+                    return Some(SysDep::Pkg((*name).to_owned()));
+                }
+                let dir = flag_dirs(flags, "-L")
+                    .chain(self.snapshot.lib_dirs.iter().map(PathBuf::as_path))
+                    .find(|dir| has_library(dir, name))?;
+                let default = self.snapshot.default_lib_dirs.iter().any(|d| d == dir);
+                Some(SysDep::Lib {
+                    name: (*name).to_owned(),
+                    dir: (!default).then(|| dir.to_owned()),
+                    include_dir: None,
+                })
+            }));
         }
+        all.push(dep.clone());
+        all
     }
 
     /// For a program without main(): a test framework's variant that provides
@@ -788,20 +821,21 @@ impl System {
             })
     }
 
+    fn links_libraries(&self, dep: &SysDep) -> bool {
+        matches!(dep, SysDep::Pkg(name)
+            if !self.snapshot.packages[self.by_exact_name[name]].declared_libraries.is_empty())
+    }
+
     /// `name` or `lib<name>`. When both exist, one can be only for tools, as
     /// systemd.pc is next to libsystemd.pc.
     fn package_with_libraries(&self, name: &str) -> Option<SysDep> {
-        let links = |dep: &SysDep| {
-            matches!(dep, SysDep::Pkg(name)
-                if !self.snapshot.packages[self.by_exact_name[name]].declared_libraries.is_empty())
-        };
         let plain = self.package(name);
-        if plain.as_ref().is_some_and(links) {
+        if plain.as_ref().is_some_and(|dep| self.links_libraries(dep)) {
             return plain;
         }
         let library = self.package(&format!("lib{name}"));
         match plain {
-            Some(_) => library.filter(links).or(plain),
+            Some(_) => library.filter(|dep| self.links_libraries(dep)).or(plain),
             None => library,
         }
     }
@@ -820,6 +854,41 @@ impl System {
             .filter_map(|(name, index)| Some((length(name)?, *index)))
             .max_by_key(|&(length, index)| (length, std::cmp::Reverse(index)))
             .map(|(_, index)| SysDep::Pkg(self.snapshot.packages[index].name.clone()))
+    }
+
+    /// The package whose own include folder holds the header, as mysqlclient's
+    /// /usr/include/mysql does for <mysql/mysql.h>.
+    fn package_with_folder(&self, include: &str, include_dir: &Path) -> Option<SysDep> {
+        let path = include_dir.join(include);
+        let folders = |package: &'_ Package| {
+            package
+                .include_dirs
+                .iter()
+                .filter(|dir| dir.as_path() != include_dir && dir.starts_with(include_dir))
+                .filter(|dir| path.starts_with(dir))
+                .max_by_key(|dir| dir.components().count())
+                .cloned()
+        };
+        let matches: Vec<_> = self
+            .snapshot
+            .packages
+            .iter()
+            .filter(|package| !package.declared_libraries.is_empty())
+            .filter(|package| !crate::qt::is_unsupported_package(&package.name))
+            .filter_map(|package| Some((package, folders(package)?)))
+            .collect();
+        let deepest = matches
+            .iter()
+            .map(|(_, dir)| dir)
+            .max_by_key(|dir| dir.components().count())?;
+        let rest = path.strip_prefix(deepest).ok()?.to_str()?;
+        matches
+            .iter()
+            .filter(|(_, dir)| dir == deepest)
+            .min_by(|(a, x), (b, y)| {
+                compare_header_matches(rest, &(*a, x.as_path()), &(*b, y.as_path()))
+            })
+            .map(|(package, _)| SysDep::Pkg(package.name.clone()))
     }
 
     /// The package for a header's folder when the names differ by an API
@@ -1218,12 +1287,16 @@ fn compare_header_matches(
             // is for extension modules and links nothing.
             let rank = |package: &Package, dir: &Path| {
                 let folder = dir.file_name().and_then(|name| name.to_str());
-                let names = names(&format!("{}/{include}", folder.unwrap_or_default()));
+                let mut names = names(&format!("{}/{include}", folder.unwrap_or_default()));
+                // <libsmbclient.h> shares a folder with other Samba libraries.
+                names.extend(header_names::names(include));
                 let links = !package.declared_libraries.is_empty();
                 let package = normalize(&package.name);
                 let matches = names.iter().enumerate().filter_map(|(position, name)| {
                     let name = normalize(name);
-                    let detail = match (package == name, links) {
+                    let bare = |name: &str| name.strip_prefix("lib").map(str::to_owned);
+                    let same = package == name || bare(&name).is_some_and(|name| package == name);
+                    let detail = match (same, links) {
                         (true, true) => 0,
                         (false, true) if package.starts_with(&name) => 1,
                         (true, false) => 2,
