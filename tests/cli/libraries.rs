@@ -1233,3 +1233,86 @@ fn a_pin_links_a_library_whose_header_the_compiler_already_finds() {
     assert!(!build("").contains(" -lm"));
     assert!(build(r#"{"oddly_named.h":"provider"}"#).contains(" -lm"));
 }
+
+/// Links a real call after nothing but an `#include`, for the libraries that
+/// happen to be installed. The names of these headers, packages and linker
+/// inputs differ in many ways, so each row covers a different path.
+#[test]
+fn common_system_headers_link_a_real_call() {
+    const CALLS: &[(&str, &str)] = &[
+        ("X11/Xauth.h", "XauFileName() != 0"),
+        ("X11/Xcursor/Xcursor.h", "XcursorImageCreate(1, 1) != 0"),
+        ("X11/Xlib.h", "XOpenDisplay(0) != 0"),
+        ("X11/extensions/Xrandr.h", "XRRQueryExtension(0, 0, 0)"),
+        ("archive.h", "archive_version_number()"),
+        ("bzlib.h", "BZ2_bzlibVersion() != 0"),
+        ("cairo/cairo.h", "cairo_version()"),
+        ("curl/curl.h", "curl_version() != 0"),
+        ("curses.h", "initscr() != 0"),
+        ("dlfcn.h", "dlopen(0, RTLD_NOW) != 0"),
+        ("event2/event.h", "event_get_version() != 0"),
+        ("expat.h", "XML_ExpatVersion() != 0"),
+        ("ffi.h", "ffi_prep_cif(0, FFI_DEFAULT_ABI, 0, 0, 0)"),
+        ("fftw3.h", "fftw_malloc(1) != 0"),
+        ("fontconfig/fontconfig.h", "FcGetVersion()"),
+        ("gmp.h", "mp_set_memory_functions(0, 0, 0), 0"),
+        ("hdf5.h", "H5open()"),
+        ("jpeglib.h", "jpeg_std_error(0) != 0"),
+        ("libelf.h", "(int)elf_version(EV_CURRENT)"),
+        ("lz4.h", "LZ4_versionNumber()"),
+        ("lz4frame.h", "(int)LZ4F_getVersion()"),
+        ("lzma.h", "(int)lzma_version_number()"),
+        ("math.h", "(int)tgamma(argc)"),
+        ("mpfr.h", "mpfr_get_version() != 0"),
+        ("openssl/evp.h", "EVP_MD_CTX_new() != 0"),
+        ("openssl/ssl.h", "TLS_method() != 0"),
+        ("png.h", "png_access_version_number() != 0"),
+        ("pthread.h", "pthread_equal(pthread_self(), pthread_self())"),
+        ("readline/readline.h", "readline(0) != 0"),
+        ("sqlite3.h", "sqlite3_libversion_number()"),
+        ("sys/acl.h", "acl_init(1) != 0"),
+        ("sys/capability.h", "cap_get_proc() != 0"),
+        ("tiffio.h", "TIFFGetVersion() != 0"),
+        ("unicode/uversion.h", "u_getVersion(0), 0"),
+        ("uuid/uuid.h", "uuid_generate(0), 0"),
+        ("xcb/xcb.h", "xcb_generate_id(0) != 0"),
+        ("xxhash.h", "(int)XXH_versionNumber()"),
+        ("zlib.h", "zlibVersion() != 0"),
+        ("zstd.h", "(int)ZSTD_versionNumber()"),
+    ];
+    // Compile each header first, because one can be present but incomplete.
+    let p = Project::temporary("common-headers");
+    let mut linked = Vec::new();
+    for (index, (header, call)) in CALLS.iter().enumerate() {
+        // Several of these headers use FILE or size_t without including them.
+        let program = format!(
+            "#include <stddef.h>\n#include <stdio.h>\n#include <{header}>\n\
+             int main(int argc, char **argv) {{ (void)argc; (void)argv; return {call}; }}\n"
+        );
+        let path = format!("src/bin/call{index}.c");
+        p.write(&path, &program);
+        let compiled = Command::new("clang")
+            .args(["-std=c2x", "-fsyntax-only", &path])
+            .current_dir(&p.dir)
+            .output()
+            .unwrap();
+        if compiled.status.success() {
+            linked.push(format!("call{index} <{header}>"));
+        } else {
+            note(&format!("<{header}> is unavailable"));
+            p.remove(&path);
+        }
+    }
+    assert!(linked.iter().any(|name| name.contains("<math.h>")));
+    let out = p.run(&["build", "--release", "--no-provision"]);
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        linked.join("\n"),
+        text(&out)
+    );
+    for name in &linked {
+        let name = name.split(' ').next().unwrap();
+        assert!(p.exists(&format!("build/release/bin/{name}")), "{name}");
+    }
+}

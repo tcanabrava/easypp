@@ -127,6 +127,7 @@ for stable behavior.
   `EASYPP_HEADER_PROVIDERS`, which used to reject every package whose headers are in
   `/usr/include`.
   `<stacktrace>` links GCC's separate library. See the [regressions](tests/cli/libraries.rs).
+  One of them links a real call from each of 39 common headers when it is installed.
 - [x] **LOW · Unclear run errors.** `easypp run` for a Windows or macOS target handed the
   program to QEMU, which cannot run it, or asked for QEMU to be installed. When `exclude`
   left out every program, the error said that there were none. Both now
