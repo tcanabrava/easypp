@@ -143,7 +143,7 @@ different host.
 | HIGH | Toolchain discovery | The module scanner and compiler test wrappers share executable lookup. The tests exercise non-executable files and compiler-named cache symlinks. Keep package resolution generic and use binary identities where available. |
 | MEDIUM | First use and automation | Completion generation works without a valid project environment. Option parsing still accepts the same command lines. Linux checks covered the starter project, grading, staged static and shared consumers, and a cached Conan install. |
 | INFO | Documentation and CI | Both MrDocs extraction tests ran with release 2026.11.10. The local ReFrame tests passed with 4.11.1. The documentation and ReFrame jobs remain separate from the main build. |
-| Pending | Distribution and portability | Repeat the classroom pilot and fresh-cache checks on the actual archive. Qualify Windows and macOS on their own hosts. Linux fixture tests cannot qualify MSVC or Apple Clang. |
+| Pending | Distribution and portability | Repeat the classroom pilot and fresh-cache checks on the actual archive. Qualify Windows and macOS on their own hosts. Linux fixture tests cannot qualify native MSVC or Apple Clang. |
 
 A provider can omit ABI metadata, an application can choose macros unknown to
 the producer, and a runtime loader can select a different binary. The checks

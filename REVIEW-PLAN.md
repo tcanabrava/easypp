@@ -33,7 +33,8 @@ for stable behavior.
   Windows Server 2022 passed 8 folder and 7 native tests with MSYS2 UCRT64 GCC
   16.2.0 at `1618c6a`, and the same steps at `17b95b0`. The macOS job first exposed
   that `easypp info --check` always failed, because Apple's `ar` rejects
-  `--version`. `ba478f8` fixed it. MSVC remains unqualified for C++ projects.
+  `--version`. `ba478f8` fixed it. Native MSVC remains unqualified for C++
+  projects.
 - [x] **HIGH · Git transport.** The move from the Git CLI to `gix` in `94c724a`
   and `c1ad78e` ignored `http.sslCAInfo` and `http.proxy`, stopped after 30 seconds
   without a response, hid the cause of a failure and let `easypp deps install`

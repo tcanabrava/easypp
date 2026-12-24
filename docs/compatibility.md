@@ -11,6 +11,9 @@ after a fix and run the [release checks](releasing.md#preparing-a-release)
 on the final candidate. Record the commit and archive checksum alongside
 the results so a passing rehearsal can be traced to the binary tested.
 
+Windows MSVC cross-compilation was added during the freeze and is covered
+by the Windows MSVC CI job.
+
 ## Project layout
 
 | Path | Meaning |
@@ -111,6 +114,7 @@ for examples and report paths.
 | Prepared classroom builds | Record a reference report, reproduce it in a separate checkout with `--frozen`, and verify that changed inputs produce a failed comparison and readable test feedback |
 | Experimental `easypp package` | Archive contents, ownership and checksums in the Linux test suite. Its options and package contents may change after 1.0 |
 | Experimental macOS and Windows | Native CI smoke tests with the compiler and runner specified in the development guide |
+| Windows MSVC cross-compilation | The Windows MSVC CI job unpacks a checksum-pinned xwin SDK, builds the MSVC fixtures, and checks the produced PE headers |
 | HPC | Run discovery, build, and Slurm launch on Iris and Aion before making a stable support claim for HPC |
 
 ### HPC qualification results
