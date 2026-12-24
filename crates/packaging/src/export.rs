@@ -866,7 +866,8 @@ fn component_sources(
         quote_dirs: build
             .codegen
             .qt
-            .form_dirs()
+            .form_dirs
+            .iter()
             .map(|dir| build_source_body(project, dir))
             .collect(),
         ..Sources::default()

@@ -9,6 +9,7 @@ mod inputs;
 mod tools;
 
 pub use inputs::{Context, Inputs};
+pub(crate) use tools::find_tool;
 pub use tools::{Need, Tool, Tools};
 
 use std::ffi::OsStr;

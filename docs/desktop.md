@@ -16,8 +16,8 @@
   - [Document Qt Test slots](build.md#test-documentation) with `easypp doc --tests`.
     Run the tests separately with `easypp test`.
   - **uic**: `form.ui` gives `ui_form.h`, generated before anything compiles.
-    The headers of a form's widgets count as includes, so their libraries link
-    without further setup. In Designer's **Promote to** dialog, enter a header file
+    The headers that `ui_form.h` includes count as includes of the form, so the
+    libraries of its widgets link without further setup. In Designer's **Promote to** dialog, enter a header file
     relative to the form, `library/widget.h` for a widget of a project library,
     or the header of an installed library.
   - **rcc**: `res.qrc` gives `qrc_res.cpp`. For a library, the resources are

@@ -294,6 +294,13 @@ impl Discovery<'_> {
                     scan.external.insert(include.to_string());
                     continue;
                 };
+                if source.extension() == Some(OsStr::new("ui"))
+                    && search_here
+                    && let Some(dir) = source.parent()
+                    && dir.join(include).is_file()
+                {
+                    scan.form_dirs.insert(dir.to_owned());
+                }
                 let owner = self.owner(&header);
                 if public
                     && own_lib.is_some()
@@ -378,4 +385,6 @@ pub(super) struct Scan {
     /// One of its own files defines main().
     pub(super) defines_main: bool,
     pub(super) macro_sources: Vec<PathBuf>,
+    /// Folders of forms that name a header next to them.
+    pub(super) form_dirs: BTreeSet<PathBuf>,
 }

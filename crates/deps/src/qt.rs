@@ -13,7 +13,7 @@
 //! Generated files go to `build/<profile>/gen/<component>/`, which is on the
 //! include path of that component and of everything that uses it.
 
-use crate::codegen::{Context, Plan, Role, Stage, Step, Tool};
+use crate::codegen::{Context, Plan, Role, Stage, Step, Tool, find_tool};
 use crate::system::SysDep;
 use easypp_core::{
     cond::Platform,
@@ -29,7 +29,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 
 /// Qt tests run without a display and report Qt's own warnings. Without a
@@ -73,7 +73,7 @@ pub struct QtFiles {
     pub ui: Vec<PathBuf>,
     /// Folders of forms that name a header next to them. The header generated
     /// from such a form is elsewhere and still includes it by that name.
-    form_dirs: BTreeSet<PathBuf>,
+    pub form_dirs: BTreeSet<PathBuf>,
     pub qrc: Vec<PathBuf>,
     pub qml: Option<QmlResources>,
     sdk_metatypes: Vec<PathBuf>,
@@ -194,30 +194,11 @@ impl QtFiles {
         }
         moc.sort_unstable();
         moc.dedup();
-        let mut ui = with_ext("ui");
-        let mut form_dirs = BTreeSet::new();
-        ui.retain(|form| {
-            let Some(includes) = fs::read(form)
-                .ok()
-                .and_then(|bytes| form_includes(&String::from_utf8_lossy(&bytes)))
-            else {
-                return false;
-            };
-            let dir = form.parent().unwrap_or(Path::new(""));
-            let local = |token: &String| {
-                let (header, beside) = include_target(token);
-                beside && dir.join(header).is_file()
-            };
-            if includes.iter().any(local) {
-                form_dirs.insert(dir.to_owned());
-            }
-            true
-        });
         Ok(QtFiles {
             moc,
             included_moc,
-            ui,
-            form_dirs,
+            ui: with_ext("ui").into_iter().filter(|p| is_qt_ui(p)).collect(),
+            form_dirs: BTreeSet::new(),
             qrc,
             qml,
             sdk_metatypes: Vec::new(),
@@ -233,10 +214,6 @@ impl QtFiles {
             .iter()
             .filter(|path| Lang::of(path).is_none())
             .map(PathBuf::as_path)
-    }
-
-    pub fn form_dirs(&self) -> impl Iterator<Item = &Path> {
-        self.form_dirs.iter().map(PathBuf::as_path)
     }
 
     pub fn qml_header_dirs(&self) -> std::collections::BTreeSet<&Path> {
@@ -383,71 +360,32 @@ fn qml_module(base: &Path) -> Result<Option<QmlModule>, String> {
     }))
 }
 
-/// The headers that uic includes for a Qt Designer form, written as
-/// `easypp_core::source::include_tokens` writes them. None for other XML files,
-/// such as GTK's `.ui` files.
-pub fn form_includes(text: &str) -> Option<Vec<String>> {
-    let mut reader = Reader::from_str(text);
-    let mut open: Vec<String> = Vec::new();
-    let mut widgets = BTreeSet::new();
-    let mut custom = HashSet::new();
-    let mut includes = Vec::new();
-    let mut location = None;
-    let mut form = false;
-    // uic reports the errors of a broken form.
-    while let Ok(event) = reader.read_event() {
-        match &event {
-            Event::Start(tag) | Event::Empty(tag) => {
-                let name = tag.name().as_ref().to_owned();
-                if !form && name != "ui" {
-                    return None;
-                }
-                form = true;
-                let attribute = |name: &str| {
-                    let attribute = tag.try_get_attribute(name).ok()??;
-                    Some(attribute.value.into_owned())
-                };
-                if name == "widget" {
-                    widgets.extend(attribute("class"));
-                }
-                location = attribute("location");
-                if matches!(event, Event::Start(_)) {
-                    open.push(name);
-                }
-            }
-            Event::End(_) => {
-                open.pop();
-            }
-            Event::Text(text) => {
-                let text = text.trim();
-                let quote = match open.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                    ["ui", "customwidgets", "customwidget", "class"] => {
-                        custom.insert(text.to_owned());
-                        continue;
-                    }
-                    ["ui", "customwidgets", "customwidget", "header"] => '"',
-                    ["ui", "includes", "include"] => '<',
-                    _ => continue,
-                };
-                let quote = match location.as_deref() {
-                    Some("global") => '<',
-                    Some("local") => '"',
-                    _ => quote,
-                };
-                if !text.is_empty() {
-                    includes.push(format!("{quote}{text}"));
-                }
-            }
-            Event::Eof => break,
-            _ => {}
+fn is_qt_ui(path: &Path) -> bool {
+    let Ok(mut reader) = Reader::from_file(path) else {
+        return false;
+    };
+    let mut buffer = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buffer) {
+            Ok(Event::Start(root) | Event::Empty(root)) => return root.name().as_ref() == "ui",
+            Ok(Event::Eof) | Err(_) => return false,
+            _ => buffer.clear(),
         }
     }
-    // Every Qt widget has a header of the same name.
-    let qt = widgets
-        .iter()
-        .filter(|class| class.starts_with('Q') && !custom.contains(*class));
-    includes.extend(qt.map(|class| format!("<{class}")));
-    form.then_some(includes)
+}
+
+/// The header that uic generates for a Qt Designer form. Empty for other
+/// `.ui` files, such as GTK's. None if uic is missing or rejects the form,
+/// which the build reports when it runs uic itself.
+pub fn form_header(form: &Path) -> Option<String> {
+    static UIC: OnceLock<Option<PathBuf>> = OnceLock::new();
+    if !is_qt_ui(form) {
+        return Some(String::new());
+    }
+    let uic = UIC.get_or_init(|| find_tool(Tool::Uic)).as_ref()?;
+    let output = Command::new(uic).arg(form).output().ok()?;
+    let header = String::from_utf8_lossy(&output.stdout).into_owned();
+    output.status.success().then_some(header)
 }
 
 /// Only Qt 6 is supported.
@@ -858,44 +796,6 @@ fn resource_files(qrc: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn forms_list_the_headers_of_their_widgets() {
-        let form = r#"<?xml version="1.0"?>
-<ui version="4.0">
- <widget class="QWidget" name="Form">
-  <widget class="Line" name="line"/>
-  <widget class="QSvgWidget" name="image"/>
-  <widget class="QPlot" name="plot"/>
-  <widget class="Bare" name="bare"/>
- </widget>
- <customwidgets>
-  <customwidget><class>QPlot</class><header>plots/plot.h</header></customwidget>
-  <customwidget><class>Dial</class><header location="global">Dial</header></customwidget>
-  <customwidget><class>Bare</class><extends>QWidget</extends></customwidget>
- </customwidgets>
- <includes>
-  <include location="local">local.h</include>
-  <include>global.h</include>
- </includes>
- <resources><include location="icons.qrc"/></resources>
-</ui>"#;
-        assert_eq!(
-            form_includes(form).unwrap(),
-            [
-                "\"plots/plot.h",
-                "<Dial",
-                "\"local.h",
-                "<global.h",
-                "<QSvgWidget",
-                "<QWidget"
-            ]
-        );
-        assert_eq!(form_includes("<interface><object/></interface>"), None);
-        assert_eq!(form_includes("not XML"), None);
-        let broken = "<ui><widget class=\"QDial\"></ui>";
-        assert_eq!(form_includes(broken).unwrap(), ["<QDial"]);
-    }
 
     #[test]
     fn reads_missing_qml_import_diagnostics() {

@@ -193,9 +193,10 @@ for stable behavior.
   the error message. Running CMake for the few packages that need it is left for later.
 - [x] **HIGH · Widgets in Qt Designer forms.** Easypp never read the headers a form names. A
   promoted widget did not compile, and `QSvgWidget` or `QOpenGLWidget` did not link.
-  These headers now [count as includes](docs/desktop.md), and exported CMake projects
-  find forms in other folders. The help for a missing header now says where
-  the project has it. [Regression](tests/cli/desktop.rs).
+  These headers now [count as includes](docs/desktop.md), read from the header that
+  `uic` generates, and exported CMake projects find forms in other folders. The help
+  for a missing header now says where the project has it.
+  [Regression](tests/cli/desktop.rs).
 - [x] **LOW · Other Qt inputs.** Easypp did not accept `#include "private/moc_a.cpp"`, stopped
   when a second header had the same name but nothing for moc, and took a plugin's
   `daemon.json` for the header of its D-Bus adaptor.

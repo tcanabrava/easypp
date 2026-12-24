@@ -325,6 +325,11 @@ fn decode_path(text: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)))
 }
 
+/// The index has the includes of the header that uic generates for a form.
+fn is_form(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "ui")
+}
+
 impl IncludeIndex {
     pub(crate) fn presence_tests(&self, path: &Path) -> &[String] {
         self.entries
@@ -389,15 +394,17 @@ impl IncludeIndex {
         {
             return scan.includes.clone();
         }
-        let Ok(bytes) = fs::read(path) else {
+        let text = if is_form(path) {
+            easypp_deps::qt::form_header(path)
+        } else {
+            fs::read(path)
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        };
+        let Some(text) = text else {
             return Vec::new();
         };
-        let text = String::from_utf8_lossy(&bytes);
-        let includes = if path.extension().is_some_and(|ext| ext == "ui") {
-            easypp_deps::qt::form_includes(&text).unwrap_or_default()
-        } else {
-            easypp_core::source::include_tokens(&text, platform)
-        };
+        let includes = easypp_core::source::include_tokens(&text, platform);
         let scan = SourceScan {
             platform,
             includes: includes.clone(),
@@ -538,7 +545,7 @@ impl Cache {
     #[cfg(unix)]
     fn load(&mut self) -> Result<(), String> {
         // Bump when the tables or the saved source-scan results change.
-        const SCHEMA_VERSION: &str = "22"; // Forms list the headers of their widgets.
+        const SCHEMA_VERSION: &str = "23"; // Forms have the includes of their generated header.
 
         self.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
         if self.meta("schema")?.as_deref() != Some(SCHEMA_VERSION) {
@@ -628,8 +635,13 @@ impl Cache {
         })
     }
 
+    /// Call this after [`Self::system`]: an update of Qt can change what uic writes.
     pub fn take_index(&mut self) -> IncludeIndex {
-        std::mem::take(&mut self.index)
+        let mut index = std::mem::take(&mut self.index);
+        if self.redetected {
+            index.entries.retain(|path, _| !is_form(path));
+        }
+        index
     }
 
     /// Writes back what this run learned, in one transaction. Does nothing

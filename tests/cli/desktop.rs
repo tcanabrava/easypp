@@ -1011,6 +1011,27 @@ fn qt_forms_find_the_headers_of_their_widgets() {
         missing.contains("'lamp.h' is at src/bin/app/forms/parts/lamp.h; write its path relative"),
         "{missing}"
     );
+    // uic guesses <gauge.h> for a widget whose header the form does not name.
+    let gauge = "#pragma once\n#include <QWidget>\nstruct Gauge : QWidget {\n    using QWidget::QWidget;\n};\n";
+    let include = project.dir.join("sdk/include");
+    project
+        .write("sdk/include/gauge.h", gauge)
+        .write(
+            "sdk/pc/gauge.pc",
+            &format!(
+                "Name: gauge\nDescription: gauge\nVersion: 1\nCflags: -I{}\n",
+                include.display()
+            ),
+        )
+        .write(form, &text.replace("QOpenGLWidget", "Gauge"));
+    let output = Command::new(easypp())
+        .arg("build")
+        .current_dir(&project.dir)
+        .env("PKG_CONFIG_PATH", project.dir.join("sdk/pc"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", self::text(&output));
+
     project
         .write("src/libs/dial/parts/hand.h", &widget("Hand"))
         .write(form, &text.replace("parts/lamp.h", "hand.h"));

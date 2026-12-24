@@ -165,6 +165,11 @@ impl Tools {
     }
 }
 
+/// A tool that discovery itself needs, before it knows all inputs.
+pub(crate) fn find_tool(tool: Tool) -> Option<PathBuf> {
+    locate(tool, &mut None)
+}
+
 fn locate(tool: Tool, qt_dirs: &mut Option<Vec<PathBuf>>) -> Option<PathBuf> {
     let name = tool.name();
     match tool.lookup() {

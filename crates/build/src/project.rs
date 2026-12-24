@@ -534,7 +534,6 @@ fn discover(
         });
     };
 
-    let index = cache.as_mut().map(|c| c.take_index()).unwrap_or_default();
     let configured_includes = if opts.cross.is_none() {
         easypp_core::toolchain::preprocessor_include_dirs()
     } else {
@@ -544,6 +543,7 @@ fn discover(
         Some(c) => c.system(opts.cross.as_ref()),
         None => System::detect(opts.cross.as_ref()),
     };
+    let index = cache.as_mut().map(|c| c.take_index()).unwrap_or_default();
 
     let mut collect = |enabled, kind| {
         if enabled {
@@ -973,6 +973,7 @@ impl Discovery<'_> {
             &self.config.soap,
             self.opts.platform(),
         )?;
+        build.codegen.qt.form_dirs = scan.form_dirs;
         build.header_libraries = self.header_libraries(scan.external, name)?;
         let mut packages = build.codegen.packages(self.system)?;
         if crate::cuda::contains_sources(&build.sources) {
