@@ -1317,6 +1317,97 @@ fn common_system_headers_link_a_real_call() {
     }
 }
 
+/// Several packages can share one include folder, and their pkg-config files
+/// may name nothing but that folder or `/usr/include`. Only the functions in
+/// a header tell which of the libraries it needs.
+#[test]
+#[cfg(target_os = "linux")]
+fn headers_in_a_shared_folder_link_the_library_with_their_functions() {
+    const CALLS: &[(&str, &str, &str)] = &[
+        ("glib-object.h", "gobject-2.0", "g_object_unref(0), 0"),
+        ("gio/gio.h", "gio-2.0", "g_file_new_for_path(argv[0]) != 0"),
+        ("gmodule.h", "gmodule-2.0", "g_module_supported()"),
+        ("gst/gst.h", "gstreamer-1.0", "gst_is_initialized()"),
+        (
+            "gst/app/gstappsink.h",
+            "gstreamer-app-1.0",
+            "gst_app_sink_get_type() != 0",
+        ),
+        (
+            "gst/audio/audio.h",
+            "gstreamer-audio-1.0",
+            "gst_audio_info_new() != 0",
+        ),
+        (
+            "gst/pbutils/pbutils.h",
+            "gstreamer-pbutils-1.0",
+            "gst_pb_utils_init(), 0",
+        ),
+        (
+            "gst/video/video.h",
+            "gstreamer-video-1.0",
+            "gst_video_info_new() != 0",
+        ),
+        ("netlink/genl/genl.h", "libnl-genl-3.0", "genl_connect(0)"),
+        (
+            "netlink/route/link.h",
+            "libnl-route-3.0",
+            "rtnl_link_alloc() != 0",
+        ),
+        ("apr_base64.h", "apr-util-1", "apr_base64_encode_len(argc)"),
+        (
+            "hb-subset.h",
+            "harfbuzz-subset",
+            "hb_subset_input_create_or_fail() != 0",
+        ),
+        ("cholmod.h", "CHOLMOD", "cholmod_start(0)"),
+    ];
+    let p = Project::temporary("shared-folder-headers");
+    let mut linked = Vec::new();
+    for (index, (header, package, call)) in CALLS.iter().enumerate() {
+        let flags = Command::new("pkg-config")
+            .args(["--cflags", package])
+            .output()
+            .unwrap();
+        if !flags.status.success() {
+            note(&format!("{package} is unavailable"));
+            continue;
+        }
+        let path = format!("src/bin/call{index}.c");
+        p.write(
+            &path,
+            &format!(
+                "#include <{header}>\n\
+                 int main(int argc, char **argv) {{ (void)argc; (void)argv; return {call}; }}\n"
+            ),
+        );
+        // An installed package has to work. Otherwise the row itself is wrong.
+        let compiled = Command::new("cc")
+            .args(["-std=c2x", "-fsyntax-only", &path])
+            .args(String::from_utf8(flags.stdout).unwrap().split_whitespace())
+            .current_dir(&p.dir)
+            .output()
+            .unwrap();
+        assert!(compiled.status.success(), "{header}: {}", text(&compiled));
+        linked.push(format!("call{index} <{header}>"));
+    }
+    if linked.is_empty() {
+        note("no package with a shared include folder is installed");
+        return;
+    }
+    let out = p.run(&["build", "--release", "--no-provision"]);
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        linked.join("\n"),
+        text(&out)
+    );
+    for name in &linked {
+        let name = name.split(' ').next().unwrap();
+        assert!(p.exists(&format!("build/release/bin/{name}")), "{name}");
+    }
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn libraries_that_only_ship_a_cmake_package_are_found() {

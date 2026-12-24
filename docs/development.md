@@ -75,6 +75,10 @@ Ninja on `PATH`. Check the libraries with
 The two protoc plugins and `gdbus-codegen` reject `--version`, so the tests
 locate the executables and run them on sample inputs.
 
+One of the `libraries::` tests links real libraries that share an include
+folder, such as GStreamer, libnl and apr-util. It skips the packages that are
+not installed.
+
 To include the Windows zlib example on Linux, install the
 [MXE prerequisites](https://mxe.cc/#requirements) and point `MXE_ROOT` at a
 trusted checkout. For example, from the Easypp repository root, run

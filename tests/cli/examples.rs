@@ -326,6 +326,8 @@ fn examples_build_and_pass_their_tests() {
                 | "weather-report"
                 | "sensor-log"
                 | "thermostat"
+                | "text-video"
+                | "bus-counter"
         ) && example != example_path("hpc/cuda/life")
         {
             if have("clang-format") {

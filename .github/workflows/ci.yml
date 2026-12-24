@@ -80,6 +80,7 @@ jobs:
             zlib sdl2-compat gtk4 boost boost-libs qt6-base qt6-declarative qt6-shadertools qt6-tools qt6-wayland wayland gtest catch2 \
             libkdegames kcrash kdbusaddons kiconthemes vte4 fmt pcre2 python-pipx python-pillow \
             glib2-devel protobuf protobuf-c grpc gsoap kdsoap \
+            gst-plugins-base-libs libnl apr-util \
             aarch64-linux-gnu-gcc qemu-user arm-none-eabi-gcc qemu-system-arm linux-headers
           echo /opt/cuda/bin >> "$GITHUB_PATH"
           # The runner's kernel is not from Arch. The tests build modules without
@@ -111,7 +112,7 @@ jobs:
             llvm-ar llvm-lipo llvm-install-name-tool; do
             test -x "$(command -v "$tool")" || { echo "Missing required tool: $tool" >&2; exit 1; }
           done
-          pkg-config --print-errors --exists gio-2.0 protobuf libprotobuf-c grpc++ gsoap gsoap++ Qt6Core Qt6Test Qt6Widgets
+          pkg-config --print-errors --exists gio-2.0 gstreamer-app-1.0 gstreamer-video-1.0 libnl-route-3.0 apr-util-1 protobuf libprotobuf-c grpc++ gsoap gsoap++ Qt6Core Qt6Test Qt6Widgets
           qt_bin=$(pkg-config --variable=bindir Qt6Core)
           for tool in lconvert lrelease; do
             test -x "$qt_bin/$tool" || "$tool" --version || "$tool-qt6" --version
