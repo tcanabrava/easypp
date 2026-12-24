@@ -3,12 +3,17 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # Without a tag, build every archive but upload nothing.
+  pull_request:
+    paths: [.github/workflows/release.yml]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   create-release:
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -17,9 +22,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: taiki-e/create-gh-release-action@v1
+        with:
+          # Publish by hand once every archive is uploaded and checked.
+          draft: true
 
   upload-assets:
     needs: create-release
+    if: ${{ !failure() && !cancelled() }}
     strategy:
       matrix:
         include:
@@ -45,3 +54,5 @@ jobs:
           locked: true
           include: LICENSE
           checksum: sha256
+          dry-run: ${{ github.ref_type != 'tag' }}
+          dry-run-intended: true

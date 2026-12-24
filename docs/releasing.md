@@ -41,9 +41,23 @@ Local catalog tests use the sibling checkout or `EASYPP_EXAMPLES_DIR`.
 
 Once the candidate is ready, tag the commit with the workspace version, for
 example `v0.1.0`, and push the tag. The
-[Release workflow](../.github/workflows/release.yml) creates the GitHub
+[Release workflow](../.github/workflows/release.yml) creates a draft GitHub
 release, builds the archives and checksums for each platform, and uploads
-them to the release.
+them to the draft. Only maintainers can see it. Download the archives, check
+them, and then publish the release:
+
+```sh
+gh release download v0.1.0 --dir candidate
+(cd candidate && sha256sum --check ./*.sha256)
+gh release edit v0.1.0 --draft=false
+```
+
+If a build fails, the draft stays unpublished. Rerun the failed job, or fix the
+problem and delete the draft and its tag before trying again.
+
+To rehearse the builds without a tag, start the workflow by hand from the
+Actions page. It builds every archive and uploads nothing. Pull requests that
+change the workflow do the same.
 
 To test a candidate locally on x86-64 Linux, build the binary, put it on
 `PATH` and run the installed smoke checks:

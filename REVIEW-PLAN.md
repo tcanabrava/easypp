@@ -188,11 +188,18 @@ for stable behavior.
   installed student and Conan checks and both visibility backends passed on Linux.
   The x86-64 and ARM64 musl binaries built in the `cross` 0.2.5 images. The
   [release workflow](.github/workflows/release.yml) has not run since the change.
+- [ ] **HIGH · Release published before its archives.** The workflow created a public
+  release before building anything, so one failed build would leave downloads missing,
+  and no archive could be checked first. It also ran only for a version tag, so its
+  current form was never tried. Releases now start as drafts, and pull requests that
+  change the workflow build all four archives without uploading them. The
+  [Linux builds](docs/1.0-plan.md#release-build-rehearsal-on-december-24-2026) passed
+  locally. macOS and Windows are pending a hosted run.
 
 ## Qualify the Linux x86-64 candidate
 
-The [latest rehearsal](docs/1.0-plan.md#linux-development-rehearsal-on-december-23-2026)
-passed on Arch Linux and Ubuntu 24.04 with a development archive from `0bbc31f`.
+The [latest rehearsal](docs/1.0-plan.md#release-build-rehearsal-on-december-24-2026)
+passed on Arch Linux and Ubuntu 24.04 with a development archive from `af6428b`.
 Use the [current release procedure](docs/releasing.md) and record the exact
 artifact in the [candidate record](docs/1.0-plan.md#candidate-record).
 
