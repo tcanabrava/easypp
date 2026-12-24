@@ -237,6 +237,48 @@ fn generated_options(w: &mut String, source: &Path, flags: &[&str]) {
     );
 }
 
+/// The flags of the compile rules for a source, escaped for CMake. Easypp
+/// compiles in the project root and CMake in its build folder, so relative
+/// paths need the root in front.
+fn rule_options(project: &Project, source: &Path) -> Vec<String> {
+    const FOLDERS: [&str; 5] = ["-I", "-isystem", "-iquote", "-idirafter", "-F"];
+    const FILES: [&str; 2] = ["-include", "-imacros"];
+    // `=` and `$SYSROOT` stand for the compiler's system root.
+    let folder = |dir: &str| match dir {
+        "" => String::new(),
+        dir if dir.starts_with(['=', '$']) => quoted_body(dir),
+        dir => project_path_body(Path::new(dir)),
+    };
+    // The compiler searches the include folders for other names.
+    let file = |name: &str| {
+        if project.root.join(name).is_file() {
+            project_path_body(Path::new(name))
+        } else {
+            quoted_body(name)
+        }
+    };
+    let mut flags = project.compile_options(source);
+    let mut out = Vec::new();
+    while let Some(flag) = flags.next() {
+        let flag = flag.as_str();
+        if FILES.contains(&flag) {
+            out.push(flag.to_owned());
+            out.extend(flags.next().map(|name| file(name)));
+        } else if FOLDERS.contains(&flag) {
+            out.push(flag.to_owned());
+            out.extend(flags.next().map(|dir| folder(dir)));
+        } else if let Some((option, dir)) = FOLDERS
+            .iter()
+            .find_map(|option| Some((option, flag.strip_prefix(option)?)))
+        {
+            out.push(format!("{option}{}", folder(dir)));
+        } else {
+            out.push(quoted_body(flag));
+        }
+    }
+    out
+}
+
 /// Target names that every CMake project rejects.
 const CMAKE_TARGETS: &[&str] = &[
     "all",
@@ -944,8 +986,7 @@ fn component_sources(
     let inputs = &build.codegen;
     for src in &build.sources {
         let path = source_path(project, dir, src);
-        let flags = list(project.compile_options(src).map(|flag| quoted(flag)));
-        source_options(w, &path, flags);
+        source_options(w, &path, cmake_arguments(rule_options(project, src)));
         if Lang::unrecognized_cpp(src) {
             let _ = writeln!(w, "set_property(SOURCE {path} PROPERTY LANGUAGE CXX)");
         }
@@ -1260,10 +1301,11 @@ fn grammar_sources(
         } else {
             emit_command(w, &step);
         }
+        let rules = rule_options(project, &input.path);
         let flags: Vec<_> = grammar::flags(input.lang)
             .iter()
             .copied()
-            .chain(project.compile_options(&input.path).map(String::as_str))
+            .chain(rules.iter().map(String::as_str))
             .collect();
         generated_options(w, &step.output, &flags);
         sources.files.extend(outputs());
