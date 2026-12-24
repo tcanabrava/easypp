@@ -573,6 +573,9 @@ impl System {
                 return (Some(SysDep::Pkg(name)), "version-matched Qt private header");
             }
         }
+        if let Some(dep) = self.unqualified_qt_private(include) {
+            return (Some(dep), "version-matched Qt private header");
+        }
         if let Some(dep) = self.qt_module(include) {
             return (Some(dep), "Qt module name");
         }
@@ -767,6 +770,24 @@ impl System {
             ],
             _ => vec![dep.clone()],
         }
+    }
+
+    /// `<private/qaction_p.h>` and `<qpa/qplatformwindow.h>` leave out the module,
+    /// as KDE Frameworks do. Some extensions reuse a name from a base module,
+    /// whose own name is shorter: Gui and 3DInput, Core and 3DAnimation.
+    fn unqualified_qt_private(&self, include: &str) -> Option<SysDep> {
+        let (folder, _) = include.split_once('/')?;
+        if !matches!(folder, "private" | "qpa" | "rhi") {
+            return None;
+        }
+        self.snapshot
+            .packages
+            .iter()
+            .filter(|package| crate::qt::private_module(&package.name).is_some())
+            .filter(|package| package.has_header(include))
+            .map(|package| &package.name)
+            .min_by_key(|name| (name.len(), *name))
+            .map(|name| SysDep::Pkg(name.clone()))
     }
 
     /// `<QtWidgets/QPushButton>` or `<QtWidgets>` -> Qt6Widgets.

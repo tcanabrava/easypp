@@ -339,9 +339,11 @@ fn qt_private_package(public: &Package, version: &str) -> Option<Package> {
         .iter()
         .find(|dir| dir.ends_with(&include))?;
     let private = qt_private_dir(dir, OsStr::new(version))?;
+    // The second folder serves includes without the module name.
+    let unqualified = private.join(&include);
     Some(Package {
         name: format!("Qt6::{module}Private"),
-        include_dirs: vec![private],
+        include_dirs: vec![private, unqualified],
         cflags: Vec::new(),
         libs: Vec::new(),
         declared_libraries: public.declared_libraries.clone(),
@@ -699,5 +701,51 @@ mod tests {
                 .link_flags(&[dependency])
                 .contains(&"-lQt6Gui".into())
         );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn resolves_qt_private_headers_without_a_module_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = "6.12.1";
+        let mut packages = Vec::new();
+        for (module, headers) in [
+            ("3DInput", vec!["private/qaction_p.h"]),
+            ("Gui", vec!["private/qaction_p.h", "qpa/qplatformwindow.h"]),
+        ] {
+            let include = dir.path().join(format!("Qt{module}"));
+            let unqualified = include.join(version).join(format!("Qt{module}"));
+            for header in headers {
+                let path = unqualified.join(header);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, "").unwrap();
+            }
+            let public = Package {
+                name: format!("Qt6{module}"),
+                include_dirs: vec![include.clone()],
+                cflags: vec![format!("-I{}", include.display())],
+                libs: vec![format!("-lQt6{module}")],
+                declared_libraries: vec![format!("Qt6{module}")],
+            };
+            packages.push(qt_private_package(&public, version).unwrap());
+            packages.push(public);
+        }
+        let system = Snapshot {
+            packages,
+            ..Default::default()
+        }
+        .into_system();
+        for header in ["private/qaction_p.h", "qpa/qplatformwindow.h"] {
+            let dependency = system.resolve(header).unwrap();
+            assert_eq!(dependency.label(), "Qt6::GuiPrivate");
+            assert!(system.has_header(header));
+            let unqualified = dir.path().join("QtGui").join(version).join("QtGui");
+            assert!(
+                system
+                    .compile_flags(&[dependency].into())
+                    .contains(&unqualified.to_string_lossy().into_owned())
+            );
+        }
+        assert!(system.resolve("private/missing_p.h").is_none());
     }
 }
