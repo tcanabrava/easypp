@@ -15,6 +15,7 @@
 //! the linker drops unnecessary shared libraries with `--as-needed`.
 
 mod discovery;
+mod exports;
 mod header_names;
 mod scripts;
 
@@ -214,6 +215,7 @@ pub struct System {
     pkg_flags: RefCell<HashMap<String, Flags>>,
     component_flags: RefCell<HashMap<String, Vec<String>>>,
     component_packages: RefCell<HashMap<(PathBuf, String), Option<String>>>,
+    exports: RefCell<HashMap<PathBuf, exports::Names>>,
 }
 
 /// Conventional library directories next to an SDK's include directory,
@@ -232,6 +234,10 @@ pub fn sdk_library_dirs<'a>(
 }
 
 fn has_library(dir: &Path, name: &str) -> bool {
+    library_file(dir, name).is_some()
+}
+
+fn library_file(dir: &Path, name: &str) -> Option<PathBuf> {
     let suffixes: &[&str] = if cfg!(target_os = "macos") {
         &["dylib", "a"]
     } else if cfg!(windows) {
@@ -239,10 +245,16 @@ fn has_library(dir: &Path, name: &str) -> bool {
     } else {
         &["so", "a"]
     };
-    suffixes.iter().any(|ext| {
-        dir.join(format!("lib{name}.{ext}")).is_file()
-            || (cfg!(windows) && dir.join(format!("{name}.{ext}")).is_file())
-    })
+    let prefixes: &[&str] = if cfg!(windows) {
+        &["lib", ""]
+    } else {
+        &["lib"]
+    };
+    suffixes
+        .iter()
+        .flat_map(|ext| prefixes.iter().map(move |lib| (lib, ext)))
+        .map(|(lib, ext)| dir.join(format!("{lib}{name}.{ext}")))
+        .find(|path| path.is_file())
 }
 
 /// The null-terminated names in the symbol index of a static archive.
@@ -343,6 +355,7 @@ impl System {
             resolved: RefCell::new(resolved),
             pkg_flags: RefCell::new(pkg_flags),
             component_flags: RefCell::new(HashMap::new()),
+            exports: RefCell::default(),
             component_packages: RefCell::default(),
         }
     }
@@ -437,6 +450,11 @@ impl System {
     pub fn is_system_header(&self, include: &str) -> bool {
         self.compiler_header_dir(include)
             .is_some_and(|dir| !self.snapshot.builtin_dirs.contains(dir))
+    }
+
+    /// Whether the compiler finds the header without any flags.
+    pub fn has_compiler_header(&self, include: &str) -> bool {
+        self.compiler_header_dir(include).is_some()
     }
 
     /// Check whether the current compiler and dependency resolver can use a header.
@@ -788,11 +806,16 @@ impl System {
         // name (gtk4 over gtk4-x11, which share gtk-4.0).
         let provider = header_matches(&self.snapshot.packages, include)
             .filter(|(package, _)| !crate::qt::is_unsupported_package(&package.name))
-            .min_by(|a, b| compare_header_matches(include, a, b))
-            .map(|(p, _)| SysDep::Pkg(p.name.clone()));
-        if provider.is_some() {
+            .min_by(|a, b| compare_header_matches(include, a, b));
+        if let Some((package, dir)) = provider {
+            if let Some(owner) = self.package_with_functions(include, package, dir) {
+                return (
+                    Some(owner),
+                    "library of a package sharing this include folder has its functions",
+                );
+            }
             return (
-                provider,
+                Some(SysDep::Pkg(package.name.clone())),
                 "package header match ranked by include path specificity and version",
             );
         }
@@ -2524,6 +2547,7 @@ mod tests {
                     cflags: Vec::new(),
                     libs: vec![format!("-L{}", root.display()), "-ltracer".into()],
                     declared_libraries: vec!["tracer".into()],
+                    ..Package::default()
                 }],
                 ..Snapshot::default()
             };

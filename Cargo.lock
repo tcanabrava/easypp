@@ -880,6 +880,7 @@ version = "0.1.0"
 dependencies = [
  "easypp-core",
  "easypp-provision",
+ "object",
  "quick-xml",
  "serde",
  "serde_json",

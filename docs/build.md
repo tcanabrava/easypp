@@ -370,7 +370,10 @@ package looks up pkg-config dependencies when configuring the client.
      packages match, it prefers the most specific path and newest-looking
      version. For equally ranked paths it prefers a package matching the
      first directory in the include, then one with fewer include paths
-     and a shorter name.
+     and a shorter name. Packages can share one include folder, as GLib and
+     GIO or the parts of GStreamer do. Easypp compares the names in a
+     C header with those that the libraries of these packages export:
+     `<gio/gio.h>` → `gio-2.0`.
   3. A `lib<name>.so`/`.a` in the `-L` directories from `LDFLAGS`,
      the compiler's library folders or `/usr/local/lib`,
      `/usr/lib64`, ...: `<pthread.h>` → `-lpthread`. For `<prefix/module...>`

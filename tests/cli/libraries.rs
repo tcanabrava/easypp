@@ -1444,3 +1444,69 @@ fn libraries_that_only_ship_a_cmake_package_are_found() {
         "{out}"
     );
 }
+
+/// GLib, GObject and GIO share one include folder, which only glib-2.0.pc names.
+#[test]
+fn a_header_links_the_library_with_its_functions() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("shared-include-folder");
+    p.write("sdk/include/kit-1/kit.h", "int kit_base(void);\n")
+        .write(
+            "sdk/include/kit-1/extra/part.h",
+            "#pragma once\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#define KIT_EXPORT(type, name, args) type name args\nKIT_EXPORT(int, kit_extra_value, (void));\n#ifdef __cplusplus\n}\n#endif\n",
+        )
+        .write("sdk/include/kit-1/kit-all.h", "#include <extra/part.h>\n");
+    fs::create_dir_all(p.dir.join("sdk/lib")).unwrap();
+    for (name, source, requires, folder) in [
+        ("kit", "int kit_base(void) { return 2; }", "", "/kit-1"),
+        (
+            "extra",
+            "int kit_extra_value(void) { return 40; }",
+            "kit >= 1",
+            "",
+        ),
+        ("other", "int kit_other(void) { return 0; }", "kit", ""),
+    ] {
+        p.write(
+            &format!("sdk/pc/{name}-1.pc"),
+            &format!("Name: {name}\nDescription: fixture\nVersion: 1\nRequires: {}\nCflags: -I${{pcfiledir}}/../include{folder}\nLibs: -L${{pcfiledir}}/../lib -l{name}\n", requires.replace("kit", "kit-1")),
+        )
+        .write("sdk/part.c", source);
+        let status = Command::new("cc")
+            .args(["-shared", "-fPIC", "sdk/part.c", "-o"])
+            .arg(format!("sdk/lib/lib{name}.so"))
+            .current_dir(&p.dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let run = |args: &[&str]| {
+        let out = Command::new(easypp())
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_PATH", p.dir.join("sdk/pc"))
+            .env("LD_LIBRARY_PATH", p.dir.join("sdk/lib"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    // Directly, and through a header that only includes others.
+    for header in ["extra/part.h", "kit-all.h"] {
+        p.write(
+            "src/bin/show.c",
+            &format!("#include <{header}>\nint main(void) {{ return kit_extra_value() != 40; }}\n"),
+        );
+        run(&["run", "--release"]);
+        let info = run(&["info", "--explain", "--release"]);
+        assert!(info.contains("Provider extra-1"), "{info}");
+    }
+    p.write(
+        "src/bin/show.c",
+        "#include <kit.h>\nint main(void) { return kit_base() != 2; }\n",
+    );
+    let info = run(&["info", "--explain", "--release"]);
+    assert!(info.contains("Provider kit-1"), "{info}");
+}

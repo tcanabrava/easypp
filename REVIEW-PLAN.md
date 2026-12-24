@@ -209,6 +209,12 @@ for stable behavior.
   KTextEditor, and a second build does nothing. Of 243 upstream tests, 236 pass. The
   other 7 also fail with upstream's own build in the same headless session. The ports
   merge or move files where two libraries include each other's headers.
+- [x] **HIGH · Libraries that share an include folder.** A program that included
+  `<glib-object.h>`, `<gio/gio.h>` or `<gst/video/video.h>` did not link, because only
+  GLib's or GStreamer's base package names the folder. Easypp now
+  [picks the package whose library exports the names in the header](crates/deps/src/system/exports.rs).
+  On an Arch machine this corrected 1,000 of 11,554 headers without a table of names, and
+  none got worse. [Regression](tests/cli/libraries.rs).
 
 ## Development checks completed
 

@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 24; // Do not link archives with their own startup code.
+const RULES_VERSION: u32 = 25; // Packages with a shared folder: use the one with the functions.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -29,8 +29,7 @@ const FALLBACK_PC_DIRS: &[&str] = &[
     "/usr/share/pkgconfig",
 ];
 
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[cfg_attr(test, derive(Default))]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Package {
     pub name: String,
     /// `-I` folders from Cflags, minus the compiler's default ones.
@@ -39,6 +38,8 @@ pub struct Package {
     pub libs: Vec<String>,
     /// Library names declared by this provider before expanding dependencies.
     pub declared_libraries: Vec<String>,
+    /// Packages named in Requires.
+    pub requires: Vec<String>,
 }
 
 /// Everything learned by asking clang and reading pkg-config files. This is
@@ -198,14 +199,17 @@ impl Snapshot {
                 .map(Path::to_owned)
                 .filter(|path| !self.include_dirs.contains(path))
                 .collect();
+            let package = parse_pc(&path).map(|(package, _)| package);
             self.packages.push(Package {
                 name,
                 include_dirs,
                 cflags,
                 libs,
-                declared_libraries: parse_pc(&path)
-                    .map(|(package, _)| package.declared_libraries)
+                declared_libraries: package
+                    .as_ref()
+                    .map(|package| package.declared_libraries.clone())
                     .unwrap_or_default(),
+                requires: package.map(|package| package.requires).unwrap_or_default(),
             });
         }
     }
@@ -348,9 +352,8 @@ fn qt_private_package(public: &Package, version: &str) -> Option<Package> {
     Some(Package {
         name: format!("Qt6::{module}Private"),
         include_dirs: vec![private, unqualified],
-        cflags: Vec::new(),
-        libs: Vec::new(),
         declared_libraries: public.declared_libraries.clone(),
+        ..Package::default()
     })
 }
 
@@ -593,6 +596,7 @@ fn parse_pc(path: &Path) -> Option<(Package, String)> {
     }
     let (mut cflags, mut libs) = (String::new(), String::new());
     let mut version = String::new();
+    let mut requires = String::new();
 
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -605,6 +609,7 @@ fn parse_pc(path: &Path) -> Option<(Package, String)> {
                 "Cflags" | "CFlags" => &mut cflags,
                 "Libs" => &mut libs,
                 "Version" => &mut version,
+                "Requires" => &mut requires,
                 _ => continue,
             };
             *field = expand(value.trim(), &vars);
@@ -621,9 +626,26 @@ fn parse_pc(path: &Path) -> Option<(Package, String)> {
             cflags,
             declared_libraries: declared_library_names(&libs),
             libs,
+            requires: required_packages(&requires),
         },
         version,
     ))
+}
+
+/// The names in `glib-2.0 >= 2.80, gobject-2.0`.
+fn required_packages(value: &str) -> Vec<String> {
+    let mut words = value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|word| !word.is_empty());
+    let mut names = Vec::new();
+    while let Some(word) = words.next() {
+        if word.starts_with(['<', '>', '=', '!']) {
+            words.next();
+        } else {
+            names.push(word.to_owned());
+        }
+    }
+    names
 }
 
 fn expand(value: &str, vars: &HashMap<String, String>) -> String {
@@ -682,6 +704,7 @@ mod tests {
             ],
             libs: vec!["-lQt6Gui".into(), "-lQt6Core".into()],
             declared_libraries: vec!["Qt6Gui".into()],
+            ..Package::default()
         };
         assert!(qt_private_package(&public, "6.12.0").is_none());
         let private = qt_private_package(&public, current).unwrap();
@@ -726,6 +749,7 @@ mod tests {
                 cflags: vec![format!("-I{}", include.display())],
                 libs: vec![format!("-lQt6{module}")],
                 declared_libraries: vec![format!("Qt6{module}")],
+                ..Package::default()
             };
             packages.push(qt_private_package(&public, version).unwrap());
             packages.push(public);

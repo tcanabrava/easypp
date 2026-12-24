@@ -203,8 +203,6 @@ pub(crate) fn header_index(targets: &Targets, compiler: &[PathBuf]) -> Vec<Packa
         .map(|(name, target)| Package {
             name: name.clone(),
             include_dirs: target.own_folders(compiler),
-            cflags: Vec::new(),
-            libs: Vec::new(),
             declared_libraries: target
                 .location
                 .as_deref()
@@ -212,6 +210,7 @@ pub(crate) fn header_index(targets: &Targets, compiler: &[PathBuf]) -> Vec<Packa
                 .map(str::to_owned)
                 .into_iter()
                 .collect(),
+            ..Package::default()
         })
         .filter(|package| !package.include_dirs.is_empty())
         .collect()

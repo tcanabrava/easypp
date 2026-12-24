@@ -809,6 +809,7 @@ mod tests {
                 cflags: vec![],
                 libs: vec![],
                 declared_libraries: vec![],
+                ..Package::default()
             }],
             ..Default::default()
         };
@@ -875,6 +876,7 @@ mod tests {
                 cflags: vec!["-I/x/y".into(), "-DA=1".into()],
                 libs: vec!["-lfoo".into()],
                 declared_libraries: vec!["foo".into()],
+                ..Package::default()
             }],
             cmake_targets: [("KF6::ConfigGui".into(), Default::default())].into(),
             cmake_paths: vec!["/nonexistent/cmake".into()],
