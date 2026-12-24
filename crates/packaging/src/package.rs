@@ -2,7 +2,7 @@
 
 use easypp_build::project::{Library, Project, private_header};
 use easypp_core::{layout::is_hidden, project_config, source::has_header_extension};
-use easypp_deps::{kde, soap, system::SysDep};
+use easypp_deps::{soap, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::fs;
@@ -222,7 +222,7 @@ fn qt_component(name: &str) -> Option<&str> {
 
 fn cmake_dep(dep: &SysDep) -> String {
     match dep {
-        SysDep::Pkg(name) if kde::is_native(name) => name.clone(),
+        SysDep::CMake { target, .. } => target.clone(),
         SysDep::Pkg(name) => qt_component(name).map_or_else(
             || format!("PkgConfig::{}", pkg_var(name)),
             |component| format!("Qt6::{component}"),
@@ -286,15 +286,19 @@ impl<'a> CMakePackages<'a> {
                         .or_default()
                         .insert(component);
                 }
-                SysDep::Pkg(name) if kde::is_native(name) => {
-                    name.split("::").try_for_each(check_name)?;
-                    packages.needs_qt_core = true;
-                    if name.starts_with("KDSoap::") {
-                        packages.native.insert(easypp_deps::soap::KD_CMAKE_PACKAGE);
-                    } else if let Some(package) = project.cmake_packages.get(name) {
-                        check_name(package)?;
-                        packages.native.insert(package);
-                    }
+                SysDep::CMake {
+                    target,
+                    package,
+                    qt,
+                } => {
+                    target.split("::").try_for_each(check_name)?;
+                    check_name(package)?;
+                    packages.needs_qt_core |= qt;
+                    packages.native.insert(if target.starts_with("KDSoap::") {
+                        soap::KD_CMAKE_PACKAGE
+                    } else {
+                        package
+                    });
                 }
                 SysDep::Pkg(name) => {
                     if name.starts_with("Qt6::") {
@@ -515,7 +519,7 @@ pub(crate) fn pkg_config(
     }
     for dep in lib.public_system() {
         match dep {
-            SysDep::Pkg(name) if kde::is_native(name) => continue,
+            SysDep::CMake { .. } => continue,
             SysDep::Pkg(name) => {
                 requires.insert(
                     qt_component(name)

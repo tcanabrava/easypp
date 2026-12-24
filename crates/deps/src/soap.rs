@@ -365,7 +365,7 @@ impl Input {
         names
             .iter()
             .map(|name| {
-                system.exact_package(name).ok_or_else(|| {
+                system.named_provider(name).ok_or_else(|| {
                     format!(
                         "{} needs the {name} development package",
                         self.wsdl.display()

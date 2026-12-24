@@ -183,9 +183,14 @@ for stable behavior.
 - [x] **LOW · Qt headers in KDE Frameworks.** Easypp did not find private headers without a
   module name, such as `<private/qaction_p.h>` and `<qpa/qplatformwindow.h>`, nor the
   `.moc` file of a source that has no class for moc. The 17 frameworks of tier 2 now
-  build, two of them with extra `LDFLAGS`, and a second build does nothing. The tests of
+  build, one of them with extra `LDFLAGS`, and a second build does nothing. The tests of
   14 frameworks ran as `ctest` runs them. All passed except one that fails upstream too
   and one that needs a QML plugin layout the port does not have.
+- [x] **LOW · Libraries without pkg-config files.** Easypp read CMake targets only for a
+  list of KDE names. It now reads those of [every installed package](docs/build.md#libraries-that-only-ship-a-cmake-package),
+  after all other lookups. The provider and flags of 6,338 KDE headers stayed the same,
+  except for 27 that had no provider before. Ambiguous or unreadable targets are named in
+  the error message. Running CMake for the few packages that need it is left for later.
 
 ## Development checks completed
 

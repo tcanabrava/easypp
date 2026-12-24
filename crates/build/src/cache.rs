@@ -534,7 +534,7 @@ impl Cache {
     #[cfg(unix)]
     fn load(&mut self) -> Result<(), String> {
         // Bump when the tables or the saved source-scan results change.
-        const SCHEMA_VERSION: &str = "20"; // Qt private headers resolve without a module name.
+        const SCHEMA_VERSION: &str = "21"; // CMake targets have their own dependency kind.
 
         self.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
         if self.meta("schema")?.as_deref() != Some(SCHEMA_VERSION) {
@@ -860,7 +860,8 @@ mod tests {
                 libs: vec!["-lfoo".into()],
                 declared_libraries: vec!["foo".into()],
             }],
-            cmake_packages: [("KF6::ConfigGui".into(), "KF6Config".into())].into(),
+            cmake_targets: [("KF6::ConfigGui".into(), Default::default())].into(),
+            cmake_paths: vec!["/nonexistent/cmake".into()],
             pkg_config: true,
         };
         let mut headers = HashMap::new();

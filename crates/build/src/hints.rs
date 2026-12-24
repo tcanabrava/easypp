@@ -6,14 +6,16 @@
 use crate::project::{BuildInputs, Project};
 use easypp_core::{
     layout::{BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, walk_all},
+    options::Options,
     source::is_header,
 };
+use easypp_deps::system::System;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Help for `fatal error: 'x' file not found`.
-pub fn compile(project: &Project, output: &str) -> Vec<String> {
+pub fn compile(project: &Project, opts: &Options, output: &str) -> Vec<String> {
     let missing: BTreeSet<String> = output
         .lines()
         .filter_map(|line| {
@@ -27,9 +29,24 @@ pub fn compile(project: &Project, output: &str) -> Vec<String> {
             Some(name.to_string())
         })
         .collect();
+    let system = (opts.cross.is_none() && !missing.is_empty()).then(|| {
+        if opts.cache {
+            System::detect_cached_host()
+        } else {
+            System::detect(None)
+        }
+    });
     missing
         .iter()
-        .map(|name| missing_header(project, name))
+        .map(|name| {
+            system
+                .as_ref()
+                .and_then(|system| system.cmake_help(name))
+                .map_or_else(
+                    || missing_header(project, name),
+                    |help| format!("'{name}' {help}"),
+                )
+        })
         .collect()
 }
 

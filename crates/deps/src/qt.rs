@@ -355,7 +355,11 @@ fn is_qt_ui(path: &Path) -> bool {
 
 /// Only Qt 6 is supported.
 pub fn is_qt(dep: &SysDep) -> bool {
-    matches!(dep, SysDep::Pkg(name) if name.starts_with("Qt6") || crate::kde::is_native(name))
+    match dep {
+        SysDep::Pkg(name) => name.starts_with("Qt6"),
+        SysDep::CMake { qt, .. } => *qt,
+        _ => false,
+    }
 }
 
 pub(crate) fn private_module(name: &str) -> Option<&str> {

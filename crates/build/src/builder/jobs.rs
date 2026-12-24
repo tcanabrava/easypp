@@ -133,7 +133,7 @@ impl<'a> JobRunner<'a> {
             {
                 ui::help(hint);
             }
-            for hint in hints::compile(project, &diagnostics) {
+            for hint in hints::compile(project, self.opts, &diagnostics) {
                 ui::help(&hint);
             }
             "compile"

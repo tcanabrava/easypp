@@ -6,7 +6,7 @@ use crate::{
 };
 use easypp_core::{generated, layout, options::Options, process, source::Lang, toolchain, ui};
 use easypp_deps::{
-    dependency, kde,
+    dependency,
     system::{self, SysDep},
 };
 use serde::Deserialize;
@@ -598,7 +598,7 @@ fn compiler(mut command: Command) -> Value {
 fn dependency(dependency: &SysDep, opts: &Options) -> Value {
     let label = dependency.label();
     match dependency {
-        SysDep::Pkg(name) if !kde::is_native(name) => {
+        SysDep::Pkg(name) => {
             let (version, metadata) = system::package_metadata(name, opts.cross.as_ref());
             let provider = if opts
                 .cross
@@ -617,9 +617,12 @@ fn dependency(dependency: &SysDep, opts: &Options) -> Value {
                 "metadata": metadata,
             })
         }
-        SysDep::Pkg(name) => {
-            json!({"name": name, "label": label, "provider": "kde-cmake", "version": null})
-        }
+        SysDep::CMake {
+            target, package, ..
+        } => json!({
+            "name": target, "label": label, "provider": "cmake", "package": package,
+            "version": null,
+        }),
         SysDep::Lib { name, dir, .. } => json!({
             "name": name, "label": label, "provider": "linker",
             "search_directory": dir.as_ref().map(|dir| dir.to_string_lossy()), "version": null,

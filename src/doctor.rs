@@ -344,6 +344,9 @@ fn explain_header(
         {
             eprintln!("  CMake target candidate {package}::{component}");
         }
+        if let system::SysDep::CMake { package, .. } = &provider {
+            eprintln!("  CMake package {package}");
+        }
         if let system::SysDep::Pkg(name) = provider {
             let (version, path) = system::package_metadata(&name, opts.cross.as_ref());
             if let Some(version) = version {

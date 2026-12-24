@@ -77,10 +77,10 @@
   Private headers such as `<QtGui/private/qtx11extras_p.h>` select the installed
   ones that match the public module's Qt version. The module name can be left
   out, as in `<private/qtx11extras_p.h>` and `<qpa/qplatformwindow.h>`.
-- **KDE Frameworks 6**: installed KDE imported-target metadata supplies include
-  paths and public library dependencies when no pkg-config package is available.
-  This reads literal system export properties, without invoking CMake or requiring
-  a project build file. `.kcfgc` files are discovered beside sources: their `File=`
+- **KDE Frameworks 6**: most frameworks have no pkg-config file. Easypp reads
+  the targets of their
+  [CMake packages](build.md#libraries-that-only-ship-a-cmake-package) instead,
+  without running CMake. `.kcfgc` files are discovered beside sources: their `File=`
   schema is passed to `kconfig_compiler_kf6`, generating `.h`/`.cpp` files before
   moc and compilation. Schema/options edits and missing generated outputs trigger
   regeneration. Generated files stay under `build/<profile>/gen/`.

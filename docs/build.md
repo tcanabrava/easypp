@@ -379,8 +379,11 @@ package looks up pkg-config dependencies when configuring the client.
      linker's default folders get `-L` and an rpath. So do the shared
      libraries of pkg-config packages in such folders, for example in a
      prefix added with `PKG_CONFIG_PATH`. `LD_LIBRARY_PATH` still wins.
-  4. `<math.h>` → `-lm`.
-  5. OpenMP: `<omp.h>` or any `#pragma omp` line adds `-fopenmp` to compiling
+  4. For a header that nothing above provides, the target of an installed
+     [CMake package](#libraries-that-only-ship-a-cmake-package) whose own include
+     folder holds it: `<qmobipocket/mobipocket.h>` → `QMobipocket6`.
+  5. `<math.h>` → `-lm`.
+  6. OpenMP: `<omp.h>` or any `#pragma omp` line adds `-fopenmp` to compiling
      and linking.
 
   Header-only libraries (`<nlohmann/json.hpp>`) link nothing. The flags come
@@ -430,9 +433,9 @@ package looks up pkg-config dependencies when configuring the client.
   Set `EASYPP_HEADER_PROVIDERS` for the header if you intend to use an
   installed pkg-config provider.
 
-  If several installed pkg-config packages provide a header, set
+  If several installed packages provide a header, set
   `EASYPP_HEADER_PROVIDERS` to a JSON object mapping the header spelling to
-  the exact package name. For example, on a machine that has both the GTK 3
+  the exact pkg-config package or CMake target. For example, on a machine that has both the GTK 3
   and GTK 4 development packages:
 
   ```sh
@@ -445,6 +448,24 @@ package looks up pkg-config dependencies when configuring the client.
   installed there. Easypp reports an error if a used pin names a missing package or
   header. Use the same variable with `easypp info --explain` to see the
   choice and with `--frozen` to reproduce a recorded build.
+
+#### Libraries that only ship a CMake package
+
+Some libraries install `lib/cmake/<name>/*Targets.cmake` files but no pkg-config
+file. Easypp reads the include folders, definitions, options and libraries of
+their targets from these files. It never runs CMake for this.
+
+* Add `-L/path/to/prefix/lib` to `LDFLAGS` for a package outside the default
+  library folders.
+* Several targets of a package can share an include folder. Easypp takes the one
+  named like the header or the package, or the one that links all the others.
+  Otherwise the error message lists them, and `EASYPP_HEADER_PROVIDERS` chooses
+  one: `{"shared.h":"Kit::extra"}`.
+* Properties that depend on conditions need CMake itself. The error
+  message names such a target, or the dependency that easypp could not find.
+  Pass its flags with `CPPFLAGS` and `LDFLAGS`.
+
+`easypp export-cmake` finds these packages with `find_package`.
 
 ### Toolchain and development commands
 

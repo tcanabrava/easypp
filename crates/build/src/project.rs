@@ -255,7 +255,6 @@ pub struct Project {
     pub(crate) compiler_lib_dirs: Vec<PathBuf>,
     /// Nested include directories and presence tests per input, with the local search mode.
     pub(crate) include_watch_paths: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
-    pub cmake_packages: BTreeMap<String, String>,
     pub package_abi: BTreeMap<String, Vec<String>>,
     pub generated: Generated,
     /// The code generators some component or catalog needs.
@@ -873,7 +872,6 @@ fn discover(
         compiler_include_dirs: snapshot.include_dirs,
         compiler_lib_dirs: snapshot.lib_dirs,
         include_watch_paths,
-        cmake_packages: snapshot.cmake_packages,
         package_abi,
         generated,
         tools,

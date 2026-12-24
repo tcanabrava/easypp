@@ -2,6 +2,7 @@
 
 pub use easypp_provision::{conan, dependency, git};
 
+pub mod cmake;
 pub mod codegen;
 pub mod gettext;
 pub mod glib;

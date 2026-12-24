@@ -20,7 +20,7 @@ mod scripts;
 
 use self::discovery::query_pkg_flags;
 pub use self::discovery::{Package, Snapshot, package_metadata, watched_packages};
-pub(crate) use self::discovery::{pkg_config_command, pkg_variable, query_pkg_flag};
+pub(crate) use self::discovery::{pkg_config_command, pkg_variable};
 use self::header_names::{
     module_library, module_parts, names, ugly_companions, ugly_known_providers, without_api_digits,
 };
@@ -48,7 +48,7 @@ static HEADER_PROVIDERS: LazyLock<Result<BTreeMap<String, String>, String>> = La
         .to_str()
         .ok_or_else(|| format!("{variable} must be UTF-8"))?;
     let pins: BTreeMap<String, String> = serde_json::from_str(value).map_err(|error| {
-        format!("{variable} must be a JSON object mapping headers to pkg-config names: {error}")
+        format!("{variable} must be a JSON object mapping headers to package names: {error}")
     })?;
     for (header, package) in &pins {
         if header.is_empty()
@@ -63,10 +63,10 @@ static HEADER_PROVIDERS: LazyLock<Result<BTreeMap<String, String>, String>> = La
             || package.starts_with('-')
             || !package
                 .bytes()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'.' | b'_' | b'+' | b'-'))
+                .all(|ch| ch.is_ascii_alphanumeric() || b"._+-:".contains(&ch))
         {
             return Err(format!(
-                "{variable} has an invalid pkg-config name {package:?}"
+                "{variable} has an invalid package name {package:?}"
             ));
         }
     }
@@ -91,13 +91,16 @@ fn pinned_package(name: &str) -> bool {
         .is_ok_and(|pins| pins.values().any(|pin| pin == name))
 }
 
+fn pinned_dep(dep: &SysDep) -> bool {
+    matches!(dep, SysDep::Pkg(name) | SysDep::CMake { target: name, .. } if pinned_package(name))
+}
+
 fn pinned_first<'a>(
     deps: impl Iterator<Item = &'a SysDep> + Clone,
 ) -> impl Iterator<Item = &'a SysDep> {
-    let is_pinned = |dep: &&SysDep| matches!(dep, SysDep::Pkg(name) if pinned_package(name));
     deps.clone()
-        .filter(is_pinned)
-        .chain(deps.filter(move |dep| !is_pinned(dep)))
+        .filter(|dep| pinned_dep(dep))
+        .chain(deps.filter(|dep| !pinned_dep(dep)))
 }
 
 #[derive(
@@ -116,6 +119,14 @@ pub enum SysDep {
     /// from any `#pragma omp` line, since pragmas need no header.
     OpenMp,
     CudaRuntime,
+    /// An imported target of an installed CMake package without a `.pc` file.
+    CMake {
+        target: String,
+        /// The name for `find_package`.
+        package: String,
+        /// Whether it uses Qt 6.
+        qt: bool,
+    },
     /// An installed CMake package matching a namespaced include.
     Component {
         package: String,
@@ -154,7 +165,7 @@ impl SysDep {
             SysDep::Pkg(name) if let Some(manager) = crate::dependency::provider(name) => {
                 format!("{name} ({manager})")
             }
-            SysDep::Pkg(name) => name.clone(),
+            SysDep::Pkg(name) | SysDep::CMake { target: name, .. } => name.clone(),
             SysDep::OpenMp => "openmp".into(),
             SysDep::CudaRuntime => "CUDA runtime".into(),
             SysDep::Component {
@@ -193,6 +204,8 @@ pub type Answers = (HashMap<String, Option<SysDep>>, HashMap<String, Flags>);
 
 pub struct System {
     snapshot: Snapshot,
+    /// Targets with include folders of their own, tried after all packages.
+    cmake: Vec<Package>,
     by_name: HashMap<String, usize>,
     by_exact_name: HashMap<String, usize>,
     versioned_packages: HashMap<String, (Vec<u32>, usize)>,
@@ -299,7 +312,9 @@ impl System {
             .filter_map(|path| path.file_stem()?.to_str())
             .filter_map(|name| by_exact_name.get(name).copied())
             .collect();
+        let cmake = crate::cmake::header_index(&snapshot.cmake_targets, &snapshot.include_dirs);
         System {
+            cmake,
             snapshot,
             by_name,
             by_exact_name,
@@ -343,6 +358,12 @@ impl System {
             .map(|&i| SysDep::Pkg(self.snapshot.packages[i].name.clone()))
     }
 
+    /// A pkg-config package, or a CMake target when no package has that name.
+    pub(crate) fn named_provider(&self, name: &str) -> Option<SysDep> {
+        self.exact_package(name)
+            .or_else(|| self.cmake_dep(name).ok())
+    }
+
     pub(crate) fn exact_package(&self, name: &str) -> Option<SysDep> {
         self.by_exact_name
             .get(name)
@@ -371,6 +392,11 @@ impl System {
             SysDep::Pkg(name) => self.by_exact_name.get(name).map_or(&[], |&index| {
                 &self.snapshot.packages[index].declared_libraries
             }),
+            SysDep::CMake { target, .. } => self
+                .cmake
+                .iter()
+                .find(|package| package.name == *target)
+                .map_or(&[], |package| &package.declared_libraries),
             SysDep::Lib { name, .. } if libc_extra(include).is_none() => std::slice::from_ref(name),
             SysDep::Component {
                 library: Some(name),
@@ -398,10 +424,10 @@ impl System {
         if let Some(name) = pinned_provider(include) {
             // A pin can expose headers through Requires, which the raw .pc
             // reader cannot see. Use the same expanded flags as the build.
-            return self.by_exact_name.contains_key(name)
-                && self
-                    .try_flags_for(name)
-                    .is_ok_and(|(flags, _)| self.pin_exposes(&flags, include));
+            return self
+                .named_provider(name)
+                .and_then(|dep| self.provider_flags(&dep).ok())
+                .is_some_and(|(flags, _)| self.pin_exposes(&flags, include));
         }
         let compiler_header = self.compiler_header_dir(include).is_some();
         match self.resolve(include) {
@@ -410,6 +436,8 @@ impl System {
                 (compiler_header || package.has_header(include))
                     && self.try_flags_for(&name).is_ok()
             }
+            // Only targets with this header and usable flags are selected.
+            Some(SysDep::CMake { .. }) => true,
             // A standalone mpi.h does not identify a usable MPI installation.
             _ => compiler_header && include != "mpi.h",
         }
@@ -487,14 +515,19 @@ impl System {
     pub fn explain_header(&self, include: &str) -> HeaderResolution {
         let (provider, rule) = self.lookup(include);
         let selected = match &provider {
-            Some(SysDep::Pkg(name)) => Some(name.as_str()),
+            Some(SysDep::Pkg(name) | SysDep::CMake { target: name, .. }) => Some(name.as_str()),
             _ => None,
         };
-        let mut matches: Vec<_> = self.header_matches(include).collect();
+        let mut matches: Vec<_> = header_matches(&self.snapshot.packages, include).collect();
+        if matches.is_empty() {
+            matches.extend(header_matches(&self.cmake, include));
+        }
         matches.sort_by(|a, b| compare_header_matches(include, a, b));
         let provider_header = pinned_provider(include)
             .filter(|_| selected.is_some())
-            .and_then(|name| header_in_flags(&self.flags_for(name).0, include))
+            .and_then(|name| self.named_provider(name))
+            .and_then(|dep| self.provider_flags(&dep).ok())
+            .and_then(|(flags, _)| header_in_flags(&flags, include))
             .or_else(|| {
                 matches
                     .iter()
@@ -524,26 +557,10 @@ impl System {
         }
     }
 
-    fn header_matches<'a>(
-        &'a self,
-        include: &'a str,
-    ) -> impl Iterator<Item = (&'a Package, &'a Path)> + 'a {
-        self.snapshot
-            .packages
-            .iter()
-            .flat_map(|package| {
-                package
-                    .include_dirs
-                    .iter()
-                    .map(move |dir| (package, dir.as_path()))
-            })
-            .filter(move |(_, dir)| dir.join(include).is_file())
-    }
-
     fn lookup(&self, include: &str) -> (Option<SysDep>, &'static str) {
         if let Some(name) = pinned_provider(include) {
             return (
-                self.exact_package(name),
+                self.named_provider(name),
                 "provider pinned by EASYPP_HEADER_PROVIDERS",
             );
         }
@@ -687,6 +704,20 @@ impl System {
                     "installed CMake package matches the include namespace",
                 );
             }
+            if provider.is_none()
+                && let Some((rest, matches)) = self.cmake_folder(include, dir)
+            {
+                return match self.select_target(&rest, matches) {
+                    Ok(dep) => (
+                        Some(dep),
+                        "header is in the include folder of this CMake target",
+                    ),
+                    Err(_) => (
+                        None,
+                        "no usable CMake target could be selected for this header",
+                    ),
+                };
+            }
             let rule = if provider.is_some() {
                 "header is in compiler search paths; provider matches its name"
             } else {
@@ -702,17 +733,267 @@ impl System {
         // SDL), then a package named for the include prefix when SDKs
         // share a directory, then the fewest folders, then the shortest
         // name (gtk4 over gtk4-x11, which share gtk-4.0).
-        let provider = self
-            .header_matches(include)
+        let provider = header_matches(&self.snapshot.packages, include)
             .filter(|(package, _)| !crate::qt::is_unsupported_package(&package.name))
             .min_by(|a, b| compare_header_matches(include, a, b))
             .map(|(p, _)| SysDep::Pkg(p.name.clone()));
-        let rule = if provider.is_some() {
-            "package header match ranked by include path specificity and version"
-        } else {
-            "no compiler header or eligible package supplied this include"
+        if provider.is_some() {
+            return (
+                provider,
+                "package header match ranked by include path specificity and version",
+            );
+        }
+        // Then the libraries that only describe themselves to CMake.
+        let targets: Vec<_> = header_matches(&self.cmake, include).collect();
+        if targets.is_empty() {
+            return (
+                None,
+                "no compiler header or eligible package supplied this include",
+            );
+        }
+        match self.select_target(include, targets) {
+            Ok(dep) => (Some(dep), "CMake target match ranked by include path"),
+            Err(_) => (
+                None,
+                "no usable CMake target could be selected for this header",
+            ),
+        }
+    }
+
+    /// Targets whose own include folder, below a folder the compiler searches,
+    /// holds the header. The header is returned relative to that folder.
+    fn cmake_folder(
+        &self,
+        include: &str,
+        include_dir: &Path,
+    ) -> Option<(String, Vec<(&Package, &Path)>)> {
+        let path = include_dir.join(include);
+        let holds = |dir: &Path| dir.starts_with(include_dir) && path.starts_with(dir);
+        let mut matches: Vec<_> = folders(&self.cmake).filter(|(_, dir)| holds(dir)).collect();
+        let deepest = matches
+            .iter()
+            .map(|(_, dir)| *dir)
+            .max_by_key(|dir| dir.components().count())?;
+        matches.retain(|(_, dir)| *dir == deepest);
+        Some((path.strip_prefix(deepest).ok()?.to_str()?.into(), matches))
+    }
+
+    /// Choose the target for a header, or explain why none can be chosen.
+    /// Linking the wrong one would fail later with a less useful message.
+    fn select_target(
+        &self,
+        include: &str,
+        mut matches: Vec<(&Package, &Path)>,
+    ) -> Result<SysDep, String> {
+        matches.sort_by(|a, b| compare_header_matches(include, a, b));
+        let usable = matches
+            .iter()
+            .position(|(package, _)| self.cmake_flags(&package.name).is_ok());
+        let Some(index) = usable else {
+            let name = &matches[0].0.name;
+            let reason = self.cmake_flags(name).err().unwrap_or_default();
+            return Err(format!(
+                "belongs to the CMake target {name}, but {reason}. Pass its flags with \
+                 CPPFLAGS and LDFLAGS"
+            ));
         };
-        (provider, rule)
+        let best = matches[index];
+        let targets = &self.snapshot.cmake_targets;
+        let package = |name: &str| targets[name].package.as_str();
+        let links = |from: &str, to: &str| crate::cmake::closure(targets, from).contains(to);
+        let rank = name_rank(include, best.0, best.1);
+        let mut alike = vec![best.0];
+        let mut other = false;
+        for &(rival, dir) in &matches[index + 1..] {
+            if name_rank(include, rival, dir) != rank || alike.iter().any(|p| p.name == rival.name)
+            {
+                continue;
+            }
+            if dir == best.1 {
+                if rival.include_dirs == best.0.include_dirs {
+                    alike.push(rival);
+                }
+            } else if package(&rival.name) != package(&best.0.name)
+                && !links(&rival.name, &best.0.name)
+                && !links(&best.0.name, &rival.name)
+            {
+                // Unrelated libraries with a header of the same name.
+                alike.push(rival);
+                other = true;
+            }
+        }
+        let component = |name: &str| normalize(name.rsplit("::").next().unwrap_or(name));
+        let stem = Path::new(include)
+            .file_stem()
+            .and_then(|name| name.to_str());
+        let covers = |name: &str| alike.iter().all(|other| links(name, &other.name));
+        let is_main = |name: &str| {
+            let package = package(name);
+            [package, without_api_digits(package)]
+                .iter()
+                .any(|package| [normalize(name), component(name)].contains(&normalize(package)))
+        };
+        let only = |test: &dyn Fn(&str) -> bool| {
+            let mut found = alike.iter().filter(|package| test(&package.name));
+            found.next().filter(|_| found.next().is_none())
+        };
+        let choice = if alike.len() == 1 {
+            Some(&alike[0])
+        } else if other {
+            None
+        } else {
+            only(&|name| stem.is_some_and(|stem| component(name) == normalize(stem)))
+                .or_else(|| only(&covers))
+                .or_else(|| only(&is_main))
+        };
+        match choice {
+            Some(package) => self.cmake_dep(&package.name),
+            None => {
+                let mut names: Vec<_> = alike.iter().map(|p| p.name.as_str()).collect();
+                names.sort_unstable();
+                Err(format!(
+                    "is in the include folders of several CMake targets: {}. Choose one with \
+                     {}='{{\"{include}\":\"{}\"}}'",
+                    names.join(", "),
+                    toolchain::HEADER_PROVIDERS,
+                    names[0]
+                ))
+            }
+        }
+    }
+
+    /// Why a header of an installed CMake package has no provider.
+    pub fn cmake_help(&self, include: &str) -> Option<String> {
+        if self.resolve(include).is_some() {
+            return None;
+        }
+        let matches: Vec<_> = header_matches(&self.cmake, include).collect();
+        if matches.is_empty() {
+            return None;
+        }
+        self.select_target(include, matches).err()
+    }
+
+    fn cmake_dep(&self, name: &str) -> Result<SysDep, String> {
+        self.cmake_flags(name)?;
+        let targets = &self.snapshot.cmake_targets;
+        Ok(SysDep::CMake {
+            target: name.to_owned(),
+            package: targets[name].package.clone(),
+            qt: crate::cmake::closure(targets, name)
+                .iter()
+                .any(|link| link.starts_with("Qt6::")),
+        })
+    }
+
+    fn cmake_flags(&self, name: &str) -> Result<Flags, String> {
+        // CMake targets and pkg-config packages can have the same name.
+        let key = format!("cmake:{name}");
+        if let Some(flags) = self.pkg_flags.borrow().get(&key) {
+            return Ok(flags.clone());
+        }
+        let mut flags = Flags::default();
+        self.collect_cmake_flags(name, &mut BTreeSet::new(), &mut flags)?;
+        self.pkg_flags.borrow_mut().insert(key, flags.clone());
+        Ok(flags)
+    }
+
+    fn collect_cmake_flags(
+        &self,
+        name: &str,
+        seen: &mut BTreeSet<String>,
+        flags: &mut Flags,
+    ) -> Result<(), String> {
+        if !seen.insert(name.to_owned()) {
+            return Ok(());
+        }
+        let (compile, link) = &mut *flags;
+        if let Some(target) = self.snapshot.cmake_targets.get(name) {
+            if let Some(expression) = target.expression() {
+                return Err(format!(
+                    "easypp cannot evaluate {expression} in the settings of {name}"
+                ));
+            }
+            compile.extend(
+                target
+                    .includes
+                    .iter()
+                    .filter(|dir| {
+                        !self
+                            .snapshot
+                            .include_dirs
+                            .iter()
+                            .any(|d| d == Path::new(dir))
+                    })
+                    .map(|dir| format!("-I{dir}")),
+            );
+            compile.extend(target.definitions.iter().map(|name| format!("-D{name}")));
+            compile.extend(target.options.iter().cloned());
+            if let Some(location) = &target.location {
+                if !Path::new(location).is_file() {
+                    return Err(format!("{location} is missing"));
+                }
+                link.push(location.clone());
+                if let Some(dir) = Path::new(location).parent() {
+                    link.push(format!("-Wl,-rpath,{}", dir.display()));
+                }
+            }
+            return target
+                .links
+                .iter()
+                .try_for_each(|name| self.collect_cmake_flags(name, seen, flags));
+        }
+        // pkg-config describes Qt and most other dependencies.
+        let joined = name.replace("::", "");
+        let repeated = name
+            .split_once("::")
+            .filter(|(space, component)| space.eq_ignore_ascii_case(component))
+            .map(|(_, component)| component);
+        let package = self.snapshot.packages.iter().find(|package| {
+            package.name.eq_ignore_ascii_case(&joined)
+                || repeated.is_some_and(|name| package.name.eq_ignore_ascii_case(name))
+        });
+        if let Some(package) = package {
+            let (cflags, libs) = self.flags_for(&package.name);
+            compile.extend(cflags);
+            link.extend(libs);
+        } else if name.starts_with('-') || Path::new(name).is_absolute() {
+            link.push(name.into());
+        } else if name == "Threads::Threads" {
+            compile.push("-pthread".into());
+            link.push("-pthread".into());
+        } else if !name.contains("::")
+            && self
+                .snapshot
+                .lib_dirs
+                .iter()
+                .any(|dir| has_library(dir, name))
+        {
+            link.push(format!("-l{name}"));
+        } else {
+            return Err(format!("easypp found no package for its dependency {name}"));
+        }
+        Ok(())
+    }
+
+    /// Flags of a dependency that is described by installed metadata.
+    fn provider_flags(&self, dep: &SysDep) -> Result<Flags, String> {
+        match dep {
+            SysDep::Pkg(name) => self.try_flags_for(name),
+            SysDep::CMake { target, .. } => self.cmake_flags(target),
+            _ => Ok(Flags::default()),
+        }
+    }
+
+    /// Flags for a build. Metadata can break after a header was resolved.
+    fn flags_of(&self, dep: &SysDep) -> Flags {
+        match dep {
+            SysDep::Pkg(name) => self.flags_for(name),
+            _ => self.provider_flags(dep).unwrap_or_else(|error| {
+                ui::warn(&format!("cannot use {}: {error}", dep.label()));
+                Flags::default()
+            }),
+        }
     }
 
     /// `dep`, after the other libraries that a program using `include` can need.
@@ -1024,8 +1305,8 @@ impl System {
         let mut out = Vec::new();
         for dep in pinned_first(deps.iter()) {
             match dep {
-                SysDep::Pkg(name) => {
-                    for flag in self.flags_for(name).0 {
+                SysDep::Pkg(_) | SysDep::CMake { .. } => {
+                    for flag in self.flags_of(dep).0 {
                         match flag.strip_prefix("-I") {
                             Some(dir) => push_pair(&mut out, "-isystem", dir),
                             None => push_unique(&mut out, flag),
@@ -1055,7 +1336,7 @@ impl System {
     pub fn native_flags(&self, deps: &BTreeSet<SysDep>) -> Flags {
         let native: BTreeSet<_> = deps
             .iter()
-            .filter(|dep| matches!(dep, SysDep::Pkg(name) if crate::kde::is_native(name)))
+            .filter(|dep| matches!(dep, SysDep::CMake { .. }))
             .cloned()
             .collect();
         if native.is_empty() {
@@ -1077,14 +1358,19 @@ impl System {
         let Some(name) = pinned_provider(include) else {
             return Ok(());
         };
-        if !self.by_exact_name.contains_key(name) {
+        let kind = if self.snapshot.cmake_targets.contains_key(name) || name.contains("::") {
+            "CMake target"
+        } else {
+            "pkg-config package"
+        };
+        let Some(dep) = self.named_provider(name) else {
             return Err(format!(
-                "pkg-config package {name:?} pinned for <{include}> by EASYPP_HEADER_PROVIDERS is unavailable"
+                "{kind} {name:?} pinned for <{include}> by EASYPP_HEADER_PROVIDERS is unavailable"
             ));
-        }
-        if !self.pin_exposes(&self.flags_for(name).0, include) {
+        };
+        if !self.pin_exposes(&self.flags_of(&dep).0, include) {
             return Err(format!(
-                "pkg-config package {name:?} pinned for <{include}> by EASYPP_HEADER_PROVIDERS does not expose that header through its include flags"
+                "{kind} {name:?} pinned for <{include}> by EASYPP_HEADER_PROVIDERS does not expose that header through its include flags"
             ));
         }
         Ok(())
@@ -1123,6 +1409,13 @@ impl System {
                             all.push(format!("-Wl,-rpath,{}", dir.display()));
                         }
                         all.extend(self.component_link_flags(name, &flags));
+                    }
+                    all.extend(flags);
+                }
+                SysDep::CMake { .. } => {
+                    let flags = self.flags_of(dep).1;
+                    for dir in self.runtime_dirs(&flags) {
+                        all.push(format!("-Wl,-rpath,{}", dir.display()));
                     }
                     all.extend(flags);
                 }
@@ -1239,7 +1532,7 @@ impl System {
     /// Never opt in a package that supplies definitions or compiler options.
     pub fn relocatable_link_package<'a>(&self, dep: &'a SysDep) -> Option<&'a str> {
         let SysDep::Pkg(name) = dep else { return None };
-        if !self.snapshot.pkg_config || crate::kde::is_native(name) || pinned_package(name) {
+        if !self.snapshot.pkg_config || pinned_package(name) {
             return None;
         }
         let (compile, link) = self.try_flags_for(name).ok()?;
@@ -1278,7 +1571,7 @@ impl System {
                 .collect();
             cflags.extend(private_includes);
             (cflags, libs)
-        } else if self.snapshot.pkg_config && !crate::kde::is_native(name) {
+        } else if self.snapshot.pkg_config {
             query_pkg_flags(name, pkg_config_command)?
         } else {
             (package.cflags.clone(), package.libs.clone())
@@ -1291,6 +1584,46 @@ impl System {
 }
 
 /// Rank matches by path depth, include version, GTK variant and package specificity.
+fn folders(packages: &[Package]) -> impl Iterator<Item = (&Package, &Path)> {
+    packages.iter().flat_map(|package| {
+        let dirs = package.include_dirs.iter();
+        dirs.map(move |dir| (package, dir.as_path()))
+    })
+}
+
+fn header_matches<'a>(
+    packages: &'a [Package],
+    include: &'a str,
+) -> impl Iterator<Item = (&'a Package, &'a Path)> + 'a {
+    folders(packages).filter(move |(_, dir)| dir.join(include).is_file())
+}
+
+/// How well a package's name matches a header in one of its folders.
+/// <SDL_image.h> in the SDL2 folder belongs to SDL2_image. <Python.h> in
+/// python3.14 belongs to python-3.14-embed, because python-3.14 is for
+/// extension modules and links nothing.
+fn name_rank(include: &str, package: &Package, dir: &Path) -> (usize, usize) {
+    let folder = dir.file_name().and_then(|name| name.to_str());
+    let mut names = names(&format!("{}/{include}", folder.unwrap_or_default()));
+    // <libsmbclient.h> shares a folder with other Samba libraries.
+    names.extend(header_names::names(include));
+    let links = !package.declared_libraries.is_empty();
+    let package = normalize(&package.name);
+    let matches = names.iter().enumerate().filter_map(|(position, name)| {
+        let name = normalize(name);
+        let bare = |name: &str| name.strip_prefix("lib").map(str::to_owned);
+        let same = package == name || bare(&name).is_some_and(|name| package == name);
+        let detail = match (same, links) {
+            (true, true) => 0,
+            (false, true) if package.starts_with(&name) => 1,
+            (true, false) => 2,
+            _ => return None,
+        };
+        Some((position, detail))
+    });
+    matches.min().unwrap_or((names.len(), 0))
+}
+
 fn compare_header_matches(
     include: &str,
     (left, left_dir): &(&Package, &Path),
@@ -1302,33 +1635,7 @@ fn compare_header_matches(
         .cmp(&left_dir.components().count())
         .then_with(|| include_version(right, right_dir).cmp(&include_version(left, left_dir)))
         .then_with(|| gtk_variant(right_dir).cmp(&gtk_variant(left_dir)))
-        .then_with(|| {
-            // <SDL_image.h> in the SDL2 folder belongs to SDL2_image. <Python.h>
-            // in python3.14 belongs to python-3.14-embed, because python-3.14
-            // is for extension modules and links nothing.
-            let rank = |package: &Package, dir: &Path| {
-                let folder = dir.file_name().and_then(|name| name.to_str());
-                let mut names = names(&format!("{}/{include}", folder.unwrap_or_default()));
-                // <libsmbclient.h> shares a folder with other Samba libraries.
-                names.extend(header_names::names(include));
-                let links = !package.declared_libraries.is_empty();
-                let package = normalize(&package.name);
-                let matches = names.iter().enumerate().filter_map(|(position, name)| {
-                    let name = normalize(name);
-                    let bare = |name: &str| name.strip_prefix("lib").map(str::to_owned);
-                    let same = package == name || bare(&name).is_some_and(|name| package == name);
-                    let detail = match (same, links) {
-                        (true, true) => 0,
-                        (false, true) if package.starts_with(&name) => 1,
-                        (true, false) => 2,
-                        _ => return None,
-                    };
-                    Some((position, detail))
-                });
-                matches.min().unwrap_or((names.len(), 0))
-            };
-            rank(left, left_dir).cmp(&rank(right, right_dir))
-        })
+        .then_with(|| name_rank(include, left, left_dir).cmp(&name_rank(include, right, right_dir)))
         .then_with(|| {
             let prefix = include.split_once('/').map(|(name, _)| name);
             let matches = |p: &Package| prefix.is_some_and(|s| p.name.eq_ignore_ascii_case(s));
@@ -2133,5 +2440,84 @@ mod tests {
                 "-lm"
             ]
         );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn cmake_targets_provide_only_headers_without_a_package() {
+        use crate::cmake::Target;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str, headers: &[&str]| {
+            let path = dir.path().join(name);
+            fs::create_dir_all(&path).unwrap();
+            for header in headers {
+                fs::write(path.join(header), "").unwrap();
+            }
+            path.to_str().unwrap().to_owned()
+        };
+        let packaged = folder("packaged", &["both.h"]);
+        let one = folder("one", &["both.h", "one.h", "job.h"]);
+        let parts = folder("parts", &["core.h", "shared.h", "job.h"]);
+        let variants = folder("variants", &["variant.h"]);
+        let layers = folder("layers", &["layer.h"]);
+        let target = |package: &str, include: &str, links: &[&str]| Target {
+            package: package.into(),
+            includes: vec![include.into()],
+            links: links.iter().map(|link| (*link).into()).collect(),
+            ..Target::default()
+        };
+        let mut snapshot = Snapshot {
+            packages: vec![Package {
+                name: "packaged".into(),
+                include_dirs: vec![packaged.into()],
+                ..Package::default()
+            }],
+            ..Snapshot::default()
+        };
+        for (name, value) in [
+            ("One::One", target("One", &one, &["Threads::Threads"])),
+            ("Parts::Core", target("Parts", &parts, &[])),
+            ("Parts::Gui", target("Parts", &parts, &[])),
+            ("v_shared", target("v", &variants, &[])),
+            ("v_static", target("v", &variants, &[])),
+            ("Layers::Low", target("Layered", &layers, &[])),
+            ("Layers::High", target("Layered", &layers, &["Layers::Low"])),
+        ] {
+            snapshot.cmake_targets.insert(name.into(), value);
+        }
+        let system = snapshot.clone().into_system();
+        let label = |header: &str| system.resolve(header).map(|dep| dep.label());
+        assert_eq!(label("both.h").as_deref(), Some("packaged"));
+        assert_eq!(label("one.h").as_deref(), Some("One::One"));
+        assert_eq!(label("core.h").as_deref(), Some("Parts::Core"));
+        assert_eq!(label("layer.h").as_deref(), Some("Layers::High"));
+        assert!(system.has_header("one.h"));
+        assert_eq!(system.cmake_help("one.h"), None);
+        assert_eq!(system.cmake_help("absent.h"), None);
+        // A wrong guess would only fail when linking.
+        for (header, first) in [
+            ("shared.h", "Parts::Core, Parts::Gui"),
+            ("variant.h", "v_shared, v_static"),
+            ("job.h", "One::One, Parts::Core, Parts::Gui"),
+        ] {
+            assert_eq!(label(header), None, "{header}");
+            let help = system.cmake_help(header).unwrap();
+            assert!(help.contains(first), "{help}");
+            assert!(help.contains(toolchain::HEADER_PROVIDERS), "{help}");
+        }
+
+        // An unreadable target says what is missing instead of losing it.
+        for (link, reason) in [
+            ("Missing::Library", "dependency Missing::Library"),
+            ("$<LINK_ONLY:other>", "cannot evaluate $<LINK_ONLY:other>"),
+        ] {
+            let mut snapshot = snapshot.clone();
+            let one = snapshot.cmake_targets.get_mut("One::One").unwrap();
+            one.links = vec![link.into()];
+            let system = snapshot.into_system();
+            assert_eq!(system.resolve("one.h"), None);
+            let help = system.cmake_help("one.h").unwrap();
+            assert!(help.contains(reason), "{help}");
+        }
     }
 }

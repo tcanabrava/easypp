@@ -38,7 +38,7 @@ flowchart TD
 | --- | --- |
 | `easypp-core` | `layout` finds and locks the project root. `source` classifies files and scans source text. `options` selects build directories, and `toolchain` chooses compilers and flags. [Crate modules](crates/core/src/lib.rs) |
 | `easypp-provision` | `dependency` prepares Git and local sources alongside Conan, vcpkg, and Spack metadata. `git` fetches single revisions for source dependencies and the example catalog. [Crate modules](crates/provision/src/lib.rs) |
-| `easypp-deps` | `system` maps headers to libraries and flags. `qt` and `kde` recognize framework inputs and tools. [Crate modules](crates/deps/src/lib.rs) |
+| `easypp-deps` | `system` maps headers to libraries and flags, and `cmake` reads installed CMake targets. `qt` and `kde` recognize framework inputs and tools. [Crate modules](crates/deps/src/lib.rs) |
 | `easypp-build` | `project` discovers targets and dependencies. `builder` creates and executes the build plan. `cache` stores discovery results. [Crate modules](crates/build/src/lib.rs) |
 | `easypp-runner` | `Stage` keeps executables, libraries, and generated data available across rebuilds. `testrun` shares staging and reports between native tests and the [ReFrame adapter](crates/runner/src/testrun/reframe.rs). [Runtime and debugging](crates/runner/src/lib.rs) |
 | `easypp-packaging` | CMake export and native installation use the same library metadata and header selection. [Crate modules](crates/packaging/src/lib.rs) |

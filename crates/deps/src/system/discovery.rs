@@ -1,7 +1,7 @@
 //! Compiler search paths, pkg-config metadata, and the discovery cache snapshot.
 
 use super::{Flags, LinkInput, declared_library_names, flag_dirs, linker_arguments};
-use crate::dependency::pc_paths;
+use crate::{cmake, dependency::pc_paths};
 use easypp_core::{cross, generated, process, source::Lang, toolchain};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 22; // Discover native macOS and Windows linker inputs.
+const RULES_VERSION: u32 = 23; // Read the targets of all CMake packages.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -57,8 +57,10 @@ pub struct Snapshot {
     /// Folders searched for `.pc` files, existing or not.
     pub pc_dirs: Vec<PathBuf>,
     pub packages: Vec<Package>,
-    /// Imported target to owning CMake package, including nonstandard SDK roots.
-    pub cmake_packages: BTreeMap<String, String>,
+    /// Imported targets of installed CMake packages.
+    pub cmake_targets: cmake::Targets,
+    /// CMake package folders and files, existing or not.
+    pub cmake_paths: Vec<PathBuf>,
     pub pkg_config: bool,
     #[serde(default)]
     pub target_tools: Vec<PathBuf>,
@@ -141,7 +143,8 @@ impl Snapshot {
         }
         snapshot.pkg_config = process::in_path("pkg-config");
         snapshot.load_packages();
-        crate::kde::packages(&mut snapshot);
+        (snapshot.cmake_targets, snapshot.cmake_paths) =
+            cmake::installed(&snapshot.lib_dirs, &snapshot.include_dirs);
         snapshot
     }
 
@@ -226,7 +229,8 @@ impl Snapshot {
             .include_dirs
             .iter()
             .chain(&self.lib_dirs)
-            .chain(&self.pc_dirs);
+            .chain(&self.pc_dirs)
+            .chain(&self.cmake_paths);
         // Qt installs private headers under the public module's include directory.
         // Include that directory in the fingerprint so installing them refreshes
         // an existing project's snapshot.
@@ -555,11 +559,7 @@ pub fn package_metadata(
     (version, metadata)
 }
 
-pub(crate) fn query_pkg_flag(
-    mut command: Command,
-    name: &str,
-    flag: &str,
-) -> Result<Vec<String>, String> {
+fn query_pkg_flag(mut command: Command, name: &str, flag: &str) -> Result<Vec<String>, String> {
     let bytes = output(command.args([flag, name]))?;
     Ok(split_flags(&String::from_utf8_lossy(&bytes)))
 }

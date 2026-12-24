@@ -1316,3 +1316,131 @@ fn common_system_headers_link_a_real_call() {
         assert!(p.exists(&format!("build/release/bin/{name}")), "{name}");
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn libraries_that_only_ship_a_cmake_package_are_found() {
+    let p = Project::temporary("cmake-only-library");
+    let sdk = p.dir.join("sdk");
+    p.write("sdk/include/trialkit/trial.h", "int trial_value(void);\n")
+        .write("sdk/include/trialkit/shared.h", "int trial_value(void);\n")
+        .write(
+            "sdk/trial.c",
+            "int trial_value(void) { return TRIAL_VALUE; }\n",
+        );
+    fs::create_dir_all(sdk.join("lib")).unwrap();
+    for (name, value) in [("trial", 41), ("trial_extra", 0)] {
+        let library = format!("sdk/lib/lib{name}.so");
+        let status = Command::new("cc")
+            .args(["-shared", "-fPIC", "sdk/trial.c", "-o", &library])
+            .arg(format!("-DTRIAL_VALUE={value}"))
+            .current_dir(&p.dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let target = |name: &str, library: &str| {
+        format!(
+            "add_library({name} SHARED IMPORTED)\nset_target_properties({name} PROPERTIES\n  INTERFACE_COMPILE_DEFINITIONS \"TRIAL_STEP=1\"\n  INTERFACE_INCLUDE_DIRECTORIES \"${{_IMPORT_PREFIX}}/include/trialkit\"\n  IMPORTED_LOCATION_RELEASE \"${{_IMPORT_PREFIX}}/lib/lib{library}.so\"\n  IMPORTED_NO_SONAME_RELEASE TRUE\n)\nset_property(TARGET {name} APPEND PROPERTY IMPORTED_CONFIGURATIONS RELEASE)\n"
+        )
+    };
+    let prefix =
+        "get_filename_component(_IMPORT_PREFIX \"${CMAKE_CURRENT_LIST_DIR}/../../..\" ABSOLUTE)\n";
+    let export = |targets: &str| {
+        p.write(
+            "sdk/lib/cmake/trialkit-1.2/trialkit-targets.cmake",
+            &format!("{prefix}{targets}"),
+        );
+    };
+    let one = target("Kit::trial", "trial");
+    export(&one);
+    p.write(
+        "sdk/lib/cmake/trialkit-1.2/trialkit-config.cmake",
+        "include(\"${CMAKE_CURRENT_LIST_DIR}/trialkit-targets.cmake\")\n",
+    )
+    .write(
+        "src/bin/show.c",
+        "#include <trial.h>\n#include <stdio.h>\nint main(void) { printf(\"value %d\\n\", trial_value() + TRIAL_STEP); }\n",
+    );
+    let run = |args: &[&str], pin: Option<&str>| {
+        let mut command = Command::new(easypp());
+        command
+            .args(args)
+            .current_dir(&p.dir)
+            .env("LDFLAGS", format!("-L{}", sdk.join("lib").display()));
+        if let Some(pin) = pin {
+            command.env("EASYPP_HEADER_PROVIDERS", pin);
+        }
+        let out = command.output().unwrap();
+        (out.status.success(), text(&out))
+    };
+    let (ok, out) = run(&["run", "--release"], None);
+    assert!(ok && out.contains("value 42"), "{out}");
+    let (_, out) = run(&["build", "--release"], None);
+    assert!(!out.contains("Compiling"), "{out}");
+    let (_, out) = run(&["info", "--explain", "--release"], None);
+    assert!(out.contains("Provider Kit::trial"), "{out}");
+    assert!(out.contains("CMake package trialkit"), "{out}");
+
+    if have("cmake") && have("ninja") {
+        let (ok, out) = run(&["export-cmake"], None);
+        assert!(ok, "{out}");
+        let prefix = format!("-DCMAKE_PREFIX_PATH={}", sdk.display());
+        for args in [
+            &[
+                "-S",
+                ".",
+                "-B",
+                "build-cmake",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+                &prefix,
+            ][..],
+            &["--build", "build-cmake"],
+        ] {
+            let out = Command::new("cmake")
+                .args(args)
+                .current_dir(&p.dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+        }
+        let out = Command::new(p.dir.join("build-cmake/show"))
+            .output()
+            .unwrap();
+        assert!(text(&out).contains("value 42"), "{}", text(&out));
+    }
+
+    // Two targets share the folder, and nothing says which one has the header.
+    export(&format!("{one}{}", target("Kit::extra", "trial_extra")));
+    p.write(
+        "src/bin/show.c",
+        "#include <shared.h>\n#include <stdio.h>\nint main(void) { printf(\"value %d\\n\", trial_value() + TRIAL_STEP); }\n",
+    );
+    let (ok, out) = run(&["build", "--release"], None);
+    assert!(!ok);
+    assert!(
+        out.contains(
+            "'shared.h' is in the include folders of several CMake targets: Kit::extra, Kit::trial."
+        ),
+        "{out}"
+    );
+    for (pin, value) in [("Kit::trial", "value 42"), ("Kit::extra", "value 1")] {
+        let pin = format!("{{\"shared.h\":\"{pin}\"}}");
+        let (ok, out) = run(&["run", "--release"], Some(&pin));
+        assert!(ok && out.contains(value), "{out}");
+    }
+
+    // The settings of the target need something easypp cannot find.
+    export(&one.replace(
+        "  IMPORTED_NO_SONAME",
+        "  INTERFACE_LINK_LIBRARIES \"Absent::library\"\n  IMPORTED_NO_SONAME",
+    ));
+    let (ok, out) = run(&["build", "--release"], None);
+    assert!(!ok);
+    assert!(
+        out.contains("belongs to the CMake target Kit::trial, but easypp found no package for its dependency Absent::library"),
+        "{out}"
+    );
+}
