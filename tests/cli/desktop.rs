@@ -152,6 +152,195 @@ int main(void) {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn gsettings_schemas_work_in_programs_tests_and_installs() {
+    if !have("glib-compile-schemas") || !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("gsettings");
+    let schema = |id: &str, count: &str| {
+        format!(
+            "<schemalist><schema id='{id}' path='/org/example/{id}/'><key name='count' type='i'><default>{count}</default></key></schema></schemalist>\n"
+        )
+    };
+    let cache = "build/release/gen/share/glib-2.0/schemas/gschemas.compiled";
+    p.write("data/demo.gschema.xml", &schema("org.example.demo", "41"))
+        .write(
+            "src/bin/show.c",
+            r#"#include <gio/gio.h>
+int main(void) {
+    GSettings *settings = g_settings_new("org.example.demo");
+    g_print("count %d\n", g_settings_get_int(settings, "count"));
+    g_object_unref(settings);
+}
+"#,
+        )
+        .write(
+            "src/tests/change.c",
+            r#"#define G_SETTINGS_ENABLE_BACKEND
+#include <gio/gio.h>
+#include <gio/gsettingsbackend.h>
+int main(void) {
+    GSettingsBackend *backend = g_settings_backend_get_default();
+    GSettings *settings = g_settings_new("org.example.demo");
+    gboolean memory = g_str_equal(G_OBJECT_TYPE_NAME(backend), "GMemorySettingsBackend");
+    gboolean changed = memory && g_settings_set_int(settings, "count", 7) &&
+        g_settings_get_int(settings, "count") == 7;
+    g_object_unref(settings);
+    g_object_unref(backend);
+    return !changed;
+}
+"#,
+        );
+    let run = || p.ok(&["run", "--release"]);
+    let first = run();
+    assert!(
+        first.contains("Generating glib-compile-schemas data"),
+        "{first}"
+    );
+    assert!(first.contains("count 41"), "{first}");
+    assert!(!run().contains("Generating"));
+    p.write("data/demo.gschema.xml", &schema("org.example.demo", "42"));
+    assert!(run().contains("count 42"));
+    assert!(p.ok(&["test", "--release"]).contains("1 passed; 0 failed"));
+
+    // The cache follows schemas that are added and removed.
+    let has_extra = || {
+        fs::read(p.dir.join(cache))
+            .unwrap()
+            .windows(17)
+            .any(|bytes| bytes == b"org.example.extra")
+    };
+    p.write("data/extra.gschema.xml", &schema("org.example.extra", "1"));
+    run();
+    assert!(has_extra());
+    p.remove("data/extra.gschema.xml");
+    run();
+    assert!(!has_extra());
+
+    p.write("data/demo.gschema.xml", &schema("org.example.demo", "many"));
+    let broken = p.run(&["build", "--release"]);
+    assert!(!broken.status.success());
+    assert!(
+        text(&broken).contains("demo.gschema.xml"),
+        "{}",
+        text(&broken)
+    );
+    p.write("data/demo.gschema.xml", &schema("org.example.demo", "42"));
+
+    // Installed programs share a cache, so it has to keep the other schemas.
+    let prefix = p.dir.join("prefix");
+    let installed = prefix.join("share/glib-2.0/schemas");
+    let other = installed.join("other.gschema.xml");
+    fs::create_dir_all(&installed).unwrap();
+    fs::write(&other, schema("org.example.other", "5")).unwrap();
+    // A cache left in the source tree is not part of the project.
+    p.write("data/glib-2.0/schemas/gschemas.compiled", "stale");
+    let program = |name: &str, directory: &Path| {
+        let out = Command::new(directory.join("bin").join(name))
+            .env(
+                "XDG_DATA_DIRS",
+                format!("{}:/usr/share", directory.join("share").display()),
+            )
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let prefix_arg = prefix.to_str().unwrap();
+    p.ok(&["install", "--release", "--prefix", prefix_arg]);
+    assert!(installed.join("demo.gschema.xml").is_file());
+    assert!(program("show", &prefix).contains("count 42"));
+    let shared = || fs::read(installed.join("gschemas.compiled")).unwrap();
+    let mentions = |id: &str| {
+        shared()
+            .windows(id.len())
+            .any(|bytes| bytes == id.as_bytes())
+    };
+    assert!(mentions("org.example.other"));
+    p.ok(&["uninstall", "--prefix", prefix_arg]);
+    assert!(mentions("org.example.other") && !mentions("org.example.demo"));
+    fs::remove_file(other).unwrap();
+    p.ok(&["install", "--release", "--prefix", prefix_arg]);
+    p.ok(&["uninstall", "--prefix", prefix_arg]);
+    assert!(!installed.join("gschemas.compiled").exists());
+
+    // The system builds the cache when it installs a package.
+    let staging = p.dir.join("staging");
+    let out = Command::new(easypp())
+        .args(["install", "--release", "--prefix", "/usr"])
+        .current_dir(&p.dir)
+        .env("DESTDIR", &staging)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let staged = staging.join("usr/share/glib-2.0/schemas");
+    assert!(staged.join("demo.gschema.xml").is_file());
+    assert!(!staged.join("gschemas.compiled").exists());
+
+    if have("cmake") && have("ninja") {
+        p.ok(&["export-cmake"]);
+        run_cmake(
+            &p,
+            &[
+                "-S",
+                ".",
+                "-B",
+                "cb",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ],
+        );
+        let build = || run_cmake(&p, &["--build", "cb"]);
+        build();
+        assert!(build().contains("no work to do"));
+        let out = Command::new("ctest")
+            .args(["--test-dir", "cb", "--output-on-failure"])
+            .current_dir(&p.dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        p.write("data/demo.gschema.xml", &schema("org.example.demo", "43"));
+        build();
+        let prefix = p.dir.join("cmake prefix");
+        run_cmake(
+            &p,
+            &["--install", "cb", "--prefix", prefix.to_str().unwrap()],
+        );
+        assert!(program("show", &prefix).contains("count 43"));
+        let out = Command::new("cmake")
+            .args(["--install", "cb", "--prefix", "/usr"])
+            .current_dir(&p.dir)
+            .env("DESTDIR", p.dir.join("cmake-staging"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let staged = p.dir.join("cmake-staging/usr/share/glib-2.0/schemas");
+        assert!(staged.join("demo.gschema.xml").is_file());
+        assert!(!staged.join("gschemas.compiled").exists());
+    }
+
+    p.write(
+        "data/glib-2.0/schemas/second.gschema.xml",
+        &schema("org.example.second", "1"),
+    );
+    let split = p.run(&["build", "--release"]);
+    assert!(!split.status.success());
+    assert!(
+        text(&split).contains("Keep all GSettings schemas"),
+        "{}",
+        text(&split)
+    );
+
+    p.remove("data/demo.gschema.xml");
+    p.write("src/bin/show.c", "int main(void) { return 0; }\n");
+    p.remove("data/glib-2.0/schemas/second.gschema.xml");
+    p.ok(&["build", "--release"]);
+    assert!(!p.exists(cache));
+}
+
 #[test]
 fn qt_translation_catalogs_work_in_static_and_shared_libraries() {
     let Ok(bindir) = Command::new("pkg-config")

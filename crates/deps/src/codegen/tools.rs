@@ -57,6 +57,7 @@ tools! {
     Bison: "bison", Path, "bison and make sure it is on PATH";
     Msgfmt: "msgfmt", Path, "the gettext tools";
     GlibCompileResources: "glib-compile-resources", Path, "the GLib development tools";
+    GlibCompileSchemas: "glib-compile-schemas", Path, "the GLib development tools";
     GdbusCodegen: "gdbus-codegen", Executable, "the GLib development tools";
     Protoc: "protoc", Executable, "the Protocol Buffers compiler";
     ProtocGenC: "protoc-gen-c", Executable, "the protobuf-c compiler plugin";

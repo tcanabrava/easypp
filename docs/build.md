@@ -1563,8 +1563,8 @@ or registered by reinstalling with `--override`.
 Lay out `data/` the same way as `share/`. For example, put desktop files
 in `data/applications/`, AppStream metadata in `data/metainfo/`, icons
 in `data/icons/hicolor/`, and application assets in `data/<application>/`.
-Top-level desktop files, AppStream metadata, and KDE-style
-`<size>-apps-<name>.png` icons also go to their standard locations.
+Top-level desktop files, AppStream metadata, [GSettings schemas](desktop.md)
+and KDE-style `<size>-apps-<name>.png` icons also go to their standard locations.
 
 If system installation is blocked by permissions, easypp uses `~/easypp`
 and writes an executable `~/easypp/launch.sh`. Run it directly when that

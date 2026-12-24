@@ -31,7 +31,7 @@ use easypp_core::{
     toolchain, ui,
 };
 use easypp_deps::{
-    codegen, dependency, gettext, grammar, qt,
+    codegen, dependency, gettext, grammar, gsettings, qt,
     system::{Flags, SysDep, System},
 };
 use std::cell::{OnceCell, RefCell};
@@ -260,6 +260,7 @@ pub struct Project {
     /// The code generators some component or catalog needs.
     pub tools: codegen::Tools,
     pub gettext: Vec<gettext::Catalog>,
+    pub gsettings: Option<gsettings::Schemas>,
     pub modules: crate::modules::Modules,
     pub(crate) executables: ExecutableSelection,
 }
@@ -730,6 +731,7 @@ fn discover(
     }
 
     let gettext = gettext::discover()?;
+    let gsettings = gsettings::discover()?;
     let components = libs
         .values()
         .map(|lib| (lib.name.as_str(), &lib.build))
@@ -754,7 +756,8 @@ fn discover(
                     .into_iter()
                     .map(move |need| (name, need))
             })
-            .chain(gettext::needs(&gettext).map(|need| ("po", need))),
+            .chain(gettext::needs(&gettext).map(|need| ("po", need)))
+            .chain(gsettings::needs(gsettings.as_ref()).map(|need| ("data", need))),
         uses_qt,
     )?;
     let sdk_metatypes = tools
@@ -876,6 +879,7 @@ fn discover(
         generated,
         tools,
         gettext,
+        gsettings,
         modules,
         executables,
     })

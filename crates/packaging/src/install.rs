@@ -5,6 +5,7 @@ use easypp_build::{
     project::{Library, Project},
 };
 use easypp_core::{options::Options, source::Lang, ui};
+use easypp_deps::gsettings;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 #[cfg(target_os = "linux")]
@@ -156,6 +157,10 @@ pub fn run(
                 ));
             }
             let dest = data_destination(path.strip_prefix(data).unwrap());
+            if project.gsettings.is_some() && dest == Path::new("share").join(gsettings::CACHE) {
+                // Installed schemas share one cache, which no project owns.
+                return Ok(());
+            }
             add_file(&mut files, dest, path)
         })?,
     }
@@ -178,11 +183,37 @@ pub fn run(
             prefix.display()
         ),
     );
+    // A package must not contain the cache. The system it is installed on
+    // builds its own from the schemas of all packages.
+    if project.gsettings.is_some() && !destination.is_staged() {
+        gsettings::refresh(&schema_directory(&prefix))?;
+    }
     Ok(())
+}
+
+fn schema_directory(prefix: &Path) -> PathBuf {
+    prefix.join("share").join(gsettings::DIRECTORY)
+}
+
+/// Run `uninstall` and drop the schemas it removed from the shared cache.
+fn updating_schemas<T>(prefix: &Path, uninstall: impl FnOnce() -> T) -> T {
+    let directory = schema_directory(prefix);
+    let before = gsettings::files_in(&directory);
+    let result = uninstall();
+    if gsettings::files_in(&directory) != before
+        && let Err(error) = gsettings::refresh(&directory)
+    {
+        ui::warn(&error);
+    }
+    result
 }
 
 #[cfg(target_os = "linux")]
 impl Destination {
+    fn is_staged(&self) -> bool {
+        matches!(self, Self::Staged { .. })
+    }
+
     fn publish(
         &self,
         built: &builder::BuildResult<'_>,
@@ -248,15 +279,17 @@ pub fn uninstall(
     lock: &File,
     cancelled: impl Fn() -> bool,
 ) -> Result<(), String> {
-    if matches!(destination, Destination::Staged { .. }) {
+    if destination.is_staged() {
         return Err("easypp uninstall requires an installed prefix. DESTDIR selects a packaging staging tree.".into());
     }
     let root = canonical_project(root)?;
     let owner = rustix::process::getuid().as_raw();
     let mut found = false;
     for prefix in destination.managed_prefixes() {
-        let removal = uninstall_from(Some(lock), &prefix, &root, owner, &cancelled)
-            .map_err(|e| format!("cannot uninstall from {}: {e}", prefix.display()))?;
+        let removal = updating_schemas(&prefix, || {
+            uninstall_from(Some(lock), &prefix, &root, owner, &cancelled)
+        })
+        .map_err(|e| format!("cannot uninstall from {}: {e}", prefix.display()))?;
         if let Some(count) = removal {
             found = true;
             ui::status(
@@ -550,6 +583,9 @@ fn data_destination(path: &Path) -> PathBuf {
         if name.ends_with(".metainfo.xml") || name.ends_with(".appdata.xml") {
             return share.join("metainfo").join(path);
         }
+        if gsettings::is_schema_file(path) {
+            return share.join(gsettings::DIRECTORY).join(path);
+        }
         if let Some((size, icon)) = name.split_once("-apps-")
             && size.parse::<u32>().is_ok_and(|n| n > 0)
             && icon.ends_with(".png")
@@ -635,6 +671,10 @@ mod tests {
         for (input, output) in [
             ("demo.desktop", "share/applications/demo.desktop"),
             ("demo.appdata.xml", "share/metainfo/demo.appdata.xml"),
+            (
+                "org.demo.gschema.xml",
+                "share/glib-2.0/schemas/org.demo.gschema.xml",
+            ),
             (
                 "32-apps-demo.png",
                 "share/icons/hicolor/32x32/apps/demo.png",

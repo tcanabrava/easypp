@@ -16,7 +16,9 @@ use easypp_core::{
     toolchain,
 };
 use easypp_deps::codegen::Tool;
-use easypp_deps::{codegen, dependency, gettext, glib, grammar, qt, soap, system::SysDep};
+use easypp_deps::{
+    codegen, dependency, gettext, glib, grammar, gsettings, qt, soap, system::SysDep,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -117,6 +119,9 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
     for catalog in &project.gettext {
         check_path(catalog.source())?;
         check_path(catalog.destination())?;
+    }
+    for schema in project.gsettings.iter().flat_map(|found| found.files()) {
+        check_path(schema)?;
     }
     let libraries = project.libs.values().map(|l| (&l.name, &l.dir, &l.build));
     let programs = project.targets().map(|t| (&t.name, &t.dir, &t.build));
@@ -315,6 +320,10 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
         prefix
     };
     let gettext_target = (!project.gettext.is_empty()).then(|| available_prefix("easypp_gettext"));
+    let gsettings_target = project
+        .gsettings
+        .as_ref()
+        .map(|_| available_prefix("easypp_gsettings"));
     let bison_prefix = available_prefix("easypp_bison_");
     let qml_prefix = available_prefix("easypp_qml_archive_");
     let names = TargetNames {
@@ -520,6 +529,9 @@ endif()
         ));
         add_subdirectory(w, Path::new(""), Path::new("po"));
     }
+    if let (Some(schemas), Some(target)) = (&project.gsettings, &gsettings_target) {
+        gsettings_schemas(w, schemas, target);
+    }
     if !packages.is_empty() || !project.bins.is_empty() {
         let _ = writeln!(w, "include({INSTALL})\n");
         files.push(helper(INSTALL, include_str!("export/install.cmake")));
@@ -588,10 +600,10 @@ endif()
         files.push((Path::new("src").join(CMAKE_LISTS), src));
         add_subdirectory(w, Path::new(""), Path::new("src"));
     }
-    if let Some(gettext_target) = gettext_target {
+    for data_target in [gettext_target, gsettings_target].into_iter().flatten() {
         for target in project.targets() {
             let name = &names.programs[target.entry.as_path()];
-            let _ = writeln!(w, "add_dependencies({name} {gettext_target})");
+            let _ = writeln!(w, "add_dependencies({name} {data_target})");
         }
     }
     if let Some(first) = packages.first() {
@@ -646,6 +658,40 @@ fn gettext_catalogs(catalogs: &[gettext::Catalog], target: &str) -> String {
         list(outputs)
     );
     out
+}
+
+fn gsettings_schemas(w: &mut String, schemas: &gsettings::Schemas, target: &str) {
+    let program = program_reference(Tool::GlibCompileSchemas);
+    let output = format!("${{PROJECT_BINARY_DIR}}/share/{}", gsettings::CACHE);
+    let sources: Vec<_> = schemas
+        .files()
+        .iter()
+        .map(|p| project_path_body(p))
+        .collect();
+    let step = gsettings::command(
+        Path::new(&program),
+        Path::new(&project_path_body(schemas.directory())),
+        Path::new(&output),
+    )
+    .dependencies(sources.iter().map(PathBuf::from));
+    let _ = writeln!(w, "include(GNUInstallDirs)");
+    emit_command(w, &step);
+    let _ = writeln!(w, "add_custom_target({target} ALL DEPENDS \"{output}\")");
+    let directory = gsettings::DIRECTORY;
+    let _ = writeln!(
+        w,
+        "install(FILES {} DESTINATION \"${{CMAKE_INSTALL_DATADIR}}/{directory}\")",
+        cmake_arguments(&sources)
+    );
+    // Installed schemas share one cache. A staged package must not contain it.
+    let _ = writeln!(
+        w,
+        "install(CODE \"
+  if(\\\"\\$ENV{{DESTDIR}}\\\" STREQUAL \\\"\\\")
+    get_filename_component(schemas \\\"${{CMAKE_INSTALL_DATADIR}}/{directory}\\\" ABSOLUTE BASE_DIR \\\"\\${{CMAKE_INSTALL_PREFIX}}\\\")
+    execute_process(COMMAND \\\"{program}\\\" \\\"\\${{schemas}}\\\" COMMAND_ERROR_IS_FATAL ANY)
+  endif()\")"
+    );
 }
 
 fn install_library(
@@ -1517,7 +1563,12 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &TargetNam
             environment
                 .extend(qt::TEST_ENVIRONMENT.map(|(name, value)| format!("{name}=set:{value}")));
         }
-        if !project.gettext.is_empty() {
+        if project.gsettings.is_some() {
+            environment.extend(
+                gsettings::TEST_ENVIRONMENT.map(|(name, value)| format!("{name}=set:{value}")),
+            );
+        }
+        if !project.gettext.is_empty() || project.gsettings.is_some() {
             environment.push("XDG_DATA_DIRS=path_list_prepend:${PROJECT_BINARY_DIR}/share".into());
         }
         if !environment.is_empty() {

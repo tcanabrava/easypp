@@ -227,6 +227,9 @@ for stable behavior.
   Jsonrpc-GLib, Totem PL Parser, GNOME Font Viewer, Zenity and GNOME Logs build
   natively and as exported CMake projects, and a second build does nothing. Their 25
   ported tests pass. GLib enums and marshallers come from `easypp/generate.py`.
+- [x] **MEDIUM · GSettings schemas.** A program with its own schema, such as GNOME Logs,
+  stopped at startup because nothing compiled the schema. Easypp now compiles,
+  installs and exports the schemas in `data/`. [Regression](tests/cli/desktop.rs).
 
 ## Development checks completed
 
