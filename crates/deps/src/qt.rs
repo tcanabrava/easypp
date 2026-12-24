@@ -434,10 +434,13 @@ fn missing_import(line: &str) -> Option<&str> {
     .then_some(uri)
 }
 
+/// Label of the steps that run moc on one file.
+pub const MOC: &str = "moc";
+
 /// moc for one header or source, with the component's flags.
 pub(crate) fn moc_step(ctx: &Context, input: &Path, output: PathBuf) -> Step {
     let depfile = output.with_added_extension("d");
-    Step::new("moc", ctx.tools.path(Tool::Moc), input, &output)
+    Step::new(MOC, ctx.tools.path(Tool::Moc), input, &output)
         .stage(Stage::Generate)
         .depends_on(ctx.moc_predefines)
         .args(ctx.moc_flags)
@@ -701,17 +704,23 @@ pub fn component_identifier(gen_dir: &Path) -> String {
         .collect()
 }
 
-/// moc understands -I and -D but not -isystem.
+/// The preprocessor flags among `compile_flags`, in the spelling moc accepts.
 pub fn moc_flags(compile_flags: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut it = compile_flags.iter();
     while let Some(flag) = it.next() {
-        if flag == "-isystem" {
-            if let Some(dir) = it.next() {
-                out.push(format!("-I{dir}"));
+        match flag.as_str() {
+            "-isystem" => out.extend(it.next().map(|dir| format!("-I{dir}"))),
+            "-I" | "-D" | "-U" => out.extend(it.next().map(|value| format!("{flag}{value}"))),
+            "-include" => {
+                if let Some(file) = it.next() {
+                    out.extend(["--include".into(), file.clone()]);
+                }
             }
-        } else if flag.starts_with("-I") || flag.starts_with("-D") {
-            out.push(flag.clone());
+            _ if ["-I", "-D", "-U"].iter().any(|name| flag.starts_with(name)) => {
+                out.push(flag.clone());
+            }
+            _ => {}
         }
     }
     out
@@ -835,9 +844,29 @@ mod tests {
 
     #[test]
     fn converts_flags_for_moc() {
-        let flags: Vec<String> = ["-isystem", "/q", "-DA=1", "-fPIC", "-Isrc/libs"]
-            .map(String::from)
-            .into();
-        assert_eq!(moc_flags(&flags), vec!["-I/q", "-DA=1", "-Isrc/libs"]);
+        let flags = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            moc_flags(&flags(&[
+                "-isystem",
+                "/q",
+                "-DA=1",
+                "-fPIC",
+                "-Isrc/libs",
+                "-UA",
+                "-D",
+                "B",
+                "-include",
+                "config.h",
+            ])),
+            [
+                "-I/q",
+                "-DA=1",
+                "-Isrc/libs",
+                "-UA",
+                "-DB",
+                "--include",
+                "config.h"
+            ]
+        );
     }
 }

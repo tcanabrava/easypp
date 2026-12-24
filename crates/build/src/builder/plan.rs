@@ -11,6 +11,7 @@ use easypp_core::{
     generated,
     layout::{BUILD_DIR, ExecutableSelection},
     options::Options,
+    toolchain,
 };
 use easypp_deps::{
     codegen::{self, Stage, Step as CodegenStep},
@@ -77,7 +78,9 @@ pub(super) struct Component<'a> {
     /// Project sources, including custom generator outputs, before framework codegen.
     originals: &'a [PathBuf],
     /// Compiler flags for the component, including generated include paths.
-    pub(super) cflags: Vec<String>,
+    cflags: Vec<String>,
+    /// Compiler flags of moc output whose header matches a compile rule.
+    moc_cflags: HashMap<PathBuf, Vec<String>>,
     pub(super) plan: codegen::Plan,
 }
 
@@ -92,6 +95,10 @@ impl Component<'_> {
     /// Resource objects are compiled with the component but never put in static archives.
     pub(super) fn all_sources(&self) -> impl Iterator<Item = &Path> + Clone {
         self.sources().chain(self.plan.resources())
+    }
+
+    pub(super) fn cflags(&self, source: &Path) -> &[String] {
+        self.moc_cflags.get(source).unwrap_or(&self.cflags)
     }
 
     pub(super) fn produces_library(&self, opts: &Options) -> bool {
@@ -175,9 +182,22 @@ fn component<'a>(
             codegen::Role::Source,
         );
     }
+    // moc has to see the same declarations as the compiler, and its output
+    // includes the header it was made from.
+    let mut moc_cflags = HashMap::new();
+    for step in plan.steps.iter_mut().filter(|step| step.tool == qt::MOC) {
+        let options: Vec<_> = project.compile_options(&step.input).cloned().collect();
+        if options.is_empty() {
+            continue;
+        }
+        step.cmd
+            .extend(qt::moc_flags(&toolchain::expanded_compile_flags(&options)));
+        moc_cflags.insert(step.output.clone(), [cflags.as_slice(), &options].concat());
+    }
     Component {
         originals: &build.sources,
         cflags,
+        moc_cflags,
         plan,
     }
 }
@@ -251,7 +271,7 @@ impl<'a> BuildPlan<'a> {
 
         let units = plans
             .iter()
-            .flat_map(|c| c.sources().map(move |src| (src, c.cflags.as_slice())));
+            .flat_map(|c| c.sources().map(move |src| (src, c.cflags(src))));
         compile_units(
             project,
             opts,
@@ -451,7 +471,7 @@ pub(super) fn run_codegen(
         .iter()
         .map(|catalog| catalog.step(&share, &project.tools))
         .collect();
-    if plans.iter().any(|component| component.plan.uses("moc")) {
+    if plans.iter().any(|component| component.plan.uses(qt::MOC)) {
         project_steps.push(moc_predefines(opts));
     }
     let steps = project_steps

@@ -175,6 +175,17 @@ for stable behavior.
   After each one, the program must print the right number and a second build must do
   nothing. A longer comparison with clean builds covered compilers, profiles, linkage,
   interrupted builds and shadowed headers, and noticed a deliberately broken check.
+- [x] **MEDIUM · Compile rules and moc.** Definitions from `[[compile]]` reached the compiler
+  but not moc, so a signal inside an `#ifdef` was declared and never defined. Now moc and
+  its output get the matching rules. CMake exports repeat the definitions
+  that apply to a whole target, the only ones AUTOMOC reads. See the
+  [regression](tests/cli/desktop.rs).
+- [x] **LOW · Qt headers in KDE Frameworks.** Easypp did not find private headers without a
+  module name, such as `<private/qaction_p.h>` and `<qpa/qplatformwindow.h>`, nor the
+  `.moc` file of a source that has no class for moc. The 17 frameworks of tier 2 now
+  build, two of them with extra `LDFLAGS`, and a second build does nothing. The tests of
+  14 frameworks ran as `ctest` runs them. All passed except one that fails upstream too
+  and one that needs a QML plugin layout the port does not have.
 
 ## Development checks completed
 

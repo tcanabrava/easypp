@@ -220,7 +220,7 @@ fn build_targets<'a>(
     // 2. Compile (in parallel) everything that is out of date.
     let units = plans
         .iter()
-        .flat_map(|c| c.all_sources().map(move |src| (src, c.cflags.as_slice())));
+        .flat_map(|c| c.all_sources().map(move |src| (src, c.cflags(src))));
     let required_standard = project
         .modules
         .required_standard_sources(units.clone().map(|(src, _)| src));
@@ -613,7 +613,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             .iter()
             .map(|catalog| generated_share(opts).join(catalog.destination())),
     );
-    if plan.components().any(|c| c.plan.uses("moc")) {
+    if plan.components().any(|c| c.plan.uses(easypp_deps::qt::MOC)) {
         expected.insert(moc_predefines_path(opts));
     }
     for (src, _) in project.modules.standard_sources() {
@@ -626,7 +626,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             for header in project.modules.headers(src) {
                 expect_compiled(
                     &mut expected,
-                    header_unit(project, opts, src, &c.cflags, header).0,
+                    header_unit(project, opts, src, c.cflags(src), header).0,
                 );
             }
             if project.modules.provides(src) {

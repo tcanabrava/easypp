@@ -13,6 +13,7 @@ use easypp_core::{
     layout::{BIN_DIR, LIBS_DIR, TESTS_DIR},
     project_config::MANAGED_SOURCES,
     source::Lang,
+    toolchain,
 };
 use easypp_deps::codegen::Tool;
 use easypp_deps::{codegen, dependency, gettext, glib, grammar, qt, soap, system::SysDep};
@@ -766,6 +767,7 @@ struct Sources {
     files: Vec<String>,
     modules: Vec<String>,
     include_dirs: Vec<String>,
+    definitions: Vec<String>,
 }
 
 impl Sources {
@@ -786,8 +788,44 @@ impl Sources {
                 list(self.modules)
             );
         }
+        if !self.definitions.is_empty() {
+            let definitions = list(self.definitions.iter().map(|flag| quoted(flag)));
+            let _ = writeln!(
+                w,
+                "target_compile_definitions({target} PRIVATE {definitions})"
+            );
+        }
         w.push_str(&self.qml);
     }
+}
+
+/// AUTOMOC only reads the definitions of a target, so repeat there the ones
+/// that compile rules give to all of its files.
+fn moc_definitions(project: &Project, build: &BuildInputs) -> Vec<String> {
+    let moc = &build.codegen.qt.moc;
+    if moc.is_empty() {
+        return Vec::new();
+    }
+    let definitions = |source: &PathBuf| {
+        let options: Vec<_> = project.compile_options(source).cloned().collect();
+        let name = |flag: &str| flag[2..].split('=').next().unwrap().to_owned();
+        let mut out: Vec<String> = Vec::new();
+        for flag in qt::moc_flags(&toolchain::expanded_compile_flags(&options)) {
+            if flag.starts_with("-D") || flag.starts_with("-U") {
+                out.retain(|previous| name(previous) != name(&flag));
+            }
+            if flag.starts_with("-D") {
+                out.push(flag);
+            }
+        }
+        out
+    };
+    let mut files = moc.iter().chain(&build.sources).map(definitions);
+    let mut common = files.next().unwrap_or_default();
+    for other in files {
+        common.retain(|flag| other.contains(flag));
+    }
+    common
 }
 
 fn component_sources(
@@ -799,7 +837,10 @@ fn component_sources(
     names: &TargetNames<'_>,
     program: bool,
 ) -> Sources {
-    let mut sources = Sources::default();
+    let mut sources = Sources {
+        definitions: moc_definitions(project, build),
+        ..Sources::default()
+    };
     let inputs = &build.codegen;
     for src in &build.sources {
         let path = source_path(project, dir, src);

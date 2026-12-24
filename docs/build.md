@@ -655,6 +655,10 @@ one compiler argument. Matching compile rules are applied in file order,
 after project-wide compiler flags. Compilation databases and CMake exports
 include the scoped flags and omit excluded sources.
 
+For Qt classes, moc reads the preprocessor flags of the rules that match its
+input, so it sees the same declarations as the compiler. In a CMake export,
+moc only gets definitions that apply to every source and moc input of a target.
+
 A library can put its own `[[compile]]` rules in an `easypp.conf` at the
 top of its directory. Patterns there are relative to the library. Use
 `path = "**"` to match all its sources. Library rules run after the root

@@ -540,6 +540,76 @@ fn qt_source_can_include_the_moc_output_of_its_header() {
 }
 
 #[test]
+fn qt_moc_uses_the_flags_of_compile_rules() {
+    if !have("pkg-config")
+        || !Command::new("pkg-config")
+            .args(["--exists", "Qt6Core"])
+            .status()
+            .is_ok_and(|status| status.success())
+    {
+        return;
+    }
+    let project = Project::temporary("qt-moc-compile-rules");
+    project
+        .write(
+            "easypp.conf",
+            "[[compile]]\npath = 'src/libs/counter'\nflags = ['-DCOUNTS=1', '-DDROPPED=1']\n",
+        )
+        .write(
+            "src/libs/counter/easypp.conf",
+            "[[compile]]\npath = '**'\nflags = ['-UDROPPED', '-include', 'src/libs/counter/config.h']\n",
+        )
+        .write("src/libs/counter/config.h", "#pragma once\n#define RESETS 1\n")
+        .write(
+            "src/libs/counter/counter.hpp",
+            "#pragma once\n#include <QObject>\nclass Counter : public QObject {\n    Q_OBJECT\nQ_SIGNALS:\n#ifdef COUNTS\n    void changed();\n#endif\n#ifdef RESETS\n    void reset();\n#endif\n#ifdef DROPPED\n    void dropped();\n#endif\n};\nint signalCount();\n",
+        )
+        .write(
+            "src/libs/counter/counter.cpp",
+            "#include \"counter.hpp\"\n#ifdef COUNTS\nclass Helper : public QObject {\n    Q_OBJECT\n};\n#endif\nint signalCount() {\n    Helper helper;\n    Counter counter;\n    Q_EMIT counter.changed();\n    const auto *meta = helper.metaObject();\n    return meta->inherits(&QObject::staticMetaObject) ? Counter::staticMetaObject.methodCount() - QObject::staticMetaObject.methodCount() : -1;\n}\n#include \"counter.moc\"\n",
+        )
+        .write(
+            "src/bin/check.cpp",
+            "#include \"counter/counter.hpp\"\n#include <cstdio>\nint main() { std::printf(\"signals: %d\\n\", signalCount()); }\n",
+        );
+    let build = ["run", "--release", "--linkage", "shared"];
+    let result = project.ok(&build);
+    assert!(result.contains("signals: 2"), "{result}");
+    let unchanged = project.ok(&build);
+    assert!(!unchanged.contains("Generating moc"), "{unchanged}");
+
+    // moc reads the forced header too, so a change in it reaches the signals.
+    project.write("src/libs/counter/config.h", "#pragma once\n");
+    let changed = project.ok(&build);
+    assert!(changed.contains("signals: 1"), "{changed}");
+
+    if have("cmake") && have("ninja") {
+        project.write(
+            "src/libs/counter/easypp.conf",
+            "[[compile]]\npath = '**'\nflags = ['-UDROPPED']\n",
+        );
+        project.ok(&["export-cmake"]);
+        run_cmake(
+            &project,
+            &[
+                "-S",
+                ".",
+                "-B",
+                "cmake-build",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ],
+        );
+        run_cmake(&project, &["--build", "cmake-build"]);
+        let output = Command::new(project.dir.join("cmake-build/check"))
+            .output()
+            .unwrap();
+        assert!(text(&output).contains("signals: 1"), "{}", text(&output));
+    }
+}
+
+#[test]
 fn qt_moc_uses_the_compilers_implicit_header_paths() {
     if !have("pkg-config")
         || !Command::new("pkg-config")
