@@ -42,6 +42,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const STAMPS_DIR: &str = ".easypp-stamps";
@@ -1171,7 +1172,8 @@ impl<'a> Invocation<'a> {
     ) -> Result<(), String> {
         let state = output_state(output, additional_outputs)
             .map_err(|e| format!("`{}` {e}", self.program.to_string_lossy()))?;
-        let identities = recorded_identities(inputs, additional_outputs);
+        let Identities { exact, portable } = recorded_identities(inputs, additional_outputs);
+        let machine = machine();
         // A header edited during compilation can be older than the object.
         let started = self
             .started
@@ -1181,7 +1183,10 @@ impl<'a> Invocation<'a> {
         let path = stamp_path(output);
         generated::publish(
             &path,
-            &format!("{state:016x} {started} {identities:016x}\n{}", self.stamp),
+            &format!(
+                "{state:016x} {started} {machine:016x} {exact:016x} {portable:016x}\n{}",
+                self.stamp
+            ),
             true,
         )
         .map_err(|e| format!("cannot record command stamp {}: {e}", path.display()))
@@ -1221,22 +1226,61 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     observe(p).map(|(time, _)| time)
 }
 
-#[cfg(unix)]
-type FileId = (u64, u64);
-#[cfg(not(unix))]
-type FileId = ();
+/// Which file or directory a path selects.
+#[derive(Clone, Copy)]
+struct FileId {
+    device: u64,
+    inode: u64,
+    /// The numbers mean the same file on every node that mounts it.
+    shared: bool,
+    modified: Option<SystemTime>,
+    size: u64,
+}
 
 fn file_id(path: &Path, meta: &fs::Metadata) -> Option<FileId> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Some((generated::cache_device(path, meta.dev()), meta.ino()))
+        let device = generated::cache_device(path, meta.dev());
+        Some(FileId {
+            device,
+            inode: meta.ino(),
+            shared: device != meta.dev(),
+            modified: meta.modified().ok(),
+            size: meta.len(),
+        })
     }
     #[cfg(not(unix))]
     {
         let _ = (path, meta);
         None
     }
+}
+
+/// Device and inode numbers of local files are only comparable on the system
+/// that recorded them. Cluster nodes and recreated containers have their own
+/// copies of the same system headers, and devices can be renumbered at boot.
+fn machine() -> u64 {
+    static MACHINE: OnceLock<u64> = OnceLock::new();
+    *MACHINE.get_or_init(|| {
+        let mut hash = DefaultHasher::new();
+        for path in [
+            "/proc/sys/kernel/random/boot_id",
+            "/proc/sys/kernel/hostname",
+        ] {
+            fs::read(path).ok().hash(&mut hash);
+        }
+        fs::read_link("/proc/self/ns/mnt").ok().hash(&mut hash);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata("/")
+                .map(|root| root.dev())
+                .ok()
+                .hash(&mut hash);
+        }
+        hash.finish()
+    })
 }
 
 /// The input time and the file a path currently selects, following symlinks.
@@ -1273,19 +1317,39 @@ fn build_tree() -> Option<PathBuf> {
 /// Moving a prepared SDK tree into place keeps every pathname and the older
 /// timestamps of the files inside it. Record which files the inputs outside
 /// the build tree selected, so a replacement is visible on the next check.
-fn input_identities(inputs: &[PathBuf], mut identity: impl FnMut(&Path) -> Option<FileId>) -> u64 {
+fn input_identities(
+    inputs: &[PathBuf],
+    mut identity: impl FnMut(&Path) -> Option<FileId>,
+) -> Identities {
     let tree = build_tree();
-    let mut hash = DefaultHasher::new();
+    let mut exact = DefaultHasher::new();
+    let mut portable = DefaultHasher::new();
     for path in inputs {
         if !in_build_tree(path, tree.as_deref()) {
-            path.hash(&mut hash);
-            identity(path).hash(&mut hash);
+            let id = identity(path);
+            let selected = id.map(|id| (id.device, id.inode));
+            (path, selected).hash(&mut exact);
+            path.hash(&mut portable);
+            match id {
+                Some(id) if !id.shared => (id.modified, id.size).hash(&mut portable),
+                _ => selected.hash(&mut portable),
+            }
         }
     }
-    hash.finish()
+    Identities {
+        exact: exact.finish(),
+        portable: portable.finish(),
+    }
 }
 
-fn recorded_identities(inputs: Option<&[PathBuf]>, additional: &[PathBuf]) -> u64 {
+/// `portable` replaces the numbers of local files with their time and size.
+#[derive(Default)]
+struct Identities {
+    exact: u64,
+    portable: u64,
+}
+
+fn recorded_identities(inputs: Option<&[PathBuf]>, additional: &[PathBuf]) -> Identities {
     let identity = |path: &Path| observe(path).and_then(|(_, id)| id);
     match inputs {
         Some(inputs) => input_identities(inputs, identity),
@@ -1293,7 +1357,8 @@ fn recorded_identities(inputs: Option<&[PathBuf]>, additional: &[PathBuf]) -> u6
         None => additional
             .first()
             .and_then(|depfile| easypp_core::depfile::read(depfile).ok())
-            .map_or(0, |inputs| input_identities(&inputs, identity)),
+            .map(|inputs| input_identities(&inputs, identity))
+            .unwrap_or_default(),
     }
 }
 
@@ -1303,6 +1368,7 @@ fn command_stamp(cmd: &[impl AsRef<OsStr>]) -> String {
 
 const MISSING_SEARCH_DIRS: &str = "missing-search-dirs=";
 const SEARCH_DIRS: &str = "search-dirs=";
+const LOCAL_SEARCH_DIRS: &str = "local-search-dirs=";
 
 fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
     // Keep existing stamps for plain UTF-8 commands, and escape any native
@@ -1340,16 +1406,18 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
         stamp.push_str(&format!("\nforced-includes={hash:016x}"));
     }
     let mut missing = Vec::new();
-    let mut existing = DefaultHasher::new();
-    let mut any = false;
+    let mut shared = Vec::new();
+    let mut local = Vec::new();
     for dir in roots
         .iter()
         .filter(|dir| !in_build_tree(dir, tree.as_deref()))
     {
         match fs::metadata(dir) {
             Ok(meta) => {
-                any = true;
-                (dir, file_id(dir, &meta)).hash(&mut existing);
+                if let Some(id) = file_id(dir, &meta) {
+                    let dirs = if id.shared { &mut shared } else { &mut local };
+                    dirs.push((dir, id.device, id.inode));
+                }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(dir),
             Err(_) => {}
@@ -1360,10 +1428,23 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
         missing.hash(&mut hash);
         stamp.push_str(&format!("\n{MISSING_SEARCH_DIRS}{:016x}", hash.finish()));
     }
-    if any && cfg!(unix) {
-        stamp.push_str(&format!("\n{SEARCH_DIRS}{:016x}", existing.finish()));
+    for (key, dirs) in [(SEARCH_DIRS, shared), (LOCAL_SEARCH_DIRS, local)] {
+        if !dirs.is_empty() {
+            let mut hash = DefaultHasher::new();
+            dirs.hash(&mut hash);
+            stamp.push_str(&format!("\n{key}{:016x}", hash.finish()));
+        }
     }
     stamp
+}
+
+/// Whether two command stamps agree. Local directory numbers from another
+/// system say nothing about this one.
+fn same_command(recorded: &str, stamp: &str, same_machine: bool) -> bool {
+    let comparable = |stamp| {
+        str::lines(stamp).filter(move |line| same_machine || !line.starts_with(LOCAL_SEARCH_DIRS))
+    };
+    recorded == stamp || (!same_machine && comparable(recorded).eq(comparable(stamp)))
 }
 
 pub fn up_to_date(
@@ -1411,10 +1492,15 @@ fn check_freshness(
         let (state, rest) = header.split_once(' ')?;
         let (nanos, identities) = rest.split_once(' ')?;
         let started = UNIX_EPOCH.checked_add(Duration::from_nanos(nanos.parse().ok()?))?;
-        let identities = u64::from_str_radix(identities, 16).ok()?;
-        Some((state, started, identities, command))
+        let mut identities = identities
+            .split(' ')
+            .map(|field| u64::from_str_radix(field, 16).ok());
+        let same_machine = identities.next()?? == machine();
+        let (exact, portable) = (identities.next()??, identities.next()??);
+        let identities = Identities { exact, portable };
+        Some((state, started, same_machine, identities, command))
     };
-    let Some((saved, started, identities, recorded)) = parse_stamp() else {
+    let Some((saved, started, same_machine, identities, recorded)) = parse_stamp() else {
         opts.explain_rebuild(output, "invalid command stamp");
         return None;
     };
@@ -1433,7 +1519,7 @@ fn check_freshness(
             stamp_with_program(cmd, identity)
         }
     };
-    if recorded != stamp {
+    if !same_command(recorded, &stamp, same_machine) {
         if opts.explain {
             // Match stamp_with_program's fields without printing command or environment values.
             let mut before = recorded.lines().peekable();
@@ -1463,6 +1549,7 @@ fn check_freshness(
                             .filter(|line| {
                                 !line.starts_with(MISSING_SEARCH_DIRS)
                                     && !line.starts_with(SEARCH_DIRS)
+                                    && !line.starts_with(LOCAL_SEARCH_DIRS)
                             })
                             .for_each(|line| line.hash(&mut hash));
                         hash.finish()
@@ -1494,7 +1581,13 @@ fn check_freshness(
         }
         return None;
     }
-    if input_identities(inputs, |path| observe(path).and_then(|(_, id)| id)) != identities {
+    let current = input_identities(inputs, |path| observe(path).and_then(|(_, id)| id));
+    let unchanged = if same_machine {
+        current.exact == identities.exact
+    } else {
+        current.portable == identities.portable
+    };
+    if !unchanged {
         opts.explain_rebuild(output, "an input was replaced by another file");
         return None;
     }

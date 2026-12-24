@@ -953,6 +953,68 @@ fn recompiles_and_relinks_when_an_sdk_tree_is_moved_into_place() {
     assert!(!text(&run(shadow.0, shadow.1)).contains("Compiling"));
 }
 
+/// Every cluster node and every recreated container has its own copy of the
+/// system headers, with other inode numbers but the same times and sizes.
+#[cfg(unix)]
+#[test]
+fn another_machine_reuses_objects_when_its_system_headers_are_the_same() {
+    let p = Project::temporary("another-machine");
+    p.write(
+        "src/bin/app.c",
+        "#include <value.h>\n#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+    );
+    let time = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for (sdk, value) in [("sdk", "1"), ("copy", "1"), ("other", "22")] {
+        p.write(
+            &format!("{sdk}/include/value.h"),
+            &format!("#define VALUE {value}\n"),
+        );
+        let header = p.dir.join(sdk).join("include/value.h");
+        let file = fs::File::options().write(true).open(header).unwrap();
+        file.set_modified(time).unwrap();
+    }
+    let run = || {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("CPPFLAGS", "-Isdk/include")
+            .args(["run", "--release"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let replace_sdk = |from: &str| {
+        fs::rename(p.dir.join("sdk"), p.dir.join(format!("before-{from}"))).unwrap();
+        fs::rename(p.dir.join(from), p.dir.join("sdk")).unwrap();
+    };
+    // The third field of a stamp names the machine that ran the command.
+    let move_to_another_machine = || {
+        for output in ["obj/bin/.easypp-stamps/app.c.o", "bin/.easypp-stamps/app"] {
+            let path = p.dir.join("build/release").join(output);
+            let stamp = fs::read_to_string(&path).unwrap();
+            let (header, command) = stamp.split_once('\n').unwrap();
+            let mut fields: Vec<_> = header.split(' ').collect();
+            fields[2] = "0";
+            fs::write(path, format!("{}\n{command}", fields.join(" "))).unwrap();
+        }
+    };
+    assert!(run().contains("Compiling"));
+    move_to_another_machine();
+    replace_sdk("copy");
+    let same = run();
+    assert!(
+        !same.contains("Compiling") && !same.contains("Linking"),
+        "{same}"
+    );
+    // Different headers still count, although they are older than the object.
+    replace_sdk("other");
+    let changed = run();
+    assert!(
+        changed.contains("Compiling") && changed.contains("22\n"),
+        "{changed}"
+    );
+}
+
 /// Creating the target of a dangling header link changes neither the link
 /// nor any directory on its path. This also applies to top-level names.
 #[cfg(unix)]

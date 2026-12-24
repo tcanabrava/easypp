@@ -847,7 +847,10 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   search root selected. Moving a prepared tree into place, as in
   `mv sdk previous && mv next sdk`, therefore triggers recompilation or
   relinking even though every path stays the same and the new files are
-  older. On Windows, these checks use timestamps only.
+  older. Another cluster node, a recreated container or a restarted system can
+  give the same system headers other numbers. There, Easypp compares the
+  modification time and size of local inputs instead, so an unchanged project
+  is not rebuilt. On Windows, these checks use timestamps only.
 - If you suspect a stale result after changing implicit toolchain search paths
   or replacing a sysroot, run `easypp clean`. This can also be necessary when
   an optional nested header has no matching path in the previous depfile and
