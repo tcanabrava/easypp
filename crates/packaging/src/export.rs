@@ -1111,7 +1111,15 @@ fn binding_sources(
     files.extend(headers.iter().map(|p| format!("\"{}\"", p.display())));
     emit_plan(w, &plan);
     for source in plan.sources() {
-        generated_options(w, source, &["-w"]);
+        let unchecked = format!(
+            "$<$<C_COMPILER_ID:Clang,AppleClang>:{}>",
+            builder::NO_FUNCTION_CHECK
+        );
+        let mut flags = vec!["-w"];
+        if Lang::of(source) == Some(Lang::C) {
+            flags.push(&unchecked);
+        }
+        generated_options(w, source, &flags);
         files.push(format!("\"{}\"", source.display()));
     }
     if inputs.uses_dbus() {
