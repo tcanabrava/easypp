@@ -233,6 +233,14 @@ pub(super) fn have(tool: &str) -> bool {
     found || unavailable(tool)
 }
 
+pub(super) fn package(name: &str) -> bool {
+    Command::new("pkg-config")
+        .args(["--exists", name])
+        .status()
+        .is_ok_and(|status| status.success())
+        || unavailable(name)
+}
+
 /// Look up a tool that does not accept `--version`.
 pub(super) fn in_path(tool: &str) -> bool {
     easypp_core::process::in_path(tool) || unavailable(tool)

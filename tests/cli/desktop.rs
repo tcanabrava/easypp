@@ -1854,3 +1854,77 @@ int main(void) {
         assert!(cmake(&["--build", "build-cmake"]).contains("Generating"));
     }
 }
+
+#[test]
+fn gtk_builder_finds_signal_handlers_in_the_program() {
+    if !have("pkg-config") || !package("gtk4") {
+        return;
+    }
+    let p = Project::temporary("gtk-builder");
+    // GtkBuilder looks handlers up by name in the running program. An entry
+    // buffer emits signals without a display.
+    p.write(
+        "src/bin/demo/main.c",
+        r#"#include <gtk/gtk.h>
+void on_inserted(GtkEntryBuffer *buffer, guint position, char *text, guint count, gpointer data);
+void on_inserted(GtkEntryBuffer *buffer, guint position, char *text, guint count, gpointer data) {
+    (void)buffer; (void)position; (void)count; (void)data;
+    g_print("inserted %s\n", text);
+}
+int main(void) {
+    const char *ui = "<interface><object class='GtkEntryBuffer' id='name'>"
+        "<signal name='inserted-text' handler='on_inserted'/></object></interface>";
+    GtkBuilder *builder = gtk_builder_new();
+    GError *error = nullptr;
+    if (!gtk_builder_add_from_string(builder, ui, -1, &error)) {
+        g_printerr("%s\n", error->message);
+        return 1;
+    }
+    gtk_entry_buffer_set_text(GTK_ENTRY_BUFFER(gtk_builder_get_object(builder, "name")), "Ada", -1);
+    g_object_unref(builder);
+}
+"#,
+    );
+    for args in [&["run"][..], &["run", "--release"]] {
+        let output = p.ok(args);
+        assert!(output.contains("inserted Ada"), "{output}");
+    }
+    run_debug_export(&p, &["demo"]);
+}
+
+#[test]
+fn glib_callback_casts_run_in_debug_builds() {
+    if !have("pkg-config") || !package("glib-2.0") {
+        return;
+    }
+    let p = Project::temporary("glib-callbacks");
+    // GLib's documentation casts callbacks to generic types such as GFunc.
+    // Clang's function type check would stop the program at the call.
+    let source = |bump: &str| {
+        format!(
+            "#include <glib.h>\nstatic void bump(int *value, gpointer) {{ ++*value; }}\n\
+             static void each(GFunc call, int *value) {{ call(value, nullptr); }}\n\
+             int main(void) {{ int value = 0; each({bump}, &value); return value != 1; }}\n"
+        )
+    };
+    p.write("src/bin/plain.c", &source("(GFunc)bump"))
+        .write("src/bin/plus.cpp", &source("reinterpret_cast<GFunc>(bump)"));
+    p.ok(&["run", "plain"]);
+    p.ok(&["run", "plus"]);
+    run_debug_export(&p, &["plain", "plus"]);
+}
+
+fn run_debug_export(p: &Project, programs: &[&str]) {
+    if !have("cmake") || !have("ninja") {
+        return;
+    }
+    p.ok(&["export-cmake"]);
+    run_cmake(p, &["-S", ".", "-B", "build-cmake", "-G", "Ninja"]);
+    run_cmake(p, &["--build", "build-cmake"]);
+    for program in programs {
+        let out = Command::new(p.dir.join("build-cmake").join(program))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{program}: {}", text(&out));
+    }
+}

@@ -31,7 +31,7 @@ use easypp_core::{
     toolchain, ui,
 };
 use easypp_deps::{
-    codegen, dependency, gettext, grammar, gsettings, qt,
+    codegen, dependency, gettext, glib, grammar, gsettings, qt,
     system::{Flags, SysDep, System},
 };
 use std::cell::{OnceCell, RefCell};
@@ -783,7 +783,13 @@ fn discover(
                 } else {
                     &build.system
                 };
-                let flags = system.link_flags(ordered);
+                let mut flags = system.link_flags(ordered);
+                if library.is_none() && cfg!(target_os = "linux") && glib::links_gtk(&flags) {
+                    let export = "-Wl,--export-dynamic";
+                    if !flags.iter().any(|flag| flag == export) {
+                        flags.push(export.into());
+                    }
+                }
                 if let Some(directory) = qml {
                     build.codegen.qt.set_sdk_metatypes(directory, &flags);
                 }

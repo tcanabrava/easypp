@@ -756,6 +756,20 @@ fn add_subdirectory(w: &mut String, parent: &Path, dir: &Path) {
     );
 }
 
+/// GLib code calls callbacks through generic function types, which Clang's
+/// sanitizer rejects.
+fn glib_options(w: &mut String, target: &str, build: &BuildInputs) {
+    if glib::used(&build.cflags) {
+        for lang in ["C", "CXX"] {
+            let _ = writeln!(
+                w,
+                "target_compile_options({target} PRIVATE \"$<$<AND:$<CONFIG:Debug>,$<COMPILE_LANG_AND_ID:{lang},Clang,AppleClang>>:{}>\")",
+                builder::NO_FUNCTION_CHECK
+            );
+        }
+    }
+}
+
 fn sanitizers(has_programs: bool, flags: &[&str]) -> String {
     let mut out = GENERATED.to_string();
     let _ = writeln!(
@@ -1157,15 +1171,7 @@ fn binding_sources(
     files.extend(headers.iter().map(|p| format!("\"{}\"", p.display())));
     emit_plan(w, &plan);
     for source in plan.sources() {
-        let unchecked = format!(
-            "$<$<C_COMPILER_ID:Clang,AppleClang>:{}>",
-            builder::NO_FUNCTION_CHECK
-        );
-        let mut flags = vec!["-w"];
-        if Lang::of(source) == Some(Lang::C) {
-            flags.push(&unchecked);
-        }
-        generated_options(w, source, &flags);
+        generated_options(w, source, &["-w"]);
         files.push(format!("\"{}\"", source.display()));
     }
     if inputs.uses_dbus() {
@@ -1433,6 +1439,7 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &TargetNames
             sources.files.join(" ")
         );
         sources.attach(w, target, scope, lib.third_party);
+        glib_options(w, target, &lib.build);
         if shared && (named_qml || inputs.uses_translations() || inputs.uses_shaders()) {
             // A library with an inline public API may only be needed for its startup code.
             let _ = writeln!(
@@ -1536,6 +1543,13 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &TargetNam
     }
     let _ = writeln!(w, "add_executable({name} {})", sources.files.join(" "));
     sources.attach(w, name, "PRIVATE", false);
+    glib_options(w, name, build);
+    if glib::links_gtk(&build.link_flags) {
+        let _ = writeln!(
+            w,
+            "target_link_options({name} PRIVATE \"$<$<PLATFORM_ID:Linux>:LINKER:--export-dynamic>\")"
+        );
+    }
     if project.target_has_cuda_sources(target) {
         let _ = writeln!(
             w,

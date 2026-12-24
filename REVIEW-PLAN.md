@@ -230,6 +230,11 @@ for stable behavior.
 - [x] **MEDIUM · GSettings schemas.** A program with its own schema, such as GNOME Logs,
   stopped at startup because nothing compiled the schema. Easypp now compiles,
   installs and exports the schemas in `data/`. [Regression](tests/cli/desktop.rs).
+- [x] **HIGH · Handlers in `.ui` files.** GtkBuilder could not find signal handlers or widget
+  types defined in the program, so a common kind of GTK program, and GNOME System
+  Monitor, built and then stopped at startup. [Regression](tests/cli/desktop.rs).
+- [x] **MEDIUM · GLib callbacks in debug builds.** With Clang, libgweather and libsoup stopped
+  where they call a callback cast to a type such as `GFunc`. [Regression](tests/cli/desktop.rs).
 
 ## Development checks completed
 

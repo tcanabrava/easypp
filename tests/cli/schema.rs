@@ -184,14 +184,6 @@ fn gdbus_xml_generates_glib_bindings() {
     p.ok(&["run"]);
 }
 
-fn package(name: &str) -> bool {
-    Command::new("pkg-config")
-        .args(["--exists", name])
-        .status()
-        .is_ok_and(|status| status.success())
-        || unavailable(name)
-}
-
 fn export_and_run(p: &Project, executable: &str) -> bool {
     if !have("cmake") || !have("ninja") {
         return false;

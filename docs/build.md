@@ -752,9 +752,9 @@ To select the settings from a separate file for one build, run
   GUI and system libraries (GTK, Qt, SDL, fontconfig, Mesa, ...) keep until
   exit on purpose are suppressed, so reports are about your code. Release
   builds have no sanitizers. Debug builds of CUDA projects use
-  UndefinedBehaviorSanitizer for host code. Files from `gdbus-codegen` skip
-  Clang's function type check, which rejects the way GLib calls signal handlers. Use `--no-sanitize` to turn
-  off the Debug sanitizers.
+  UndefinedBehaviorSanitizer for host code. Code that uses GLib skips Clang's
+  function type check, which rejects callbacks cast to types such as `GFunc`.
+  Use `--no-sanitize` to turn off the Debug sanitizers.
 
 ### Unity tests
 
