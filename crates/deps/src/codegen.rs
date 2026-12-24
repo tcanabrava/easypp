@@ -25,6 +25,8 @@ pub enum Stage {
     Prepare,
     /// moc, rcc and catalogs, which can need the headers of [`Stage::Prepare`].
     Generate,
+    /// moc for source files, which can include the moc output of their headers.
+    MocSource,
     /// Collect moc metadata that other components' generators consume.
     Collect,
     /// QML type registration, which reads moc's metatype JSON.
@@ -34,10 +36,11 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Input,
         Self::Prepare,
         Self::Generate,
+        Self::MocSource,
         Self::Collect,
         Self::Register,
         Self::Bundle,

@@ -565,6 +565,9 @@ pub(crate) fn plan(
             unique(format!("moc_{}", stem(input)), ".cpp")
         };
         let mut step = moc_step(ctx, input, output);
+        if is_source {
+            step = step.stage(Stage::MocSource);
+        }
         if !is_source && !files.included_moc.contains(input) {
             step = step.role(Role::Source);
         }
@@ -799,9 +802,15 @@ mod tests {
             vec![
                 PathBuf::from("gen/moc_window.cpp"),
                 PathBuf::from("gen/moc_window_2.cpp"),
-                PathBuf::from("gen/main.moc")
             ]
         );
+        // main.cpp can include moc_window.cpp. Writing both at once would leave
+        // main.moc older than its input, and the next build would repeat it.
+        let sources: Vec<_> = generated.stage(Stage::MocSource).collect();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].output, PathBuf::from("gen/main.moc"));
+        let order = |stage| Stage::ALL.iter().position(|other| *other == stage);
+        assert!(order(Stage::Generate) < order(Stage::MocSource));
         assert_eq!(generated.sources().count(), 2); // main.moc is #included, not compiled
         assert_eq!(
             moc[0].cmd,

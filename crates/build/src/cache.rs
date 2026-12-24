@@ -171,6 +171,15 @@ fn component_changed(root: &Path, subdir: &Path, mut changed: impl FnMut(&Path) 
     subdir.ancestors().any(|dir| changed(&root.join(dir)))
 }
 
+/// Whether two paths name the same directory entry. Generated moc files reach
+/// their header through `../`, which works from every sibling folder. Two links
+/// to one file stay different, because nested includes start at each link.
+fn same_entry(left: &Path, right: &Path) -> bool {
+    let folder = |path: &Path| path.parent()?.canonicalize().ok();
+    left.file_name() == right.file_name()
+        && folder(left).is_some_and(|left| folder(right) == Some(left))
+}
+
 /// A depfile records the selected file even when the include came from
 /// a macro, a driver option or an SDK header. Check the same suffix in
 /// other explicit search roots without walking their directory trees.
@@ -219,6 +228,7 @@ pub(crate) fn shadowing_header<'a>(
                 let candidate = root.join(relative);
                 if candidate.is_file()
                     && !inputs.clone().any(|path| path == without_dot(&candidate))
+                    && !same_entry(input, &candidate)
                 {
                     return Some(candidate);
                 }
@@ -695,6 +705,36 @@ mod tests {
         }));
         assert_eq!(result, "done");
         assert_eq!(polls, 3);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn another_spelling_of_the_selected_header_does_not_shadow_it() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for folder in ["gen/one", "gen/two", "src", "other/inner", "other/src"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        fs::write(root.join("src/a.h"), "").unwrap();
+        let input = root.join("gen/one/../../src/a.h");
+        let roots = [root.join("gen/one"), root.join("gen/two")];
+        let shadow = || shadowing_header(std::iter::once(input.as_path()), &roots, |_| true);
+        assert_eq!(shadow(), None);
+        // The same path through a link leads to another folder.
+        fs::remove_dir(&roots[1]).unwrap();
+        symlink(root.join("other/inner"), &roots[1]).unwrap();
+        assert_eq!(shadow(), None);
+        fs::create_dir_all(root.join("other/inner/deep")).unwrap();
+        fs::remove_file(&roots[1]).unwrap();
+        symlink(root.join("other/inner/deep"), &roots[1]).unwrap();
+        fs::write(root.join("other/src/a.h"), "").unwrap();
+        assert_eq!(shadow(), Some(roots[1].join("../../src/a.h")));
+        // A link to the header can change what its own includes find.
+        fs::remove_file(root.join("other/src/a.h")).unwrap();
+        symlink(root.join("src/a.h"), root.join("other/src/a.h")).unwrap();
+        assert!(shadow().is_some());
     }
 
     #[test]
