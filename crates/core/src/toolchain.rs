@@ -277,6 +277,11 @@ pub fn clang_cpp() -> bool {
     *CLANG
 }
 
+pub fn clang_c() -> bool {
+    static CLANG: LazyLock<bool> = LazyLock::new(|| is_clang(host(Lang::C)));
+    *CLANG
+}
+
 /// An archiver that can index the link-time optimization objects of `lang`'s
 /// GCC driver, or `None` for other compilers. Only GCC's own tool reads them.
 pub fn gcc_lto_archiver(opts: &Options, lang: Lang) -> Option<String> {

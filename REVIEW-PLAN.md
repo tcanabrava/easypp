@@ -221,6 +221,8 @@ for stable behavior.
 - [x] **MEDIUM · Context of generated sources.** Files from Flex, Bison and
   `easypp/generate.py` could not include the headers of their component by name, and
   `[[compile]]` rules did not reach them. [Regression](tests/cli/generators.rs).
+- [x] **HIGH · GDBus services in debug builds.** With Clang, a service stopped in generated
+  code on its first method call. [Regression](tests/cli/schema.rs).
 
 ## Development checks completed
 

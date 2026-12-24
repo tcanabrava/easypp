@@ -249,6 +249,8 @@ pub(super) fn base_includes() -> Vec<String> {
     vec![format!("-I{}", LIBS_DIR)]
 }
 
+pub const NO_FUNCTION_CHECK: &str = "-fno-sanitize=function";
+
 /// Warning exceptions for C emitted by generators in either build backend.
 pub fn generated_c_flags(src: &Path) -> &'static [&'static str] {
     let parent = src.parent();
@@ -415,6 +417,11 @@ fn source_class_flags(
         ]);
     } else if opts.sanitizers() {
         cmd.extend(native_sanitizer_flags(uses_cuda).map(String::from));
+        // gdbus-codegen calls signal handlers through GLib's generic callback
+        // type. Only Clang checks that, and GCC rejects the option.
+        if class.generated_binding && lang == Lang::C && toolchain::clang_c() {
+            cmd.push(NO_FUNCTION_CHECK.into());
+        }
     }
     cmd.extend(base_includes());
     for dir in system_includes {

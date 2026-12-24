@@ -174,6 +174,14 @@ fn gdbus_xml_generates_glib_bindings() {
     p.write(xml, &format!("{interface}\n<!-- changed -->\n"));
     assert!(run().contains("Generating gdbus-codegen"));
     export_and_run(&p, "demo");
+
+    // The generated code calls handlers through a generic function type, which
+    // the sanitizers of a debug build must not report.
+    p.write(
+        "src/bin/demo/main.c",
+        "#include \"weather.gdbus.h\"\nstatic gboolean on_read(OrgExampleWeather *weather, GDBusMethodInvocation *call, gpointer data) { *(int *)data = weather != nullptr && call == nullptr; return TRUE; }\nint main(void) {\n  int seen = 0; gboolean handled = FALSE;\n  OrgExampleWeather *weather = org_example_weather_skeleton_new();\n  g_signal_connect(weather, \"handle-read\", G_CALLBACK(on_read), &seen);\n  g_signal_emit_by_name(weather, \"handle-read\", nullptr, &handled);\n  g_object_unref(weather);\n  return !seen || !handled;\n}\n",
+    );
+    p.ok(&["run"]);
 }
 
 fn package(name: &str) -> bool {
