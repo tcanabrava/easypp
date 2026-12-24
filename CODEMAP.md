@@ -129,7 +129,8 @@ at the project root.
   [workspace manifest](Cargo.toml).
 - The [Linux CLI suite](tests/cli/main.rs) runs the built binary in
   [temporary projects](tests/cli/support.rs). For [rebuilds](tests/cli/incremental.rs),
-  run `cargo test --locked --test cli incremental::`.
+  run `cargo test --locked --test cli incremental::` and
+  [`random_edits`](tests/cli/random_edits.rs).
   Check [libraries](tests/cli/libraries.rs), [installation](tests/cli/install.rs)
   and [concurrent writers](tests/cli/writers.rs) for related behavior.
 - [Native host tests](tests/native_host.rs) run on Linux, macOS and Windows.

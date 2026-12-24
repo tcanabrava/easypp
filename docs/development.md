@@ -54,6 +54,14 @@ at `../easypp-examples`, or point the tests at another checkout using
 `EASYPP_EXAMPLES_DIR`.
 Use `cargo test -- --include-ignored` to also run the focused integration
 tests that require additional tools.
+One test makes [random edits](../tests/cli/random_edits.rs) to a small project and
+checks the program after every incremental build. After changing dependency
+tracking, try more edits and other sequences:
+
+```sh
+EASYPP_STRESS_SEED=7 EASYPP_STRESS_STEPS=300 cargo test --release --test cli random_edits
+```
+
 The main CI test job keeps its ccache and Zig caches between runs. Without
 them, most of the test time goes to compiling the same Qt fixtures and Zig's
 C and C++ libraries again.

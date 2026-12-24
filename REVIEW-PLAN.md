@@ -152,6 +152,28 @@ for stable behavior.
 - [x] **MEDIUM · Protocol Buffers examples.** The catalog at `ec77aa1` adds C++, C and
   gRPC projects, linked from the [guide](docs/build.md#protocol-buffers-and-grpc).
   They pass with Clang, GCC and CMake exports on Linux.
+- [x] **HIGH · C with GCC 13.** Since `7245fd5`, every C source failed with the default GCC of
+  Ubuntu 24.04 and of many clusters, which does not know `-std=c23`. Easypp now passes the
+  older spelling of the same standard, `c2x`. The C examples pass there with GCC 13.3.
+  See the [regression](tests/cli/build_selection.rs).
+- [x] **MEDIUM · Rebuilding on another machine.** Since `b559aaa`, a build on a second
+  cluster node compiled everything again, because each node has its own copy of the
+  system headers with other inode numbers. Local inputs are now compared by time and size
+  on another machine, and by file identity on the same one. The defect appeared when
+  building one project alternately on two Aion nodes over GPFS. See the
+  [regression](tests/cli/incremental.rs).
+- [x] **LOW · Unchanged builds that compile again.** Building all 29 KDE Frameworks of
+  tier 1 twice exposed two causes. A header reached through a generated folder counted as
+  a new one, and moc wrote a source's output while still writing the file that source
+  includes. The second build of every framework that compiles now does nothing.
+- [x] **LOW · Wrong advice for undefined symbols.** When a program declared a function
+  itself instead of including its library's header, the help said that the definition did
+  not match. It now [names](crates/build/src/hints.rs) the library that is not linked, or
+  a shared library that may not export the symbol.
+- [x] **MEDIUM · Incremental builds.** [Random edits](tests/cli/random_edits.rs) now run in CI.
+  After each one, the program must print the right number and a second build must do
+  nothing. A longer comparison with clean builds covered compilers, profiles, linkage,
+  interrupted builds and shadowed headers, and noticed a deliberately broken check.
 
 ## Development checks completed
 
@@ -188,13 +210,14 @@ for stable behavior.
   installed student and Conan checks and both visibility backends passed on Linux.
   The x86-64 and ARM64 musl binaries built in the `cross` 0.2.5 images. The
   [release workflow](.github/workflows/release.yml) has not run since the change.
-- [ ] **HIGH · Release published before its archives.** The workflow created a public
+- [x] **HIGH · Release published before its archives.** The workflow created a public
   release before building anything, so one failed build would leave downloads missing,
   and no archive could be checked first. It also ran only for a version tag, so its
   current form was never tried. Releases now start as drafts, and pull requests that
   change the workflow build all four archives without uploading them. The
   [Linux builds](docs/1.0-plan.md#release-build-rehearsal-on-december-24-2026) passed
-  locally. macOS and Windows are pending a hosted run.
+  locally, and the [hosted run](https://github.com/tcanabrava/easypp/actions/runs/51533239139)
+  built all four archives, including macOS and Windows.
 
 ## Qualify the Linux x86-64 candidate
 

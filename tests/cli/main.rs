@@ -28,6 +28,7 @@ mod libraries;
 mod modules;
 mod package;
 mod platforms;
+mod random_edits;
 mod reframe;
 mod reports;
 mod schema;
