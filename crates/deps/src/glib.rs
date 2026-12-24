@@ -69,6 +69,22 @@ impl DbusInput {
     }
 }
 
+/// Whether a component's compile flags, `-isystem <dir>` pairs among them,
+/// include GLib's headers.
+pub fn used(cflags: &[String]) -> bool {
+    cflags
+        .iter()
+        .any(|flag| Path::new(flag).ends_with("glib-2.0"))
+}
+
+/// Whether a program links GTK. GtkBuilder finds the signal handlers and
+/// widget types of a `.ui` file by name among the program's exported symbols.
+pub fn links_gtk(flags: &[String]) -> bool {
+    flags
+        .iter()
+        .any(|flag| matches!(flag.as_str(), "-lgtk-3" | "-lgtk-4"))
+}
+
 pub fn symbol(component: &str, index: usize) -> String {
     let component = component.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
     format!("easypp_{component}_gresource_{index}")

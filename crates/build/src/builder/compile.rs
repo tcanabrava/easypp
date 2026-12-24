@@ -417,9 +417,13 @@ fn source_class_flags(
         ]);
     } else if opts.sanitizers() {
         cmd.extend(native_sanitizer_flags(uses_cuda).map(String::from));
-        // gdbus-codegen calls signal handlers through GLib's generic callback
-        // type. Only Clang checks that, and GCC rejects the option.
-        if class.generated_binding && lang == Lang::C && toolchain::clang_c() {
+        // GLib code casts callbacks to generic types such as GFunc and calls
+        // them that way. Only Clang checks that, and GCC rejects the option.
+        let clang = || match lang {
+            Lang::C => toolchain::clang_c(),
+            _ => toolchain::clang_cpp(),
+        };
+        if easypp_deps::glib::used(system_cflags) && clang() {
             cmd.push(NO_FUNCTION_CHECK.into());
         }
     }

@@ -97,6 +97,9 @@
   Changes to listed files regenerate the C source, which links directly into
   executables so registration runs at startup. The [VTE example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/gtk/vte/) contains the
   upstream GTK 4 demo.
+- **GtkBuilder**: a `.ui` file can name signal handlers and widget types of the
+  program. On Linux, easypp exports the symbols of programs that link GTK, so
+  GtkBuilder can find them. A handler must not be `static`.
 - **GDBus**: name a D-Bus introspection file `weather.gdbus.xml` and put it in
   the program or library that owns the interface. Include `weather.gdbus.h`
   from C or C++. Easypp runs `gdbus-codegen`, compiles the generated C source,
