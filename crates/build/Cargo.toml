@@ -8,7 +8,7 @@ description = "Project discovery and incremental native builds for easypp"
 [dependencies]
 easypp-core.workspace = true
 easypp-deps.workspace = true
-object = { version = "0.39", default-features = false, features = ["read_core", "archive", "elf", "macho", "pe", "std", "unaligned"] }
+object.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 tempfile = "3"

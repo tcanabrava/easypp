@@ -28,6 +28,7 @@ easypp-platforms = { version = "0.1.0", path = "crates/platforms" }
 easypp-provision = { version = "0.1.0", path = "crates/provision" }
 easypp-runner = { version = "0.1.0", path = "crates/runner" }
 gix = { version = "0.91", default-features = false, features = ["sha1"] }
+object = { version = "0.39", default-features = false, features = ["read_core", "archive", "elf", "macho", "pe", "std", "unaligned"] }
 rustix = { version = "1", features = ["fs"] }
 serde_json = "1"
 
