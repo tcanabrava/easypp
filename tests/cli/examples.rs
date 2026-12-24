@@ -172,6 +172,60 @@ fn msvc_example_builds_a_windows_executable() {
     }
 }
 
+/// The target and the two commands the catalog runs for a package-provider
+/// example: one provisioning build, then the same build with `--no-provision`.
+fn provider_plan(provider: &str) -> (&'static str, Vec<Vec<&'static str>>) {
+    let target = if provider == "msvc" {
+        "x86_64-pc-windows-msvc"
+    } else {
+        "x86_64-w64-mingw32.static"
+    };
+    let first = if matches!(provider, "mxe" | "msvc") {
+        vec!["build", "--release", "--target", target]
+    } else {
+        vec!["run", "--release"]
+    };
+    let mut reuse = first.clone();
+    reuse.push("--no-provision");
+    (target, vec![first, reuse])
+}
+
+/// The plan for every package provider, asserted without a toolchain so all
+/// CI jobs execute it.
+#[test]
+fn msvc_provider_plan_cross_builds_then_reuses() {
+    let (target, plan) = provider_plan("msvc");
+    assert_eq!(target, "x86_64-pc-windows-msvc");
+    assert_eq!(
+        plan[0],
+        ["build", "--release", "--target", "x86_64-pc-windows-msvc"]
+    );
+    assert_eq!(
+        plan[1],
+        [
+            "build",
+            "--release",
+            "--target",
+            "x86_64-pc-windows-msvc",
+            "--no-provision",
+        ]
+    );
+    let (target, plan) = provider_plan("mxe");
+    assert_eq!(target, "x86_64-w64-mingw32.static");
+    assert_eq!(
+        plan[0],
+        [
+            "build",
+            "--release",
+            "--target",
+            "x86_64-w64-mingw32.static"
+        ]
+    );
+    let (_, plan) = provider_plan("conan");
+    assert_eq!(plan[0], ["run", "--release"]);
+    assert_eq!(plan[1], ["run", "--release", "--no-provision"]);
+}
+
 #[test]
 fn examples_build_and_pass_their_tests() {
     fn directories(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
@@ -242,11 +296,7 @@ fn examples_build_and_pass_their_tests() {
         let mut commands = vec![vec!["build", "-j4"], vec!["test", "-j4"]];
         if let Ok(relative) = example.strip_prefix(example_path("packages")) {
             let provider = relative.iter().next().unwrap().to_str().unwrap();
-            let target = if provider == "msvc" {
-                "x86_64-pc-windows-msvc"
-            } else {
-                "x86_64-w64-mingw32.static"
-            };
+            let (target, plan) = provider_plan(provider);
             let available = match provider {
                 "conan" => have("conan"),
                 "vcpkg" => easypp_deps::dependency::vcpkg_program().is_some(),
@@ -261,14 +311,7 @@ fn examples_build_and_pass_their_tests() {
                 ));
                 continue;
             }
-            let first = if matches!(provider, "mxe" | "msvc") {
-                vec!["build", "--release", "--target", target]
-            } else {
-                vec!["run", "--release"]
-            };
-            let mut reuse = first.clone();
-            reuse.push("--no-provision");
-            commands = vec![first, reuse];
+            commands = plan;
         } else if project.exists("conanfile.txt") {
             for args in &mut commands {
                 args.push("--release");
