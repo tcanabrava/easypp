@@ -122,9 +122,15 @@ comments are not counted.
 | [Quicksilver](https://github.com/LLNL/Quicksilver) | 40 | 4 lines | 75 lines | Same particle counts |
 | [LAMMPS](https://github.com/lammps/lammps) | 534 | 3 lines | 555 lines | Same energies in `lj`, `eam` and `chain` |
 
-The upstream files do more for their lines. They cover several compilers,
-GPU versions and optional packages, and LAMMPS prefers its much larger CMake
-build. Our `easypp.conf` files describe one CPU configuration.
+Much of the upstream text answers questions that easypp answers by itself:
+where MPI is, what the compiler is called and how it spells the OpenMP flag.
+HPCG, for example, ships 11 setup files that mostly combine a compiler with
+MPI, OpenMP or neither.
+
+The rest are choices that no tool can make for you, and our `easypp.conf` files
+leave them out. They select GPU versions and optional packages, tune the code for
+one processor, or trade exact results for speed. LAMMPS has many of these, and its
+developers now prefer its much larger CMake build.
 
 What the move showed:
 
@@ -138,14 +144,17 @@ What the move showed:
 - **Speed is similar.** On a laptop, LULESH, miniFE, HPCG and LAMMPS ran about as
   fast from both builds. Repeated runs varied more than the builds differed.
   easypp used Clang with `-O2`, and the Make builds used GCC with `-O3`.
-- **One module was enough on the cluster.** We loaded the `gompi/2023b` toolchain and
-  set `CC=gcc` and `CXX=g++`. All five then built and ran on 8 ranks on Aion.
+- **One toolchain module was enough on the cluster.** After `module purge` we loaded one
+  toolchain and set `CC` and `CXX`. All five then built and ran on 8 ranks on Aion with
+  GCC 13.2 and Open MPI, and with Intel's compiler and MPI from 2023 and 2025.
+  LAMMPS needed `-std=c++17` for Intel's 2023 compiler, and we kept it for 2025.
 - **Quicksilver needs a flag for current compilers.** It lacks an include, in its own
   build as well. `-include cstdint` in the compile rule replaces a source edit.
 - **Sharing works for a large code.** The EasyBuild recipe that easypp wrote for LAMMPS
   installed on Aion without edits. Its exported CMake project also builds.
 
-We have not built the GPU versions of these codes, or codes that use Kokkos.
+We have not built the GPU versions of these codes, codes that use Kokkos, or
+anything with the NVIDIA or Cray compilers.
 If you depend on many combinations of optional packages, or want to follow
 upstream releases, keep the project's own build. The
 [porting steps](hpc.md#moving-an-existing-code-to-easypp) show how to try easypp on yours.
