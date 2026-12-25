@@ -109,6 +109,12 @@ project_root/
             first_test.cpp   -> passes when it exits with 0
 ```
 
+Every file directly in `src/bin` or `src/tests` is a program of its own and needs
+a `main()`. If `main.cpp` uses functions from `helper.cpp`, put both in a folder such
+as `src/bin/app/`, or make the helper a library in `src/libs/helper/`. Library code
+always needs a folder. When a build fails because a file is in the wrong place or
+an `#include` is misspelled, look for the `help:` line below the compiler's message.
+
 ```sh
 easypp new hello && cd hello
 easypp run                # build and run (pick one with `easypp run <name>`)

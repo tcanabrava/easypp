@@ -241,7 +241,7 @@ fn run_action(
             );
         }
         if names.is_empty() {
-            eprintln!("{}", args.no_matches());
+            eprintln!("{}", args.no_matches(&root));
         }
         for name in names {
             println!("{name}");
@@ -861,10 +861,30 @@ fn build_with_report(
 
 fn nothing_to_run(root: &Path) -> String {
     let mut message = "there is nothing to run: src/bin has no .c/.cpp files".to_owned();
-    if let Some(advice) = layout::misplaced_sources(root) {
+    let unrecognized = || {
+        let file = layout::sorted_entries(&root.join(BIN_DIR))
+            .into_iter()
+            .find(|path| path.is_file() && source::executable_name(path).is_none())?;
+        let shown = file.strip_prefix(root).unwrap_or(&file).display();
+        Some(format!(
+            "Found {shown}. If it is a program, give it a name that ends in .cpp or .c."
+        ))
+    };
+    if let Some(advice) = unrecognized().or_else(|| layout::misplaced_sources(root)) {
         message.push_str(&format!("\n       {advice}"));
     }
     message
+}
+
+/// The source of a single-file program that never mentions main, not even in
+/// a macro such as QTEST_MAIN.
+fn without_main(target: &Target) -> Option<&Path> {
+    let [source] = target.build.sources.as_slice() else {
+        return None;
+    };
+    let text = std::fs::read_to_string(source).ok()?;
+    let code = source::mask_comments_and_literals(&text).to_ascii_lowercase();
+    (!code.contains("main")).then_some(source)
 }
 
 /// The program named on the command line (`debug` also accepts tests), or
@@ -910,16 +930,26 @@ fn pick_target<'a>(
                     nothing_to_run(&project.root)
                 })
             }
-            _ => Err(format!(
-                "several programs exist; pick one: easypp {} <{}>",
-                if with_tests { "debug" } else { "run" },
-                project
-                    .bins
-                    .iter()
-                    .map(|bin| bin.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )),
+            _ => {
+                let mut message = format!(
+                    "several programs exist; pick one: easypp {} <{}>",
+                    if with_tests { "debug" } else { "run" },
+                    project
+                        .bins
+                        .iter()
+                        .map(|bin| bin.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                if let Some(helper) = project.bins.iter().find_map(without_main) {
+                    message.push_str(&format!(
+                        "\n       {} has no main(). Every file directly in {BIN_DIR} is a program of its own. \
+                         Put the files of one program in a folder such as {BIN_DIR}/app/, or shared code in src/libs/<name>/.",
+                        helper.display()
+                    ));
+                }
+                Err(message)
+            }
         },
     }
 }
@@ -1039,10 +1069,10 @@ fn run_tests(
         if reframe.is_some() {
             return Err(format!(
                 "{}. Add a test under src/tests or a ReFrame check under easypp/reframe.",
-                args.no_matches()
+                args.no_matches(&project.root)
             ));
         }
-        let message = args.no_matches();
+        let message = args.no_matches(&project.root);
         if args.filter.is_some()
             || expected.is_some()
             || args.environment.report

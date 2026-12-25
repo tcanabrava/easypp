@@ -292,6 +292,17 @@ for stable behavior.
   as its own build and from its CMake export on Arch Linux. h5bench on 8 ranks on Aion
   writes a file of the same size and layout as its own build. BabelStream runs on a V100
   on Iris.
+- [x] **MEDIUM · Wrong help for misplaced files.** With `helper.cpp` next to `main.cpp` in
+  `src/bin`, easypp said that the definition did not match, although it did. For
+  `src/libs/score.cpp` it named a library `score.cpp`. It now says where the file belongs.
+  [Regression](tests/cli/beginner.rs).
+- [x] **LOW · Beginner mistakes without useful help.** About 65 deliberate mistakes were
+  tried. Easypp now also explains `src/main.cpp`, folders such as `src/lib` and `tests`,
+  `main.cpp.txt`, misspelled headers, C++ headers in `.c` files, and functions or
+  `main()` defined twice. Similar names come from the headers that exist in the project
+  and the compiler's include folders, not from a list. Commands and exit codes did not change. `conio.h`,
+  `windows.h` and `graphics.h` still get the general advice to look for a package.
+  [Regression](tests/cli/beginner.rs).
 - [x] **MEDIUM · Kokkos for a GPU.** easypp did not know the CUDA targets of CMake, passed
   `-MP`, which `nvcc_wrapper` cannot handle, and passed its own `-std` as well as the
   project's. The help also listed only the targets that did not fit. Regressions for

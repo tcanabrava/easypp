@@ -1,10 +1,14 @@
 use clap::{
     Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind, value_parser,
 };
-use easypp_core::{cross, layout::NameFilter, options::Options};
+use easypp_core::{
+    cross,
+    layout::{self, NameFilter, TESTS_DIR},
+    options::Options,
+};
 use std::ffi::OsString;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(
@@ -705,11 +709,17 @@ impl TestArgs {
             .map_or(NameFilter::All, NameFilter::Contains)
     }
 
-    pub fn no_matches(&self) -> String {
-        match &self.filter {
+    pub fn no_matches(&self, root: &Path) -> String {
+        let mut message = match &self.filter {
             Some(filter) => format!("no tests found matching '{filter}'"),
             None => "no tests found".to_owned(),
+        };
+        if !root.join(TESTS_DIR).is_dir()
+            && let Some(advice) = layout::misnamed_folder(root, TESTS_DIR)
+        {
+            message.push_str(&format!("\n       {advice}"));
         }
+        message
     }
 }
 
