@@ -457,6 +457,55 @@ fn recipes_name_the_packages_that_supplied_the_headers() {
     );
 }
 
+/// Packages of switched-off code would become requirements for everybody who
+/// installs the recipe or configures the exported CMake project.
+#[test]
+fn exports_leave_out_packages_of_switched_off_code() {
+    if !have("pkg-config") {
+        return;
+    }
+    let project = Project::temporary("inactive-packages");
+    let sdk = project.dir.join("sdk");
+    for name in ["mesh", "render"] {
+        project
+            .write(&format!("sdk/include/{name}/{name}.h"), "#pragma once\n")
+            .write(
+                &format!("sdk/lib/pkgconfig/{name}.pc"),
+                &format!(
+                    "Name: {name}\nDescription: fixture\nVersion: 1\nCflags: -I{}/include/{name}\n",
+                    sdk.display()
+                ),
+            );
+    }
+    project
+        .write(
+            "src/libs/core/core.c",
+            "#ifdef USE_RENDER\n#include \"draw.h\"\n#endif\n#ifdef USE_MESH\n#include <mesh.h>\n#endif\nint core(void) { return 0; }\n",
+        )
+        .write("src/libs/core/draw.h", "#include <render.h>\n")
+        .write("src/libs/core/core.h", "int core(void);\n")
+        .write(
+            "src/bin/app.c",
+            "#include \"core/core.h\"\nint main(void) { return core(); }\n",
+        );
+    let export = |config: &str| {
+        project.write("easypp.conf", config);
+        let out = Command::new(easypp())
+            .args(["export-cmake", "--force"])
+            .current_dir(&project.dir)
+            .env("PKG_CONFIG_PATH", sdk.join("lib/pkgconfig"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let cmake = fs::read_to_string(project.dir.join("CMakeLists.txt")).unwrap();
+        ["mesh", "render"].map(|name| cmake.contains(name))
+    };
+    let rule = |flag: &str| format!("[[compile]]\npath = 'src/libs/core'\nflags = ['{flag}']\n");
+    assert_eq!(export(""), [false, false]);
+    assert_eq!(export(&rule("-DUSE_MESH")), [true, false]);
+    assert_eq!(export(&rule("-DUSE_RENDER")), [false, true]);
+}
+
 /// Open MPI repeats `-Wl,-rpath -Wl,DIR` for every folder. CMake and pkgconf 3
 /// remove repeated options, which would leave DIR as an input file.
 #[test]

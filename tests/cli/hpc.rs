@@ -722,6 +722,80 @@ esac
     assert!(text(&output).contains("Several Lmod modules supply <transform3.h>"));
 }
 
+/// Portable HPC codes keep their GPU and I/O support behind macros. Code that
+/// is off must not load a module, nor fail because the cluster has none.
+#[test]
+fn switched_off_includes_need_no_module() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("lmod-inactive");
+    p.write(
+        "src/bin/sim/main.cpp",
+        "#include \"portability.h\"\n#include \"output.h\"\nint main() { return output() != VALUE; }\n",
+    )
+    .write(
+        "src/bin/sim/portability.h",
+        "#ifndef PORTABILITY_H\n#define PORTABILITY_H\n#if defined(HAVE_CUDA)\n\
+         #include <cuda.h>\n#include <cuda_runtime.h>\n#include \"kernels.h\"\n#endif\n#endif\n",
+    )
+    .write("src/bin/sim/kernels.h", "#include <gpu_kernels.h>\n")
+    .write(
+        "src/bin/sim/output.h",
+        "#ifdef HAVE_ARCHIVE\n#include <archive.hpc>\ninline int output() { return ARCHIVE; }\n\
+         #else\n#define VALUE 0\ninline int output() { return 0; }\n#endif\n",
+    )
+    .write("archive/include/archive.hpc", "#define ARCHIVE 19\n#define VALUE 19\n")
+    .write(
+        "archive/pkgconfig/archive.pc",
+        &format!(
+            "Name: archive\nDescription: fixture\nVersion: 1\nCflags: -I{}/archive/include\n",
+            p.dir.display()
+        ),
+    )
+    .write(
+        "lmod",
+        r#"#!/bin/bash
+set -eu
+case "$2 $3" in
+    '-t avail') echo io/Archive/1 >&2 ;;
+    'load io/Archive/1')
+        echo 'export LOADEDMODULES="$LOADEDMODULES:io/Archive/1"'
+        echo 'export PKG_CONFIG_PATH="$PWD/archive/pkgconfig"' ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    fs::set_permissions(p.dir.join("lmod"), fs::Permissions::from_mode(0o755)).unwrap();
+    let run = || {
+        let out = Command::new(easypp())
+            .args(["run", "--release"])
+            .current_dir(&p.dir)
+            .env("LMOD_CMD", p.dir.join("lmod"))
+            .env("LOADEDMODULES", "compiler/Base/1")
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("no-system-packages"))
+            .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
+            .env_remove("MODULEPATH")
+            .env_remove("PKG_CONFIG_PATH")
+            .env_remove("SLURM_JOB_ID")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let out = run();
+    assert!(!out.contains("Archive"), "{out}");
+
+    p.write(
+        "easypp.conf",
+        "[[compile]]\npath = 'src/bin/sim'\nflags = ['-DHAVE_ARCHIVE']\n",
+    );
+    let out = run();
+    assert!(out.contains("io/Archive/1"), "{out}");
+}
+
 #[test]
 fn hpc_reports_reject_changed_modulefiles_and_installed_recipes() {
     let p = Project::temporary("hpc-report");

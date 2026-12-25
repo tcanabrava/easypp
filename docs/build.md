@@ -28,7 +28,11 @@ own builds may make additional decisions that easypp cannot report.
   Circular dependencies between libraries are reported as errors.
   Includes in blocks that are off on the target system are ignored, such as
   `#ifdef _WIN32` in a Linux build. The target comes from `--target`, or from
-  the compiler that `CC` and `CXX` select.
+  the compiler that `CC` and `CXX` select. Other macros, such as `HAVE_HDF5`,
+  can come from anywhere, so easypp still links the packages of those blocks.
+  The build ignores the CUDA runtime, and `export-cmake` and recipes ignore every
+  package, when the compiler finds that the current flags switch its blocks off.
+  Blocks that depend on `__has_include` or `NDEBUG` always count.
   For macro-based includes, easypp asks the C or C++ compiler which project
   headers the macro selects. Probes across libraries share the build's job
   limit, as do probes across executables and tests. Later builds reuse results

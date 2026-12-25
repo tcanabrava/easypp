@@ -353,6 +353,9 @@ impl Discovery<'_> {
                         Some(header)
                     });
                 let Some(header) = found else {
+                    if self.inactive.contains(include) {
+                        continue;
+                    }
                     // Qt sources can include their moc output without declaring
                     // a class that needs it. moc then writes an empty file.
                     if let Some(original) = own.get(&file)

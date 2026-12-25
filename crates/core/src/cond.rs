@@ -249,17 +249,26 @@ impl<'a> Parser<'a> {
 pub struct Conditions {
     /// Per open `#if`: (this branch's truth, some earlier branch was certainly taken).
     stack: Vec<(Truth, bool)>,
+    /// Depth of the outermost open `#if` that must not count as undecided,
+    /// because its answer changes with installed packages or the profile.
+    varies: Option<usize>,
     macros: Macros,
+    /// The macro of an outermost `#ifndef X` just before its `#define X`.
+    guard: Option<String>,
+    guarded: bool,
 }
 
 impl Conditions {
     pub fn new(platform: Platform) -> Self {
         Self {
             stack: Vec::new(),
+            varies: None,
             macros: Macros {
                 platform,
                 changed: BTreeSet::new(),
             },
+            guard: None,
+            guarded: false,
         }
     }
 
@@ -269,11 +278,29 @@ impl Conditions {
         let (word, rest) = directive
             .split_once(|c: char| c.is_whitespace() || c == '(' || c == '!')
             .map_or((directive, ""), |(w, _)| (w, &directive[w.len()..]));
+        let guard = self.guard.take();
+        let varies = ["__has_include", "NDEBUG"]
+            .iter()
+            .any(|name| rest.contains(name));
         match word {
-            "if" => self.open(self.macros.eval(rest)),
+            "if" => {
+                if self.stack.is_empty() {
+                    let negated = rest.trim_start().strip_prefix('!').map(str::trim_start);
+                    self.guard = negated
+                        .and_then(|rest| rest.strip_prefix("defined"))
+                        .map(|name| name.trim_matches([' ', '\t', '(', ')']).to_owned());
+                }
+                self.open(self.macros.eval(rest));
+            }
             "ifdef" => self.open(self.macros.ifdef(rest, false)),
-            "ifndef" => self.open(self.macros.ifdef(rest, true)),
+            "ifndef" => {
+                if self.stack.is_empty() {
+                    self.guard = rest.split_whitespace().next().map(str::to_owned);
+                }
+                self.open(self.macros.ifdef(rest, true));
+            }
             "elif" | "elifdef" | "elifndef" => {
+                self.leave_guard();
                 let value = match word {
                     "elif" => self.macros.eval(rest),
                     "elifdef" => self.macros.ifdef(rest, false),
@@ -286,6 +313,7 @@ impl Conditions {
                 }
             }
             "else" => {
+                self.leave_guard();
                 if let Some((current, taken)) = self.stack.last_mut() {
                     let taken_before = *taken || *current == Truth::True;
                     *current = if taken_before {
@@ -299,9 +327,13 @@ impl Conditions {
                 }
             }
             "endif" => {
+                self.leave_guard();
                 self.stack.pop();
+                self.varies = self.varies.filter(|depth| *depth <= self.stack.len());
             }
             "define" | "undef" => {
+                self.guarded |=
+                    word == "define" && guard.as_deref() == rest.split_whitespace().next();
                 if self.active() {
                     self.macros.change(rest);
                 }
@@ -309,11 +341,32 @@ impl Conditions {
             }
             _ => return false,
         }
+        if varies && self.varies.is_none() && !self.stack.is_empty() {
+            self.varies = Some(self.stack.len());
+        }
         true
     }
 
     fn open(&mut self, value: Truth) {
         self.stack.push((value, false));
+    }
+
+    fn leave_guard(&mut self) {
+        if self.stack.len() == 1 {
+            self.guarded = false;
+        }
+    }
+
+    /// Whether some open block depends on a macro that only the compiler
+    /// knows. Header guards do not count, nor do checks for an installed
+    /// header or a debug build, whose answer can differ in the next build.
+    pub fn undecided(&self) -> bool {
+        self.varies.is_none()
+            && self
+                .stack
+                .iter()
+                .skip(usize::from(self.guarded))
+                .any(|(truth, _)| *truth == Truth::Unknown)
     }
 
     /// False inside a block that is certainly not compiled.
@@ -384,6 +437,28 @@ mod tests {
             conditions.directive(line);
         }
         conditions.active()
+    }
+
+    #[test]
+    fn a_header_guard_is_not_an_undecided_condition() {
+        let undecided = |lines: &[&str]| {
+            let mut conditions = Conditions::new(Platform::Linux);
+            for line in lines {
+                conditions.directive(line);
+            }
+            conditions.undecided()
+        };
+        assert!(!undecided(&["ifndef A_H", "define A_H"]));
+        assert!(!undecided(&["if !defined(A_H)", "define A_H 1"]));
+        assert!(undecided(&["ifndef A_H", "define A_H", "ifdef HAVE_X"]));
+        assert!(undecided(&["ifndef HAVE_X"]));
+        assert!(undecided(&["ifndef HAVE_X", "define OTHER"]));
+        assert!(undecided(&["ifndef HAVE_X", "define HAVE_X 0", "else"]));
+        assert!(!undecided(&["ifdef __linux__"]));
+        let varies = ["ifdef HAVE_X", "if __has_include(<x.h>)"];
+        assert!(!undecided(&varies));
+        assert!(undecided(&[&varies[..], &["endif"]].concat()));
+        assert!(!undecided(&["ifndef NDEBUG", "else"]));
     }
 
     #[test]

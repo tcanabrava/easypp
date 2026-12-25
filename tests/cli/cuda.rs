@@ -252,3 +252,49 @@ file(GENERATE OUTPUT "options.txt" CONTENT "$<TARGET_GENEX_EVAL:p::device,$<TARG
     assert!(rebuilt.contains("Device linking demo"), "{rebuilt}");
     assert!(!rebuilt.contains("Compiling src/bin/demo.cpp"), "{rebuilt}");
 }
+
+/// Portable codes include CUDA behind a macro. A machine without the toolkit
+/// must build them while the macro is off.
+#[test]
+fn switched_off_cuda_code_needs_no_toolkit() {
+    let project = Project::temporary("cuda-off");
+    project.write(
+        "src/bin/app.cpp",
+        "#ifdef HAVE_CUDA\n#include <cuda_runtime.h>\n#endif\nint main() { return 0; }\n",
+    );
+    // The PATH has the compiler and linker, but no nvcc.
+    let tools = project.dir.join("tools");
+    fs::create_dir(&tools).unwrap();
+    for name in [
+        "cc", "c++", "gcc", "g++", "clang", "clang++", "ar", "ld", "as",
+    ] {
+        if let Some(path) = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join(name))
+            .find(|path| path.is_file())
+        {
+            std::os::unix::fs::symlink(path, tools.join(name)).unwrap();
+        }
+    }
+    let build = || {
+        Command::new(easypp())
+            .args(["build", "--release"])
+            .current_dir(&project.dir)
+            .env("PATH", &tools)
+            .output()
+            .unwrap()
+    };
+    let out = build();
+    assert!(out.status.success(), "{}", text(&out));
+
+    project.write(
+        "easypp.conf",
+        "[[compile]]\npath = 'src/bin'\nflags = ['-DHAVE_CUDA']\n",
+    );
+    let out = build();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("CUDA sources require nvcc"),
+        "{}",
+        text(&out)
+    );
+}

@@ -23,7 +23,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-pub const SCRIPT: &str = "easypp/generate.py";
+pub use easypp_core::layout::GENERATOR_SCRIPT as SCRIPT;
 pub const GENERATOR_RUNNER: &str = include_str!("generator.py");
 const JOBS_DIR: &str = ".easypp-jobs";
 
