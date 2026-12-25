@@ -198,6 +198,17 @@ fn libc_extra(include: &str) -> Option<&'static str> {
     }
 }
 
+/// Headers whose code glibc kept in separate libraries before version 2.34.
+fn split_libc(include: &str) -> Option<&'static str> {
+    match include {
+        "dlfcn.h" => Some("dl"),
+        "pthread.h" | "semaphore.h" | "thread" | "mutex" | "shared_mutex"
+        | "condition_variable" | "future" => Some("pthread"),
+        "aio.h" | "mqueue.h" | "sys/mman.h" => Some("rt"),
+        _ => None,
+    }
+}
+
 /// Compile flags and link flags.
 pub type Flags = (Vec<String>, Vec<String>);
 
@@ -430,13 +441,28 @@ impl System {
                 .iter()
                 .find(|package| package.name == *target)
                 .map_or(&[], |package| &package.declared_libraries),
-            SysDep::Lib { name, .. } if libc_extra(include).is_none() => std::slice::from_ref(name),
+            SysDep::Lib { name, .. } if self.libc_library(include).is_none() => {
+                std::slice::from_ref(name)
+            }
             SysDep::Component {
                 library: Some(name),
                 ..
             } => std::slice::from_ref(name),
             _ => &[],
         }
+    }
+
+    /// The library with the code of a C library header. Newer glibc versions
+    /// have only an empty static library in place of the ones they merged.
+    fn libc_library(&self, include: &str) -> Option<&'static str> {
+        libc_extra(include).or_else(|| {
+            split_libc(include).filter(|name| {
+                self.snapshot
+                    .default_lib_dirs
+                    .iter()
+                    .any(|dir| dir.join(format!("lib{name}.so")).is_file())
+            })
+        })
     }
 
     fn compiler_header_dir(&self, include: &str) -> Option<&PathBuf> {
@@ -667,7 +693,7 @@ impl System {
         if let Some(dep) = self.qt_module(include) {
             return (Some(dep), "Qt module name");
         }
-        if let Some(name) = libc_extra(include) {
+        if let Some(name) = self.libc_library(include) {
             return (
                 Some(SysDep::Lib {
                     name: name.into(),
@@ -2443,6 +2469,29 @@ mod tests {
             snapshot.into_system().resolve("boost/json.hpp"),
             Some(SysDep::Pkg("boost_json".into()))
         );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn older_glibc_needs_its_separate_libraries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut snapshot = Snapshot::default();
+        snapshot.default_lib_dirs.push(root.to_owned());
+        // Current versions keep only empty archives for old build scripts.
+        fs::write(root.join("libdl.a"), "").unwrap();
+        let system = snapshot.clone().into_system();
+        assert_eq!(system.resolve("dlfcn.h"), None);
+
+        fs::write(root.join("libdl.so"), "").unwrap();
+        let system = snapshot.into_system();
+        let expected = SysDep::Lib {
+            name: "dl".into(),
+            dir: None,
+            include_dir: None,
+        };
+        assert_eq!(system.resolve("dlfcn.h"), Some(expected));
+        assert_eq!(system.resolve("pthread.h"), None);
     }
 
     #[test]

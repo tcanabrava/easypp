@@ -388,7 +388,9 @@ package looks up pkg-config dependencies when configuring the client.
   4. For a header that nothing above provides, the target of an installed
      [CMake package](#libraries-that-only-ship-a-cmake-package) whose own include
      folder holds it: `<qmobipocket/mobipocket.h>` → `QMobipocket6`.
-  5. `<math.h>` → `-lm`.
+  5. `<math.h>` → `-lm`. On systems with glibc older than 2.34, `<dlfcn.h>`,
+     thread headers such as `<pthread.h>`, and `<sys/mman.h>`, `<aio.h>` and
+     `<mqueue.h>` also add `-ldl`, `-lpthread` or `-lrt`.
   6. OpenMP: `<omp.h>` or any `#pragma omp` line adds `-fopenmp` to compiling
      and linking.
 

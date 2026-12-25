@@ -259,6 +259,9 @@ for stable behavior.
 - [x] **INFO · Comparison with other tools.** The [comparison](docs/comparison.md) counts lines,
   edits and messages for the same projects. The classroom pilot still has to show
   whether people find easypp easier.
+- [x] **MEDIUM · Older glibc versions.** On RHEL 8 (glibc 2.28), `dlopen` and threads
+  are in separate libraries, so LAMMPS failed to link. Their headers now add `-ldl`,
+  `-lpthread` or `-lrt` there. [Regression](crates/deps/src/system.rs).
 - [ ] **LOW · Intermittent local array test.** `local_array_cancellation_and_backend_override`
   failed once in CI (run 51756033063): the log of task 2 lacked its output. The same
   commit passed in the pull request run, and about 350 local attempts passed. The
