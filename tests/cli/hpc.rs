@@ -796,6 +796,84 @@ esac
     assert!(out.contains("io/Archive/1"), "{out}");
 }
 
+/// Intel's MPI module sets CPATH and LIBRARY_PATH but no pkg-config path. The
+/// loaded MPI must win over other modules and other installed packages.
+#[test]
+fn a_loaded_mpi_without_pkg_config_is_not_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("loaded-mpi");
+    p.write(
+        "src/bin/app.c",
+        "#include <mpi.h>\nint main(void) { return mpi_value() != MPI_EXPECTED; }\n",
+    );
+    for (name, value) in [("intel", 1), ("open", 2)] {
+        p.write(
+            &format!("{name}/include/mpi.h"),
+            &format!("#pragma once\n#define MPI_EXPECTED {value}\nint mpi_value(void);\n"),
+        )
+        .write(
+            &format!("{name}/mpi.c"),
+            &format!("int mpi_value(void) {{ return {value}; }}\n"),
+        )
+        .write(&format!("{name}/lib/.keep"), "");
+        let out = Command::new("cc")
+            .args(["-shared", "-fPIC", "-o"])
+            .arg(p.dir.join(name).join("lib/libmpi.so"))
+            .arg(p.dir.join(name).join("mpi.c"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    }
+    p.write(
+        "open/pkgconfig/ompi-c.pc",
+        "prefix=${pcfiledir}/..\nName: Open MPI\nDescription: fixture\nVersion: 5\nCflags: -I${prefix}/include\nLibs: -L${prefix}/lib -lmpi\n",
+    )
+    .write(
+        "lmod",
+        "#!/bin/sh\ncase \"$2 $3\" in\n'-t avail') echo mpi/OpenMPI/5 >&2 ;;\n\
+         'load mpi/OpenMPI/5')\n  echo 'export LOADEDMODULES=$LOADEDMODULES:mpi/OpenMPI/5'\n  \
+         echo 'export PKG_CONFIG_PATH=$PWD/open/pkgconfig' ;;\n*) exit 1 ;;\nesac\n",
+    );
+    fs::set_permissions(p.dir.join("lmod"), fs::Permissions::from_mode(0o755)).unwrap();
+    for (cc, packages) in [
+        ("clang", "none"),
+        ("gcc", "none"),
+        ("clang", "open/pkgconfig"),
+        ("gcc", "open/pkgconfig"),
+    ] {
+        if !have(cc) {
+            continue;
+        }
+        let run = |args: &[&str]| {
+            let out = Command::new(easypp())
+                .args(args)
+                .current_dir(&p.dir)
+                .env("CC", cc)
+                .env("LMOD_CMD", p.dir.join("lmod"))
+                .env("LOADEDMODULES", "mpi/impi/2021")
+                .env("CPATH", p.dir.join("intel/include"))
+                .env("LIBRARY_PATH", p.dir.join("intel/lib"))
+                .env("LD_LIBRARY_PATH", p.dir.join("intel/lib"))
+                .env("PKG_CONFIG_LIBDIR", p.dir.join("no-system-packages"))
+                .env("PKG_CONFIG_PATH", p.dir.join(packages))
+                .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
+                .env_remove("SLURM_JOB_ID")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{cc} {packages}: {}", text(&out));
+            text(&out)
+        };
+        let out = run(&["run", "--release"]);
+        assert!(!out.contains("OpenMPI"), "{cc} {packages}: {out}");
+        let out = run(&["info", "--release"]);
+        assert!(!out.contains("ompi-c"), "{cc} {packages}: {out}");
+    }
+}
+
 #[test]
 fn hpc_reports_reject_changed_modulefiles_and_installed_recipes() {
     let p = Project::temporary("hpc-report");

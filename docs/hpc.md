@@ -120,7 +120,8 @@ On Aion, load `toolchain/gompi/2023b` and run `easypp run --release` from
 package exposed by the loaded stack and the selected compiler's OpenMP runtime.
 When MPI is missing, easypp checks visible Lmod modules while keeping the
 loaded toolchain active. A build reports competing MPI providers if it cannot
-choose one from the current environment.
+choose one from the current environment. When `CPATH` already leads to an `mpi.h` and
+its library is installed beside it, as in Intel's MPI modules, easypp uses that MPI.
 
 If Easypp reports that an MPI module is already loaded but its headers
 only work after reloading it, check `.env` and `--env` for assignments to
