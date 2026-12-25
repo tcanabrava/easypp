@@ -5,7 +5,11 @@ mod bundle;
 mod export;
 pub mod install;
 mod package;
+#[cfg(target_os = "linux")]
+mod recipe;
 
 #[cfg(target_os = "linux")]
 pub use bundle::{Format as PackageFormat, run as package};
 pub use export::write as export_cmake;
+#[cfg(target_os = "linux")]
+pub use recipe::{Recipe, write as write_recipes};

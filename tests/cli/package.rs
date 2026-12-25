@@ -271,3 +271,188 @@ fn defaults_to_a_tar_zst_and_honors_prefix_and_output_dir() {
         "{rejected}"
     );
 }
+
+fn package(project: &Project, args: &[&str]) -> Command {
+    let mut command = Command::new(easypp());
+    command.arg("package").args(args).current_dir(&project.dir);
+    command
+}
+
+fn archive_names(archive: &Path) -> Vec<String> {
+    let name = archive.file_name().unwrap().to_string_lossy();
+    listing(archive.parent().unwrap(), &["tar", "-tzf", &name])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn source_recipes_contain_only_project_files() {
+    if !have("git") {
+        return;
+    }
+    let project = demo("recipe-sources");
+    project
+        .write(".env", "TOKEN=secret\n")
+        .write(".gitignore", "notes.txt\n")
+        .write("notes.txt", "private\n")
+        .write("build/leftover.txt", "old\n")
+        .write("src/thirdparty/.easypp/tiny/tiny.h", "#define TINY 1\n");
+    listing(&project.dir, &["git", "init", "-q"]);
+    let args = ["--format", "easybuild", "--format", "spack"];
+    let out = package(&project, &args).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+
+    let easybuild = project.dir.join("build/packages/easybuild");
+    let repo = project.dir.join("build/packages/spack/spack_repo/easypp_p");
+    let archive = easybuild.join("p-1.2.3.tar.gz");
+    let names = archive_names(&archive);
+    for expected in [
+        "p-1.2.3/CMakeLists.txt",
+        "p-1.2.3/cmake/EasyppInstall.cmake",
+        "p-1.2.3/src/bin/demo.cpp",
+        "p-1.2.3/src/thirdparty/.easypp/tiny/tiny.h",
+    ] {
+        assert!(names.iter().any(|name| name == expected), "{names:?}");
+    }
+    for private in [".env", ".git", "notes.txt", "build/"] {
+        assert!(
+            !names.iter().any(|name| name.contains(private)),
+            "{names:?}"
+        );
+    }
+    // The export exists only in the archive.
+    assert!(!project.dir.join("CMakeLists.txt").exists());
+
+    let sum = listing(&easybuild, &["sha256sum", "p-1.2.3.tar.gz"]);
+    let digest = sum.split_whitespace().next().unwrap();
+    let easyconfig = fs::read_to_string(easybuild.join("p-1.2.3.eb")).unwrap();
+    let spack = fs::read_to_string(repo.join("packages/p/package.py")).unwrap();
+    for recipe in [&easyconfig, &spack] {
+        assert!(recipe.contains(digest), "{recipe}");
+    }
+    assert!(
+        easyconfig.contains("'files': [\"bin/demo\"]"),
+        "{easyconfig}"
+    );
+    assert!(spack.contains("class P(CMakePackage):"), "{spack}");
+    assert!(
+        fs::read_to_string(repo.join("repo.yaml"))
+            .unwrap()
+            .contains("namespace: easypp_p\n")
+    );
+
+    // The checksum in a published recipe must survive another run.
+    let out = package(&project, &args).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(
+        fs::read_to_string(easybuild.join("p-1.2.3.eb")).unwrap(),
+        easyconfig
+    );
+
+    let out = package(&project, &["--format", "spack", "--format", "zip"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    std::os::unix::fs::symlink("/etc/hosts", project.dir.join("src/bin/hosts.txt")).unwrap();
+    let out = package(&project, &["--format", "spack"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("links outside the project"),
+        "{}",
+        text(&out)
+    );
+}
+
+/// Installed packages identify themselves, so the recipes need no table of
+/// names. Each fixture prefix holds the record its package manager writes.
+#[test]
+fn recipes_name_the_packages_that_supplied_the_headers() {
+    if !have("pkg-config") {
+        return;
+    }
+    let project = Project::temporary("recipe-dependencies");
+    let library = |prefix: &str, name: &str| {
+        let prefix = project.dir.join(prefix);
+        project
+            .write(
+                &format!("{}/include/{name}.h", prefix.display()),
+                &format!("#define {} 1\n", name.to_uppercase()),
+            )
+            .write(
+                &format!("{}/lib/pkgconfig/{name}.pc", prefix.display()),
+                &format!(
+                    "Name: {name}\nDescription: fixture\nVersion: 1\nCflags: -I{}/include\n",
+                    prefix.display()
+                ),
+            );
+        prefix
+    };
+    let compiler = project.dir.join("sw/software/GCC/13.2.0");
+    let grid = library("sw/software/Grid/2.1-GCC-13.2.0-MPI", "grid");
+    let mesh = library("spack/mesh-3.4-abcdef", "mesh");
+    let loose = library("loose", "loose");
+    project
+        .write(
+            "sw/software/GCC/13.2.0/easybuild/GCC-13.2.0.eb",
+            "name = 'GCC'\nversion = '13.2.0'\ntoolchain = SYSTEM\nmoduleclass = 'compiler'\n",
+        )
+        .write(
+            "sw/software/Grid/2.1-GCC-13.2.0-MPI/easybuild/Grid-2.1-GCC-13.2.0-MPI.eb",
+            "name = 'Grid'\nversion = '2.1'\nversionsuffix = '-MPI'\n\
+             toolchain = {'name': 'GCC', 'version': '13.2.0'}\nmoduleclass = 'lib'\n",
+        )
+        .write(
+            "sw/software/CMake/3.27.6-GCC-13.2.0/easybuild/CMake-3.27.6-GCC-13.2.0.eb",
+            "name = 'CMake'\nversion = '3.27.6'\n\
+             toolchain = {'name': 'GCC', 'version': '13.2.0'}\nmoduleclass = 'devel'\n",
+        )
+        .write(
+            "spack/mesh-3.4-abcdef/.spack/spec.json",
+            r#"{"spec": {"nodes": [{"name": "mesh", "version": "3.4"}, {"name": "zlib", "version": "1"}]}}"#,
+        )
+        .write(
+            "spack.lock.d/spack.lock",
+            r#"{"roots": [{"hash": "abcdef", "spec": "mesh@3+parallel"}]}"#,
+        )
+        .write(
+            "src/bin/app.c",
+            "#include <grid.h>\n#include <loose.h>\n#include <mesh.h>\nint main(void) { return GRID + MESH + LOOSE != 3; }\n",
+        );
+    let paths = [&grid, &mesh, &loose].map(|prefix| prefix.join("lib/pkgconfig"));
+    let out = package(&project, &["--format", "easybuild", "--format", "spack"])
+        .env("PKG_CONFIG_PATH", std::env::join_paths(&paths).unwrap())
+        .env("SPACK_ENV", project.dir.join("spack.lock.d"))
+        .env("EBROOTGCC", &compiler)
+        .env("EBROOTGRID", &grid)
+        .output()
+        .unwrap();
+    let messages = text(&out);
+    assert!(out.status.success(), "{messages}");
+    let packages = project.dir.join("build/packages");
+    let easyconfig = fs::read_to_string(packages.join("easybuild/p-0-GCC-13.2.0.eb")).unwrap();
+    for expected in [
+        "toolchain = {'name': \"GCC\", 'version': \"13.2.0\"}",
+        "builddependencies = [\n    (\"CMake\", \"3.27.6\", \"\", (\"GCC\", \"13.2.0\")),\n]",
+        "\ndependencies = [\n    (\"Grid\", \"2.1\", \"-MPI\", (\"GCC\", \"13.2.0\")),\n]",
+        "#   loose, found in ",
+        "#   mesh, found in ",
+    ] {
+        assert!(easyconfig.contains(expected), "{expected}\n{easyconfig}");
+    }
+    let spack =
+        fs::read_to_string(packages.join("spack/spack_repo/easypp_p/packages/p/package.py"))
+            .unwrap();
+    for expected in [
+        "depends_on(\"mesh@3+parallel\")  # used here: 3.4\n",
+        "depends_on(\"pkgconfig\", type=\"build\")\n",
+        "#   grid, found in ",
+        "#   loose, found in ",
+    ] {
+        assert!(spack.contains(expected), "{expected}\n{spack}");
+    }
+    assert!(
+        messages.contains("Spack did not install these requirements"),
+        "{messages}"
+    );
+}

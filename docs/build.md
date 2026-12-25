@@ -1610,6 +1610,10 @@ staging directory and writes a `.tar.zst` archive with a `.sha256` file under
 and `--prefix` to replace the default `/usr`. With `--target`, the names of
 `.tar.zst` and `.zip` files include the target triple.
 
+Use `--format easybuild` or `--format spack` to write a
+[recipe for a cluster](hpc.md#recipes-for-easybuild-and-spack) with a source
+archive instead.
+
 This command is outside the 1.0 compatibility contract. Its options and the
 package contents may change. A `.deb` does not yet declare the packages it
 depends on, so install those separately. Without `--release`, the package

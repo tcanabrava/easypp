@@ -119,6 +119,7 @@ at the project root.
 | HPC modules and Slurm | [Module discovery and replay](crates/hpc/src/hpc.rs) · [Slurm invocation](crates/hpc/src/slurm.rs) · [Launcher template](crates/hpc/src/run.slurm) |
 | Package metadata | [Headers, CMake packages and pkg-config files](crates/packaging/src/package.rs) |
 | SDK and runtime library identities | [ELF and format dispatch](crates/build/src/builder/library_identity.rs) · [Mach-O paths](crates/build/src/builder/library_identity/darwin.rs) · [Windows imports and exports](crates/build/src/builder/library_identity/windows.rs) |
+| EasyBuild and Spack recipes | [Source archive, dependency lookup and recipe text](crates/packaging/src/recipe.rs) |
 | Installation and rollback | [Prefix and XDG layout](crates/packaging/src/install.rs) · [Linux transaction](crates/packaging/src/install/transaction.rs) · [Ownership manifest](crates/packaging/src/install/transaction/manifest.rs) · [Folder installs and runtime DLLs](crates/packaging/src/install/folder.rs) · [Dylib relocation](crates/packaging/src/install/macos.rs) |
 | Editor integration, linting, and CMake export | [Watch loop](src/watch.rs) · [Format and lint](src/tools.rs) · [CMake export](crates/packaging/src/export.rs) |
 

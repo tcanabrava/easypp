@@ -534,11 +534,18 @@ fn run_action(
             sources::prepare(&root, sources, mode)?;
         }
     }
+    // Installed files must not depend on modules the user did not choose,
+    // but a recipe records them.
+    #[cfg(target_os = "linux")]
+    let installs = match &action {
+        Actions::Install { .. } => true,
+        Actions::Package { format, .. } => !format.iter().any(|format| format.is_recipe()),
+        _ => false,
+    };
     #[cfg(target_os = "linux")]
     let hpc_build = selection.userspace.as_ref().filter(|_| {
         prepare_host
-            && (!matches!(action, Actions::Install { .. } | Actions::Package { .. })
-                || opts.named_environment().is_some())
+            && (!installs || opts.named_environment().is_some())
             && opts.environment.as_deref() != Some("local")
     });
     #[cfg(target_os = "linux")]
@@ -618,6 +625,10 @@ fn run_action(
     }
     let generation = match action {
         _ if expected.is_some() => Generation::Skip,
+        #[cfg(target_os = "linux")]
+        Actions::Package { ref format, .. } if format.iter().any(|f| f.is_recipe()) => {
+            Generation::Export
+        }
         _ if builds_project || matches!(action, Actions::Lint | Actions::KernelTest { .. }) => {
             Generation::Build
         }
@@ -704,16 +715,23 @@ fn run_action(
             output_dir,
             prefix,
         } => {
+            let mut formats = Vec::new();
+            let mut recipes = Vec::new();
+            for format in format {
+                match format {
+                    PackageFormat::TarZst => formats.push(easypp_packaging::PackageFormat::TarZst),
+                    PackageFormat::Zip => formats.push(easypp_packaging::PackageFormat::Zip),
+                    PackageFormat::Deb => formats.push(easypp_packaging::PackageFormat::Deb),
+                    PackageFormat::Easybuild => recipes.push(easypp_packaging::Recipe::EasyBuild),
+                    PackageFormat::Spack => recipes.push(easypp_packaging::Recipe::Spack),
+                }
+            }
+            if !recipes.is_empty() {
+                easypp_packaging::write_recipes(&project, &recipes, &output_dir, opts.shared)?;
+                return Ok(ExitCode::SUCCESS);
+            }
             let programs: Vec<_> = project.bins.iter().collect();
             let built = build_project(&project, &opts, &programs, builder::Libraries::All)?;
-            let formats: Vec<_> = format
-                .iter()
-                .map(|format| match format {
-                    PackageFormat::TarZst => easypp_packaging::PackageFormat::TarZst,
-                    PackageFormat::Zip => easypp_packaging::PackageFormat::Zip,
-                    PackageFormat::Deb => easypp_packaging::PackageFormat::Deb,
-                })
-                .collect();
             easypp_packaging::package(
                 &built,
                 &formats,

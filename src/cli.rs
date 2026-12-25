@@ -202,6 +202,26 @@ impl Cli {
                 .error(ErrorKind::ArgumentConflict, message)
                 .exit();
         }
+        #[cfg(target_os = "linux")]
+        if let Actions::Package { format, .. } = &cli.command
+            && format.iter().any(|format| format.is_recipe())
+        {
+            let message = if !format.iter().all(|format| format.is_recipe()) {
+                Some(
+                    "Recipes describe a build from source. Write them separately from the .tar.zst, .zip and .deb packages.",
+                )
+            } else if cli.build.target.is_some() {
+                Some("EasyBuild and Spack recipes build natively and cannot be used with --target.")
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                current
+                    .clone()
+                    .error(ErrorKind::ArgumentConflict, message)
+                    .exit();
+            }
+        }
         // Resolve the test mode after global options on both sides of
         // the command have been merged, before opening any output files.
         if let Actions::Test(args) = &mut cli.command {
@@ -309,6 +329,16 @@ pub enum PackageFormat {
     TarZst,
     Zip,
     Deb,
+    /// Source archive with an EasyBuild easyconfig.
+    Easybuild,
+    /// Source archive with a Spack package repository.
+    Spack,
+}
+
+impl PackageFormat {
+    pub fn is_recipe(self) -> bool {
+        matches!(self, Self::Easybuild | Self::Spack)
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -549,11 +579,12 @@ pub enum Actions {
         #[arg(long = "override")]
         overwrite: bool,
     },
-    /// Experimental: package the installation as .tar.zst, .zip or .deb archives with .sha256 checksums.
+    /// Experimental: package the installation as .tar.zst, .zip or .deb archives, or write EasyBuild and Spack recipes.
     #[cfg(target_os = "linux")]
     #[command(
         after_help = "This command is experimental. Its options and package contents may change.
 Defaults to a .tar.zst in build/packages with the files under /usr.
+The easybuild and spack formats write a recipe and a source archive without building.
 Example: easypp package --format deb --format zip --release"
     )]
     Package {
