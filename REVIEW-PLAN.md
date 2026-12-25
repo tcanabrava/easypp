@@ -245,6 +245,10 @@ for stable behavior.
   Roller, GNOME System Monitor and GNOME Text Editor build natively and as exported
   CMake projects. Their remaining test failures come from upstream code, the
   network, or tests that cannot run in parallel or with sanitizers.
+- [ ] **LOW · Intermittent local array test.** `local_array_cancellation_and_backend_override`
+  failed once in CI (run 51756033063): the log of task 2 lacked its output. The same
+  commit passed in the pull request run, and about 350 local attempts passed. The
+  test now prints the task's log and state; inspect them if it fails again.
 
 ## Development checks completed
 
