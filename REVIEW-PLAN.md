@@ -257,8 +257,8 @@ for stable behavior.
   EasyBuild 5.1.1 on Aion and ran on two MPI ranks. A small zlib project installed with
   Spack 1.3.0.dev0 on Arch Linux. No recipe with MPI has been tried with Spack.
 - [x] **INFO · Comparison with other tools.** The [comparison](docs/comparison.md) counts lines,
-  edits and messages for the same projects. The classroom pilot still has to show
-  whether people find easypp easier.
+  edits and messages for the same projects, and covers five existing HPC codes. The
+  classroom pilot still has to show whether people find easypp easier.
 - [x] **HIGH · Packages of switched-off code.** Portable codes include CUDA, HDF5 or FFTW
   behind macros. Easypp counted those includes even when the macro was off. Quicksilver
   did not build without `nvcc`, LAMMPS loaded unused modules, and exports and
@@ -271,7 +271,7 @@ for stable behavior.
 - [x] **MEDIUM · Older glibc versions.** On RHEL 8 (glibc 2.28), `dlopen` and threads
   are in separate libraries, so LAMMPS failed to link. Their headers now add `-ldl`,
   `-lpthread` or `-lrt` there. [Regression](crates/deps/src/system.rs).
-- [x] **INFO · C++ HPC codes.** LULESH, HPCG, Quicksilver, miniFE and LAMMPS (533 source files)
+- [x] **INFO · C++ HPC codes.** LULESH, HPCG, Quicksilver, miniFE and LAMMPS (534 source files)
   build with MPI on Arch Linux and on Aion. On Arch Linux, LULESH, miniFE and
   Quicksilver give the same results as their own build systems, as do the `lj`, `eam`
   and `chain` benchmarks of LAMMPS. HPCG reports valid results. LAMMPS also installed on

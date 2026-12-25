@@ -77,7 +77,7 @@ combines MPI, OpenMP, and CUDA.
 
 - [Builds, dependencies, and installation](docs/build.md)
 - [Qt, KDE Frameworks, and GLib](docs/desktop.md)
-- [CUDA, MPI, and Slurm](docs/hpc.md)
+- [CUDA, MPI, and Slurm](docs/hpc.md), including how to [move an existing code](docs/hpc.md#moving-an-existing-code-to-easypp)
 - [Firmware, Linux kernel modules, and QEMU](docs/platforms.md)
 
 [All guides and contributor resources](docs/README.md)

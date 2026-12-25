@@ -41,6 +41,49 @@ a working NVIDIA driver. The CUDA smoke test runs with `cargo test` when
 The [CUDA, GTK 4, and OpenMP Game of Life](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/cuda/life) combines a GPU
 simulation with a desktop interface and a headless CPU comparison.
 
+## Moving an existing code to easypp
+
+[LULESH](https://github.com/LLNL/LULESH) is a small MPI and OpenMP code, so it
+makes a good first try. From an empty folder, run
+
+```sh
+git clone https://github.com/LLNL/LULESH upstream
+mkdir -p lulesh/src/bin/lulesh
+cp upstream/*.cc upstream/*.h lulesh/src/bin/lulesh/
+cd lulesh
+```
+
+Then create `easypp.conf`.
+
+```toml
+[[compile]]
+path = "src/bin/lulesh"
+flags = ["-w", "-O3", "-DUSE_MPI=1"]
+```
+
+Run `easypp build --release`. The program is `build/release/bin/lulesh`. In a Slurm
+allocation with 8 tasks, start it with `easypp run --release -- -s 10`. Elsewhere use
+`mpirun -np 8 build/release/bin/lulesh -s 10`.
+
+For your own code, start from its Makefile or CMake files.
+
+1. Copy each program into `src/bin/<name>/` and each library into
+   `src/libs/<name>/`. Leave out files that the original build does not compile, or
+   list them in `exclude`.
+2. Copy the `-D` macros into a `[[compile]]` rule. You can leave out the MPI and
+   OpenMP flags, because easypp finds those in the sources.
+3. Add `-w` if the code has warnings that easypp treats as errors.
+4. Add `-O3` or `-march=native` if you need it. Release builds use `-O2`, and a
+   compile rule comes later on the command line, so it wins.
+5. If the original build generates headers, copy them or write a
+   [project generator](build.md#project-specific-generators).
+6. Add `-Isrc/libs/<name>` when other folders include a library's headers
+   without its folder name.
+7. Run the same input with both builds and compare the results.
+
+The [comparison](comparison.md#existing-hpc-codes) shows how this went for LULESH, HPCG,
+miniFE, Quicksilver and LAMMPS.
+
 ## HPC module environments
 
 Declare site settings under a [project environment](build.md#project-environments)
@@ -577,7 +620,7 @@ Fill in the description and homepage before you publish a recipe. A Spack
 recipe reads the archive from its own folder until you replace `url` with the
 address of a release. The recipes need Spack 1.0 or newer. We installed the
 generated recipes with EasyBuild 5.1.1 on Aion and with a development version
-of Spack 1.3 on Arch Linux.
+of Spack 1.3 on Arch Linux. The largest was LAMMPS, with EasyBuild.
 
 These formats belong to the experimental
 [`easypp package`](build.md#packages-experimental) command. They cannot be
