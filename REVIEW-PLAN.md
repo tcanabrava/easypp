@@ -278,8 +278,8 @@ for stable behavior.
   Aion from an unedited EasyBuild recipe, and its CMake export builds. Quicksilver needs
   `-include cstdint` with current compilers, in its own build as well. On Aion, all five
   also run with the Intel compilers and MPI of 2023 and 2025. LAMMPS used `-std=c++17` there,
-  because the 2023 compiler rejects GCC 13's `<ranges>` in C++23. Their GPU versions
-  and the Cray compilers were not tried.
+  because the 2023 compiler rejects GCC 13's `<ranges>` in C++23. The Cray
+  compilers were not tried.
 - [x] **MEDIUM · CMake packages outside `/usr`.** easypp ignored `CMAKE_PREFIX_PATH`, which
   CMake reads and EasyBuild modules set. [Regression](tests/cli/libraries.rs).
 - [x] **MEDIUM · Kokkos.** Its CMake targets use a definition for one language and
@@ -291,7 +291,15 @@ for stable behavior.
 - [x] **INFO · Kokkos, HDF5 and CUDA codes.** miniMD with Kokkos 4.5 gives the same energies
   as its own build and from its CMake export on Arch Linux. h5bench on 8 ranks on Aion
   writes a file of the same size and layout as its own build. BabelStream runs on a V100
-  on Iris. Kokkos for a GPU was not tried.
+  on Iris.
+- [x] **MEDIUM · Kokkos for a GPU.** easypp did not know the CUDA targets of CMake, passed
+  `-MP`, which `nvcc_wrapper` cannot handle, and passed its own `-std` as well as the
+  project's. The help also listed only the targets that did not fit. Regressions for
+  [targets and help](crates/deps/src/system.rs) and [flags](tests/cli/incremental.rs).
+- [x] **INFO · Larger GPU codes.** On a V100 on Iris, Quicksilver gives the same particle counts
+  as its own GPU build on one and two ranks. miniMD with Kokkos 4.5.1 and CUDA 12.6 gives the
+  same energies as its own build on one rank, from `.cu` files and with `nvcc_wrapper`. On two
+  ranks it fails inside UCX, as its own build does. Their CMake exports were not tried on a GPU.
 - [ ] **LOW · `nvc++` as the host compiler.** NVHPC 24.11 has no C23 and no sanitizers,
   rejects `-std=c++2b` and `-ffast-math`, and does not let `-w` override `-Werror`.
   [Documented](docs/hpc.md#cuda) as unsupported. Decide whether Release builds of C++ are worth it.

@@ -1420,6 +1420,7 @@ fn host_builds_follow_compilers_and_flags_from_the_environment() {
 
 /// Intel's icpx 2023 and Clang 16 know C++23 only as c++2b. Discovery
 /// must use that spelling too when it asks the compiler about an include.
+/// The nvcc_wrapper of Kokkos knows -MD but passes -MP on without it.
 #[test]
 fn compilers_that_only_know_c2b_build_and_find_packages() {
     use std::os::unix::fs::PermissionsExt;
@@ -1430,7 +1431,7 @@ fn compilers_that_only_know_c2b_build_and_find_packages() {
     let p = Project::temporary("older-spelling");
     p.write(
         "older-cxx",
-        "#!/bin/sh\nfor arg; do\n  case \"$arg\" in -std=*23) echo \"invalid value $arg\" >&2; exit 1 ;; esac\ndone\nexec g++ \"$@\"\n",
+        "#!/bin/sh\nfor arg; do\n  case \"$arg\" in -std=*23|-MP) echo \"invalid value $arg\" >&2; exit 1 ;; esac\ndone\nexec g++ \"$@\"\n",
     )
     .write("src/thirdparty/dep/dep.hpp", "int dep();\n")
     .write("src/thirdparty/dep/dep.cpp", "#include \"dep.hpp\"\nint dep() { return 0; }\n")
@@ -1448,6 +1449,39 @@ fn compilers_that_only_know_c2b_build_and_find_packages() {
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
     assert!(!text(&out).contains("cudart"), "{}", text(&out));
+}
+
+/// Kokkos's nvcc_wrapper hands an unknown -std to the host compiler even when
+/// a later one replaces it.
+#[test]
+fn a_project_standard_replaces_the_default() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !have("g++") {
+        return;
+    }
+    let p = Project::temporary("one-standard");
+    p.write(
+        "one-standard-cxx",
+        "#!/bin/sh\nn=0\nfor arg; do\n  case \"$arg\" in -std=*) n=$((n+1)) ;; esac\ndone\n[ $n -le 1 ] || { echo \"$n standards\" >&2; exit 1; }\nexec g++ \"$@\"\n",
+    )
+    .write(
+        "easypp.conf",
+        "[[compile]]\npath = \"src\"\nflags = [\"-std=c++20\"]\n",
+    )
+    .write(
+        "src/bin/app.cpp",
+        "static_assert(__cplusplus == 202002L);\nint main() {}\n",
+    );
+    let wrapper = p.dir.join("one-standard-cxx");
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(easypp())
+        .args(["build", "--release"])
+        .current_dir(&p.dir)
+        .env("CXX", &wrapper)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
 }
 
 #[test]

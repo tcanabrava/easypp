@@ -46,6 +46,21 @@ a working NVIDIA driver. The CUDA smoke test runs with `cargo test` when
 The [CUDA, GTK 4, and OpenMP Game of Life](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/cuda/life) combines a GPU
 simulation with a desktop interface and a headless CPU comparison.
 
+Some codes keep their CUDA kernels in `.cc` or `.cpp` files. Rename those files to
+`.cu` when you copy them. For Quicksilver we renamed all of its `.cc` files and changed
+no code.
+
+### Kokkos on a GPU
+
+Set `CMAKE_PREFIX_PATH` to the folder where Kokkos is installed. Then choose one way.
+
+- Keep the `.cpp` files and set `CC=gcc` and `CXX` to the `bin/nvcc_wrapper` of Kokkos.
+  Add `-std=c++20` in a `[[compile]]` rule if your `nvcc` does not support C++23.
+- Rename the sources to `.cu` and add the flag `--extended-lambda`. Unless Kokkos was
+  built with relocatable device code, also add `--relocatable-device-code=false`.
+
+We tried both with Kokkos 4.5.1, CUDA 12.6 and GCC 13.2.
+
 ## Moving an existing code to easypp
 
 [LULESH](https://github.com/LLNL/LULESH) is a small MPI and OpenMP code, so it
