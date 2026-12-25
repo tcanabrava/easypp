@@ -148,9 +148,28 @@ pub fn find_root(start: &Path) -> Result<PathBuf, String> {
             return Ok(dir.to_path_buf());
         }
     }
-    Err("no project found here or in any parent folder (expected src/bin, src/libs, src/tests, src/kernel-module or src/firmware).\n       \
-         Create one with `easypp new <name>`."
-        .into())
+    let advice = misplaced_sources(start)
+        .unwrap_or_else(|| "Create one with `easypp new <name>`.".to_owned());
+    Err(format!(
+        "no project found here or in any parent folder (expected src/bin, src/libs, src/tests, src/kernel-module or src/firmware).\n       {advice}"
+    ))
+}
+
+/// Where to put sources that lie directly in `dir`, outside src/.
+pub fn misplaced_sources(dir: &Path) -> Option<String> {
+    let files: Vec<_> = sorted_entries(dir)
+        .into_iter()
+        .filter(|path| path.is_file() && crate::source::Lang::of(path).is_some())
+        .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    let first = files.first()?;
+    let rest = match files.len() {
+        1 => String::new(),
+        count => format!(" ({} more in this folder)", count - 1),
+    };
+    Some(format!(
+        "Move the file with main() into src/bin/ to make it a program. Found {first}{rest}."
+    ))
 }
 
 pub fn is_hidden(name: &std::ffi::OsStr) -> bool {

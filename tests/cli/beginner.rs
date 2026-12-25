@@ -314,3 +314,28 @@ fn unambiguous_command_prefixes_preserve_the_full_commands() {
     );
     assert_eq!(p.run(&["c", "--help"]).status.code(), Some(2));
 }
+
+#[test]
+fn sources_outside_src_are_pointed_to_src_bin() {
+    let project = Project::temporary("misplaced");
+    project.write("main.c", "int main(void) { return 0; }\n");
+    let run = |args: &[&str]| {
+        let out = Command::new(easypp())
+            .args(args)
+            .current_dir(&project.dir)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        text(&out)
+    };
+    let advice = "Move the file with main() into src/bin/ to make it a program. Found main.c.";
+    assert!(run(&["run"]).contains(advice));
+
+    // A library makes this a project, but it still has no program.
+    project.write("src/libs/one/one.c", "int one(void) { return 1; }\n");
+    for args in [&["run"][..], &["run", "main"]] {
+        let message = run(args);
+        assert!(message.contains("there is nothing to run"), "{message}");
+        assert!(message.contains(advice), "{message}");
+    }
+}
