@@ -245,6 +245,20 @@ for stable behavior.
   Roller, GNOME System Monitor and GNOME Text Editor build natively and as exported
   CMake projects. Their remaining test failures come from upstream code, the
   network, or tests that cannot run in parallel or with sanitizers.
+- [x] **HIGH · MPI projects exported to CMake.** With the Open MPI module on Aion the
+  exported project failed to link, because CMake removes the repeated `-Wl,-rpath` in
+  its pkg-config file. pkgconf 3 removes it too, which also broke native builds.
+  [Regression](tests/cli/package.rs).
+- [x] **LOW · Programs outside `src/bin`.** With `main.c` in the project folder, easypp
+  reported an empty list of programs. It now says where to move the file.
+  [Regression](tests/cli/beginner.rs).
+- [x] **INFO · EasyBuild and Spack recipes.** The experimental `easypp package` writes them
+  with a source archive. An unedited recipe for the spectral example installed with
+  EasyBuild 5.1.1 on Aion and ran on two MPI ranks. A small zlib project installed with
+  Spack 1.3.0.dev0 on Arch Linux. No recipe with MPI has been tried with Spack.
+- [x] **INFO · Comparison with other tools.** The [comparison](docs/comparison.md) counts lines,
+  edits and messages for the same projects. The classroom pilot still has to show
+  whether people find easypp easier.
 - [ ] **LOW · Intermittent local array test.** `local_array_cancellation_and_backend_override`
   failed once in CI (run 51756033063): the log of task 2 lacked its output. The same
   commit passed in the pull request run, and about 350 local attempts passed. The

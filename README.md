@@ -26,6 +26,7 @@ elvish, powershell) prints a completion script for tab completion.
 [Release downloads and support](docs/releasing.md) ·
 [Install easypp from source](docs/development.md#building-easypp) ·
 [Build your first project](docs/getting-started.md#your-first-assignment) ·
+[Compare it with other tools](docs/comparison.md) ·
 [Browse the examples](https://github.com/tcanabrava/easypp-examples)
 
 macOS with Apple Clang and Windows with MSYS2 UCRT64 GCC have experimental
@@ -63,6 +64,10 @@ Inside a Slurm allocation, `easypp run` builds once on a compute task and
 launches MPI programs across the allocated ranks. From a Linux login node,
 [`easypp jobs submit --backend slurm`](docs/hpc.md#slurm-batch-jobs) queues
 the same build and run.
+
+When the project is ready for other users of the cluster,
+[`easypp package`](docs/hpc.md#recipes-for-easybuild-and-spack) writes an
+EasyBuild or Spack recipe for it.
 
 The [spectral heat diffusion example](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/mpi/hpc-spectral/) uses MPI, FFTW,
 HDF5, and xxHash. The [distributed Mandelbrot example](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/cuda/hpc-fractal/)
