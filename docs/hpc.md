@@ -523,6 +523,61 @@ Explicit `EASYBUILD_WAIT_ON_LOCK_LIMIT` and legacy `EASYBUILD_WAIT_ON_LOCK`
 environment settings take precedence. If another job installed the requested
 module during discovery, easypp tries loading it from the shared prefix.
 
+## Recipes for EasyBuild and Spack
+
+On Linux, easypp can write the recipe that installs your project for everyone
+on a cluster. Set a `version` in `easypp.conf`, load your toolchain module and
+run one of these commands from the project.
+
+```sh
+easypp package --format easybuild
+easypp package --format spack
+```
+
+Each command writes a recipe and a source archive under `build/packages`
+without compiling the project. The archive contains your sources and the
+[CMake files](build.md#toolchain-and-development-commands) for them, so the site can build the
+project without easypp. The recipe does not build your tests. The archive leaves out
+hidden files such as `.env` and, in a Git repository, the files Git ignores.
+Look through it before you share it.
+
+To install an EasyBuild recipe, run `eb` in the folder that holds both files.
+
+```sh
+cd build/packages/easybuild
+eb *.eb
+```
+
+The Spack files form a package repository. Its name comes from the project,
+here `simulation`.
+
+```sh
+spack repo add build/packages/spack/spack_repo/easypp_simulation
+spack install simulation
+```
+
+easypp looks up which installed package supplied each library. EasyBuild and
+Spack both keep a record in every installation, so the recipe gets the exact
+name and, for EasyBuild, the exact version and toolchain.
+
+- For an EasyBuild recipe, easypp loads modules like `easypp build` does. It
+  adds the CMake and pkgconf packages that match the loaded compiler.
+- For a Spack recipe, the libraries must come from Spack. List them under
+  [`[packages]`](build.md#dependency-managers) in
+  `easypp.conf`. The recipe keeps the versions and variants you ask for there.
+- A library from anywhere else, such as `/usr`, becomes a comment in the
+  recipe and a warning in the terminal. Add its package before you install.
+
+Fill in the description and homepage before you publish a recipe. A Spack
+recipe reads the archive from its own folder until you replace `url` with the
+address of a release. The recipes need Spack 1.0 or newer. We installed the
+generated recipes with EasyBuild 5.1.1 on Aion and with a development version
+of Spack 1.3 on Arch Linux.
+
+These formats belong to the experimental
+[`easypp package`](build.md#packages-experimental) command. They cannot be
+combined with `--target` or with the archive formats in one run.
+
 ## Installing easypp with EasyBuild
 
 For x86-64 Linux, the [EasyBuild recipe](../packaging/easybuild/easypp-0.1.0.eb)

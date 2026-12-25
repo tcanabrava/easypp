@@ -928,6 +928,7 @@ dependencies = [
  "easypp-build",
  "easypp-core",
  "easypp-deps",
+ "flate2",
  "rustix 1.1.6",
  "serde",
  "serde_json",
