@@ -242,7 +242,12 @@ pub fn preprocessor_include_dirs() -> Vec<std::path::PathBuf> {
     let Ok(flags) = FLAGS.as_ref() else {
         return Vec::new();
     };
-    let flags = expanded_compile_flags(&flags[0]);
+    include_dirs(&flags[0])
+}
+
+/// The `-I` directories among compiler flags.
+pub fn include_dirs(flags: &[String]) -> Vec<std::path::PathBuf> {
+    let flags = expanded_compile_flags(flags);
     let mut args = flags.iter().peekable();
     let mut directories = Vec::new();
     while let Some(flag) = args.next() {

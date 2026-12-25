@@ -700,8 +700,10 @@ top of its directory. Patterns there are relative to the library. Use
 rules and apply only to that library's sources. The same file can declare
 [source dependencies](#transitive-source-dependencies).
 
-For native builds, an include directory added with `CPPFLAGS=-Ipath` can
-also identify an internal library when the included header lives inside it.
+An include directory added with `-Ipath` in a compile rule, or with `CPPFLAGS`
+in a native build, can also identify an internal library when the included
+header lives inside it. Headers in these project folders come before installed
+packages with the same header name.
 
 ### Environment files
 
