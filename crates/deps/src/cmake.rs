@@ -43,6 +43,19 @@ impl Target {
     }
 }
 
+/// A value that applies to one language only, `\$<\$<COMPILE_LANGUAGE:CXX>:NAME>`,
+/// as if it applied to all. Sources of other languages ignore such macros.
+fn without_language(value: &str) -> String {
+    let plain = value.replace("\\$", "$");
+    plain
+        .strip_prefix("$<$<COMPILE_LANGUAGE:")
+        .and_then(|rest| rest.strip_suffix('>')?.split_once(">:"))
+        .map(|(_, name)| name)
+        .filter(|name| !name.contains(['$', '<', '>']))
+        .unwrap_or(value)
+        .to_owned()
+}
+
 // Installed exports use one quoted, semicolon-separated property per line.
 fn properties(text: &str, prefix: &Path, targets: &mut Targets) {
     for block in text.split("set_target_properties(").skip(1) {
@@ -68,7 +81,14 @@ fn properties(text: &str, prefix: &Path, targets: &mut Targets) {
             match key {
                 "INTERFACE_INCLUDE_DIRECTORIES" => target.includes = values(),
                 "INTERFACE_LINK_LIBRARIES" => target.links = values(),
-                "INTERFACE_COMPILE_DEFINITIONS" => target.definitions = values(),
+                "INTERFACE_COMPILE_DEFINITIONS" => {
+                    let definitions: Vec<String> = values();
+                    target.definitions = definitions
+                        .iter()
+                        .map(|definition| without_language(definition))
+                        .filter(|definition| !definition.is_empty())
+                        .collect();
+                }
                 // Conditional options adjust warnings and exceptions per compiler.
                 // The headers and the library work without them.
                 "INTERFACE_COMPILE_OPTIONS" if !value.contains('$') => target.options = values(),
@@ -267,6 +287,19 @@ mod tests {
             ]
         );
         assert_eq!(t.links, ["Qt6::Gui", "KF6::ConfigCore"]);
+    }
+
+    #[test]
+    fn reads_definitions_for_one_language() {
+        for (value, expected) in [
+            ("\\$<\\$<COMPILE_LANGUAGE:CXX>:USES_PARTS>", "USES_PARTS"),
+            ("$<$<COMPILE_LANGUAGE:C,CXX>:STEP=2>", "STEP=2"),
+            ("$<$<COMPILE_LANGUAGE:CXX>:>", ""),
+            ("PLAIN", "PLAIN"),
+            ("$<$<CONFIG:Debug>:CHECKS>", "$<$<CONFIG:Debug>:CHECKS>"),
+        ] {
+            assert_eq!(without_language(value), expected);
+        }
     }
 
     #[test]

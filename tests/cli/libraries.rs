@@ -1515,6 +1515,14 @@ fn libraries_that_only_ship_a_cmake_package_are_found() {
     assert!(ok && out.contains("value 42"), "{out}");
     let (_, out) = run(&["build", "--release"], None);
     assert!(!out.contains("Compiling"), "{out}");
+    // The variable that CMake itself reads works too, without LDFLAGS.
+    let out = Command::new(easypp())
+        .args(["run", "--release"])
+        .current_dir(&p.dir)
+        .env("CMAKE_PREFIX_PATH", &sdk)
+        .output()
+        .unwrap();
+    assert!(text(&out).contains("value 42"), "{}", text(&out));
     let (_, out) = run(&["info", "--explain", "--release"], None);
     assert!(out.contains("Provider Kit::trial"), "{out}");
     assert!(out.contains("CMake package trialkit"), "{out}");

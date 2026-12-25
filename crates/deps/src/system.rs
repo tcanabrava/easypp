@@ -1119,6 +1119,9 @@ impl System {
         } else if name == "Threads::Threads" {
             compile.push("-pthread".into());
             link.push("-pthread".into());
+        } else if ["OpenMP::OpenMP_CXX", "OpenMP::OpenMP_C"].contains(&name) {
+            compile.push("-fopenmp".into());
+            link.push("-fopenmp".into());
         } else if !name.contains("::")
             && self
                 .snapshot
@@ -2746,5 +2749,15 @@ mod tests {
             let help = system.cmake_help("one.h").unwrap();
             assert!(help.contains(reason), "{help}");
         }
+
+        // Kokkos: every target has the same folder, and one links them all.
+        let one = snapshot.cmake_targets.get_mut("Parts::Core").unwrap();
+        one.links = vec!["OpenMP::OpenMP_CXX".into()];
+        let all = target("Parts", &parts, &["Parts::Core", "Parts::Gui"]);
+        snapshot.cmake_targets.insert("Parts::Parts".into(), all);
+        let system = snapshot.into_system();
+        let dep = system.resolve("shared.h").unwrap();
+        assert_eq!(dep.label(), "Parts::Parts");
+        assert!(system.link_flags(&[dep]).contains(&"-fopenmp".to_owned()));
     }
 }

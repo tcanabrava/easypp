@@ -31,8 +31,14 @@ impl Toolkit {
             .parent()
             .and_then(Path::parent)
             .ok_or_else(|| format!("cannot locate the CUDA Toolkit for {}", nvcc.display()))?;
-        let target = root.join(format!("targets/{}-linux", std::env::consts::ARCH));
-        let include = [root.join("include"), target.join("include")]
+        let started = if has_runtime_header(root) {
+            None
+        } else {
+            started_toolkit(&nvcc)
+        };
+        let root = started.as_deref().unwrap_or(root);
+        let target = target_dir(root);
+        let include = include_dirs(root)
             .into_iter()
             .find(|dir| dir.join("cuda_runtime.h").is_file())
             .ok_or_else(|| toolkit_missing(&nvcc, root, "cuda_runtime.h"))?;
@@ -186,6 +192,33 @@ fn save_architecture(
     cache.save_cuda_architecture(&saved)?;
     ui::status("Configured", &format!("CUDA architecture {architecture}"));
     Ok(())
+}
+
+fn target_dir(root: &Path) -> PathBuf {
+    root.join(format!("targets/{}-linux", std::env::consts::ARCH))
+}
+
+fn include_dirs(root: &Path) -> [PathBuf; 2] {
+    [root.join("include"), target_dir(root).join("include")]
+}
+
+fn has_runtime_header(root: &Path) -> bool {
+    include_dirs(root)
+        .iter()
+        .any(|dir| dir.join("cuda_runtime.h").is_file())
+}
+
+/// The toolkit that `nvcc` really uses. The one in NVIDIA's HPC SDK starts the
+/// nvcc of another folder. A dry run names it, and needs no source file.
+fn started_toolkit(nvcc: &Path) -> Option<PathBuf> {
+    let output = Command::new(nvcc)
+        .args(["-dryrun", "easypp.cu"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .find_map(|line| line.strip_prefix("#$ TOP="))
+        .and_then(|top| Path::new(top.trim()).canonicalize().ok())
 }
 
 fn toolkit_missing(nvcc: &Path, root: &Path, file: &str) -> String {

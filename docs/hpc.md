@@ -11,6 +11,11 @@ uses one of these libraries links the CUDA runtime automatically. C and C++
 files still compile with Clang. CUDA projects use UndefinedBehaviorSanitizer
 for their host code in Debug builds.
 
+The `nvcc` in NVIDIA's HPC SDK works too, with GCC as the host compiler. The SDK's
+own `nvc` and `nvc++` do not work as `CC` and `CXX`. Version 24.11 has no C23 and no
+sanitizers, and it rejects flags that easypp passes. Set `CC=gcc` and `CXX=g++`
+if your module selects them.
+
 On the first CUDA build, easypp asks for an architecture. The suggested value
 uses the first visible NVIDIA GPU's compute capability and the targets that
 `nvcc` supports. A noninteractive build accepts the recommendation
