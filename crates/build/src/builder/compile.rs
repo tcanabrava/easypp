@@ -14,8 +14,7 @@ use std::path::{Path, PathBuf};
 pub const WARNINGS: [&str; 4] = ["-Wall", "-Wextra", "-pedantic", "-Werror"];
 
 /// C23, in the spelling that GCC before 14 and Clang before 18 also know.
-pub const C_STD: &str = "-std=c2x";
-pub const CPP_STD: &str = "-std=c++23";
+pub use easypp_core::toolchain::{C_STD, CPP_STD};
 
 pub(super) fn header_unit(
     project: &Project,

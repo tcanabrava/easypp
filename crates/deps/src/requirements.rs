@@ -1,7 +1,12 @@
 //! Dependencies whose module names differ from the headers or tools they provide.
 
-use easypp_core::{cond::Platform, layout::ExecutableSelection, project_config, source};
-use std::path::Path;
+use easypp_core::inactive::{self, Unit};
+use easypp_core::layout::{ExecutableSelection, GENERATOR_SCRIPT, THIRDPARTY_DIR};
+use easypp_core::options::Options;
+use easypp_core::source::{self, Lang, OPENMP_PRAGMA, ProjectDependencies};
+use easypp_core::{project_config, toolchain};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 pub enum Probe {
     Header(String),
@@ -26,13 +31,17 @@ impl Requirement {
 pub fn for_project(
     root: &Path,
     executables: &ExecutableSelection,
-    platform: Platform,
+    opts: &Options,
 ) -> Result<Vec<Requirement>, String> {
     let config = project_config::read_with_libraries(root, true)?;
-    let source::ProjectDependencies {
+    let dependencies = source::project_dependencies(root, executables, &config, opts.platform());
+    let inactive = inactive_headers(root, &config, &dependencies, opts);
+    let ProjectDependencies {
         mut headers,
         uses_cuda,
-    } = source::project_dependencies(root, executables, &config, platform);
+        ..
+    } = dependencies;
+    headers.retain(|header| !inactive.contains(header));
     let cuda_headers = headers.remove("cuda_runtime.h") | headers.remove("cuda_runtime_api.h");
     headers.remove("");
     let mut requirements = Vec::new();
@@ -53,4 +62,80 @@ pub fn for_project(
         });
     }
     Ok(requirements)
+}
+
+/// Headers in `#if` blocks that are off in this build, such as those of
+/// `HAVE_CUDA`. They must not load a module, or fail when there is none.
+fn inactive_headers(
+    root: &Path,
+    config: &project_config::Configuration,
+    dependencies: &ProjectDependencies,
+    opts: &Options,
+) -> BTreeSet<String> {
+    // The generator can write the header that defines these macros, and it
+    // runs only after the modules are loaded.
+    if root.join(GENERATOR_SCRIPT).is_file() || toolchain::validate_flags(opts).is_err() {
+        return BTreeSet::new();
+    }
+    let project_path = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_owned();
+    let options = |path: &Path| {
+        project_config::compile_options(&config.compile, &project_path(path))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let units: Vec<_> = dependencies
+        .files
+        .iter()
+        .map(|path| {
+            let mut include_dirs = dependencies.include_dirs.clone();
+            include_dirs.extend(
+                toolchain::preprocessor_include_dirs()
+                    .into_iter()
+                    .chain(toolchain::include_dirs(&options(path)))
+                    .map(|dir| root.join(dir)),
+            );
+            Unit {
+                path: path.clone(),
+                component: PathBuf::new(),
+                include_dirs,
+            }
+        })
+        .collect();
+    // Headers that need no module do not need an answer.
+    let search: Vec<PathBuf> = ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .flat_map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
+        .chain(["/usr/local/include".into(), "/usr/include".into()])
+        .collect();
+    let needs_module = |header: &str| {
+        dependencies.headers.contains(header)
+            && !search.iter().any(|dir| dir.join(header).is_file())
+    };
+    inactive::headers(&units, opts, needs_module, |unit, headers| {
+        let lang = Lang::of(&unit.path).expect("only sources are probed");
+        let third_party = unit.path.starts_with(root.join(THIRDPARTY_DIR));
+        let mut args = toolchain::driver(opts, lang).argv();
+        args.push(match (lang, third_party) {
+            (Lang::C, false) => toolchain::C_STD.into(),
+            (Lang::C, true) => "-std=gnu2x".into(),
+            (_, false) => toolchain::CPP_STD.into(),
+            (_, true) => "-std=gnu++23".into(),
+        });
+        if let Some(target) = &opts.cross {
+            args.extend(target.flags(lang));
+        } else {
+            args.extend(toolchain::compile_flags(lang).cloned());
+        }
+        if headers.contains("omp.h") || headers.contains(OPENMP_PRAGMA) {
+            args.push("-fopenmp".into());
+        }
+        args.extend(
+            unit.include_dirs
+                .iter()
+                .map(|dir| format!("-I{}", dir.display())),
+        );
+        args.extend(options(&unit.path));
+        args
+    })
 }

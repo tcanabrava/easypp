@@ -390,6 +390,7 @@ pub fn load_selected(
     if selection.userspace.is_some() {
         dependency::require_installed(root, opts)?;
     }
+    let exports = matches!(generation, Generation::Export);
     let generated = generator_hook::generate(root, opts, selection, generation)?;
     let mut cache = if opts.cache && selection.userspace.is_some() {
         match Cache::open(&opts.cache_dir()) {
@@ -404,7 +405,15 @@ pub fn load_selected(
     } else {
         None
     };
-    let project = discover(root, opts, cache.as_mut(), None, selection, generated)?;
+    let project = discover(
+        root,
+        opts,
+        cache.as_mut(),
+        None,
+        selection,
+        generated,
+        exports,
+    )?;
     if let Some(cuda) = &project.cuda {
         if let Some(cache) = &cache {
             cuda.restore(cache)?;
@@ -445,6 +454,7 @@ pub fn inspect_headers(
         Some(&check),
         &BuildSelection::USERSPACE,
         Generated::default(),
+        false,
     )
 }
 
@@ -463,6 +473,7 @@ pub fn shared_export_symbol(name: &str) -> String {
 
 /// Discovers the project from the current directory. With a cache,
 /// unchanged files are not re-read and the system is not re-detected.
+/// `exports` leaves out all packages that only switched-off code includes.
 fn discover(
     root: &Path,
     opts: &Options,
@@ -470,6 +481,7 @@ fn discover(
     check_header: Option<HeaderCheck<'_>>,
     selection: &BuildSelection,
     generated: Generated,
+    exports: bool,
 ) -> Result<Project, String> {
     // Libraries.
     let configuration = project_config::read_with_libraries(root, selection.userspace.is_some())?;
@@ -563,7 +575,7 @@ fn discover(
     let mut bins = collect(executables.binaries, Kind::Bin)?;
     let mut tests = collect(executables.tests, Kind::Test)?;
     let generated_root = generated.library_root();
-    let discovery = Discovery {
+    let mut discovery = Discovery {
         canonical_root: includes::canonical(root),
         opts,
         system: &system,
@@ -581,7 +593,18 @@ fn discover(
         check_header,
         inventory,
         cache: cache.is_some().then(OnceCell::new),
+        inactive: BTreeSet::new(),
     };
+    // An unused library only costs a link flag in a local build, but CUDA
+    // needs a toolkit that most machines do not have.
+    let inactive = if exports {
+        discovery.inactive_headers(|_| true)
+    } else if discovery.includes_cuda_runtime() {
+        discovery.inactive_headers(|dep| *dep == SysDep::CudaRuntime)
+    } else {
+        BTreeSet::new()
+    };
+    discovery.inactive = inactive;
     for lib in libs.values_mut().filter(|lib| lib.third_party) {
         // Vendored example programs are not part of the library.
         lib.build.sources.retain(|s| !discovery.defines_main(s));
@@ -909,6 +932,8 @@ struct Discovery<'a> {
     check_header: Option<HeaderCheck<'a>>,
     inventory: Inventory,
     cache: Option<OnceCell<RefCell<include_probe::ProbeCache>>>,
+    /// Installed headers to ignore because only switched-off code has them.
+    inactive: BTreeSet<String>,
 }
 
 impl Discovery<'_> {

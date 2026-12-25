@@ -430,6 +430,11 @@ It rejects candidates that would unload an active module. If more than one
 module works, list your choice in `easypp.conf`. Installed EasyBuild modules in
 `EASYBUILD_PREFIX/modules/all` are also available for discovery.
 
+Code behind a macro such as `HAVE_CUDA` needs a module only when your flags turn
+it on. Easypp asks the compiler, using the `[[compile]]` rules, `CPPFLAGS` and the
+compiler flags. In a project with an `easypp/generate.py` script, all such headers
+count, because the script can write the header that defines the macros.
+
 When no matching Lmod module is visible, easypp searches the configured
 EasyBuild recipe index if `eb` is available. It provisions a unique recipe
 for the active toolchain when the dry run has only that recipe to install.

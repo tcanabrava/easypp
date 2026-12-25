@@ -125,6 +125,22 @@ pub fn include_presence_tests(text: &str) -> Vec<String> {
 ///
 /// Keep the opening delimiter so cached scans retain the include search mode.
 pub fn include_tokens(text: &str, platform: Platform) -> Vec<String> {
+    scan_includes(text, platform).0
+}
+
+/// The includes that appear only in `#if` blocks whose condition is unknown,
+/// spelled like in `include_tokens()`.
+pub fn conditional_includes(text: &str, platform: Platform) -> BTreeSet<String> {
+    let (tokens, certain) = scan_includes(text, platform);
+    tokens
+        .into_iter()
+        .filter(|token| !token.starts_with('#') && !certain.contains(token))
+        .collect()
+}
+
+/// All tokens, and the includes that are certainly compiled.
+fn scan_includes(text: &str, platform: Platform) -> (Vec<String>, BTreeSet<String>) {
+    let mut certain = BTreeSet::new();
     let text = directive_text(text);
     let mut conditions = Conditions::new(platform);
     let (mut openmp, mut moc, mut macro_include, mut main) = (false, false, false, false);
@@ -164,7 +180,11 @@ pub fn include_tokens(text: &str, platform: Platform) -> Vec<String> {
             _ => continue,
         };
         if let Some(end) = rest[1..].find(close) {
-            out.push(rest[..end + 1].to_owned());
+            let token = rest[..end + 1].to_owned();
+            if !conditions.undecided() {
+                certain.insert(token.clone());
+            }
+            out.push(token);
         }
     }
     if openmp {
@@ -179,7 +199,7 @@ pub fn include_tokens(text: &str, platform: Platform) -> Vec<String> {
     if main {
         out.push(DEFINES_MAIN.into());
     }
-    out
+    (out, certain)
 }
 
 pub fn include_target(token: &str) -> (&str, bool) {
@@ -274,6 +294,10 @@ pub fn thirdparty_include_root(dir: &Path) -> PathBuf {
 pub struct ProjectDependencies {
     pub headers: BTreeSet<String>,
     pub uses_cuda: bool,
+    /// The files that were read.
+    pub files: Vec<PathBuf>,
+    /// The folders shared by all of them for includes.
+    pub include_dirs: Vec<PathBuf>,
 }
 
 pub fn project_dependencies(
@@ -305,6 +329,7 @@ pub fn project_dependencies(
                 }
             }
         }
+        deps.files.push(file);
     }
 
     // Only quoted includes depend on the including file's directory.
@@ -313,6 +338,7 @@ pub fn project_dependencies(
     local.extend(vendors.iter().map(|dir| thirdparty_include_root(dir)));
     deps.headers
         .retain(|name| !local.iter().any(|dir| dir.join(name).is_file()));
+    deps.include_dirs = local;
     deps
 }
 

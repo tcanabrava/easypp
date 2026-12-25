@@ -7,6 +7,8 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use walkdir::{DirEntry, WalkDir};
 
+/// Writes sources for the build, when a project has it.
+pub const GENERATOR_SCRIPT: &str = "easypp/generate.py";
 pub const RUNTIME_DIR: &str = ".easypp-runtime";
 pub const BUILD_DIR: &str = "build";
 pub const FIRMWARE_DIR: &str = "src/firmware";

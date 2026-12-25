@@ -5,6 +5,7 @@ pub mod cond;
 pub mod cross;
 pub mod depfile;
 pub mod generated;
+pub mod inactive;
 pub mod layout;
 pub mod options;
 pub mod parallel;
