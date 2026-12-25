@@ -358,6 +358,7 @@ impl<'a> CMakePackages<'a> {
                     .collect::<Vec<_>>()
                     .join(";");
                 let _ = writeln!(w, r#"_easypp_check_abi({name} {var} "{expected}")"#);
+                let _ = writeln!(w, "_easypp_join_linker_options(PkgConfig::{var})");
                 if !installed && name == soap::GSOAP_C {
                     let _ = writeln!(
                         w,

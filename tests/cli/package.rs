@@ -456,3 +456,62 @@ fn recipes_name_the_packages_that_supplied_the_headers() {
         "{messages}"
     );
 }
+
+/// Open MPI repeats `-Wl,-rpath -Wl,DIR` for every folder. CMake and pkgconf 3
+/// remove repeated options, which would leave DIR as an input file.
+#[test]
+fn repeated_linker_option_pairs_survive_pkgconf_and_cmake() {
+    if !have("cmake") || !have("pkg-config") {
+        return;
+    }
+    let project = Project::temporary("linker-pairs");
+    let sdk = project.dir.join("sdk");
+    project
+        .write("sdk/include/pairs.h", "int pairs(void);\n")
+        .write("sdk/one/keep", "")
+        .write("sdk/two/keep", "")
+        .write(
+            "sdk/pc/pairs.pc",
+            &format!(
+                "Name: pairs\nDescription: fixture\nVersion: 1\nCflags: -I{0}/include\n\
+                 Libs: -Wl,-rpath -Wl,{0}/one -Wl,-rpath -Wl,{0}/two\n",
+                sdk.display()
+            ),
+        )
+        .write("src/libs/user/user.h", "int user(void);\n")
+        .write(
+            "src/libs/user/user.c",
+            "#include <pairs.h>\nint user(void) { return 0; }\n",
+        )
+        .write(
+            "src/bin/app.c",
+            "#include \"user/user.h\"\nint main(void) { return user(); }\n",
+        );
+    for args in [
+        &[easypp(), "build"][..],
+        &[easypp(), "export-cmake"],
+        &[
+            "cmake",
+            "-S.",
+            "-Bbuild-cmake",
+            "-DCMAKE_INSTALL_PREFIX=out",
+        ],
+        &["cmake", "--build", "build-cmake"],
+        &["cmake", "--install", "build-cmake", "--prefix", "out"],
+    ] {
+        let out = Command::new(args[0])
+            .args(&args[1..])
+            .current_dir(&project.dir)
+            .env("PKG_CONFIG_PATH", sdk.join("pc"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+    }
+    for program in ["build/debug/bin/app", "build-cmake/app"] {
+        let dynamic = listing(&project.dir, &["readelf", "--dynamic", program]);
+        for folder in ["one", "two"] {
+            let folder = sdk.join(folder);
+            assert!(dynamic.contains(folder.to_str().unwrap()), "{dynamic}");
+        }
+    }
+}

@@ -570,8 +570,39 @@ fn query_pkg_flag(mut command: Command, name: &str, flag: &str) -> Result<Vec<St
 pub(super) fn query_pkg_flags(name: &str, command: impl Fn() -> Command) -> Result<Flags, String> {
     Ok((
         query_pkg_flag(command(), name, "--cflags")?,
-        query_pkg_flag(command(), name, "--libs")?,
+        restore_rpaths(query_pkg_flag(command(), name, "--libs")?),
     ))
+}
+
+/// pkgconf 3 removes a repeated `-Wl,-rpath` even though each one belongs to
+/// the folder after it. The linker cannot read a folder as input, so a folder
+/// without an option in front of it lost its -rpath.
+fn restore_rpaths(mut flags: Vec<String>) -> Vec<String> {
+    for i in 0..flags.len() {
+        let follows_option =
+            i > 0 && flags[i - 1].starts_with("-Wl,-") && !flags[i - 1][5..].contains(',');
+        if !follows_option
+            && let Some(dir) = flags[i].strip_prefix("-Wl,/")
+            && Path::new("/").join(dir).is_dir()
+        {
+            flags[i] = format!("-Wl,-rpath,/{dir}");
+        }
+    }
+    flags
+}
+
+#[cfg(unix)]
+#[test]
+fn restores_the_rpath_option_that_pkgconf_dropped() {
+    let restore = |flags: &[&str]| restore_rpaths(flags.iter().map(ToString::to_string).collect());
+    assert_eq!(
+        restore(&["-Wl,/usr", "-Wl,-rpath", "-Wl,/etc", "-lmpi"]),
+        ["-Wl,-rpath,/usr", "-Wl,-rpath", "-Wl,/etc", "-lmpi"]
+    );
+    assert_eq!(
+        restore(&["-Wl,-rpath,/usr", "-Wl,/etc", "-Wl,/no/such/folder"]),
+        ["-Wl,-rpath,/usr", "-Wl,-rpath,/etc", "-Wl,/no/such/folder"]
+    );
 }
 
 fn output(command: &mut Command) -> Result<Vec<u8>, String> {
