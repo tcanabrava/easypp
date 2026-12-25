@@ -7,7 +7,7 @@ use crate::project::{BuildInputs, Project};
 use easypp_core::{
     layout::{BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, walk_all},
     options::Options,
-    source::is_header,
+    source::{Lang, is_header},
 };
 use easypp_deps::system::System;
 use std::collections::BTreeSet;
@@ -392,10 +392,15 @@ fn undefined(symbol: &str, files: &[(PathBuf, String)]) -> String {
             .join(", ")
     };
 
+    let extension = if files.iter().any(|(p, _)| Lang::of(p) == Some(Lang::Cpp)) {
+        ".cpp"
+    } else {
+        ".c"
+    };
     match (declared.is_empty(), defined.is_empty()) {
         (false, true) => format!(
-            "`{symbol}` is declared in {} but no .cpp file defines it: write its body \
-             in a .cpp file of the same library",
+            "`{symbol}` is declared in {} but no {extension} file defines it: write its body \
+             in a {extension} file of the same library",
             list(&declared)
         ),
         (_, false) => format!(
@@ -632,6 +637,11 @@ mod tests {
             ),
         ];
         assert!(undefined("twice(int)", &files).contains("no .cpp file defines it"));
+        let c_files = [
+            (PathBuf::from("src/libs/m/m.h"), files[0].1.clone()),
+            (PathBuf::from("src/libs/m/m.c"), String::new()),
+        ];
+        assert!(undefined("twice", &c_files).contains("no .c file defines it"));
         assert!(undefined("half(int)", &files).contains("not with exactly this name"));
         assert!(undefined("compress2", &files).contains("no matching declaration or definition"));
         assert!(undefined("main", &files).contains("no main() function"));

@@ -841,6 +841,14 @@ fn build_with_report(
     Ok(())
 }
 
+fn nothing_to_run(root: &Path) -> String {
+    let mut message = "there is nothing to run: src/bin has no .c/.cpp files".to_owned();
+    if let Some(advice) = layout::misplaced_sources(root) {
+        message.push_str(&format!("\n       {advice}"));
+    }
+    message
+}
+
 /// The program named on the command line (`debug` also accepts tests), or
 /// the only program when there is just one.
 fn pick_target<'a>(
@@ -862,6 +870,9 @@ fn pick_target<'a>(
                     .filter_map(|entry| source::executable_name(&entry))
                     .collect::<Vec<_>>()
                     .join(", ");
+                if available.is_empty() {
+                    return nothing_to_run(&project.root);
+                }
                 format!("no program named '{name}'. Available: {available}")
             }),
         None => match project.bins.as_slice() {
@@ -876,11 +887,10 @@ fn pick_target<'a>(
                         project_config::excluded(&excluded, relative)
                     });
                 Err(if skipped {
-                    "there is nothing to run: exclude in easypp.conf leaves out the programs in src/bin"
+                    "there is nothing to run: exclude in easypp.conf leaves out the programs in src/bin".into()
                 } else {
-                    "there is nothing to run: src/bin has no .c/.cpp files"
-                }
-                .into())
+                    nothing_to_run(&project.root)
+                })
             }
             _ => Err(format!(
                 "several programs exist; pick one: easypp {} <{}>",
