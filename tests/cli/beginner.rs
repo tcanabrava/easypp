@@ -339,3 +339,206 @@ fn sources_outside_src_are_pointed_to_src_bin() {
         assert!(message.contains(advice), "{message}");
     }
 }
+
+const MAIN: &str = "int main() { return 0; }\n";
+
+/// Runs easypp in a new project with these files and returns what it prints.
+fn explain(name: &str, args: &[&str], files: &[(&str, &str)]) -> String {
+    let project = Project::temporary(name);
+    for (path, text) in files {
+        project.write(path, text);
+    }
+    let out = Command::new(easypp())
+        .args(args)
+        .current_dir(&project.dir)
+        .output()
+        .unwrap();
+    text(&out)
+}
+
+#[test]
+fn misplaced_folders_and_file_names_are_explained() {
+    let main = "src/bin/main.cpp";
+    for (args, files, expected) in [
+        (
+            &["run"][..],
+            &[("src/main.cpp", MAIN)][..],
+            "into src/bin/ to make it a program. Found src/main.cpp.",
+        ),
+        (
+            &["run"],
+            &[("src/bin/main.cpp.txt", MAIN)],
+            "Found src/bin/main.cpp.txt.",
+        ),
+        (
+            &["test"],
+            &[(main, MAIN), ("tests/one.cpp", MAIN)],
+            "Found sources in tests. Easypp looks for them in src/tests",
+        ),
+        (
+            &["test", "--list"],
+            &[(main, MAIN), ("src/test/one.cpp", MAIN)],
+            "Found sources in src/test.",
+        ),
+        (
+            &["run"],
+            &[
+                (main, "#include \"score/score.hpp\"\nint main() {}\n"),
+                ("src/lib/score/score.hpp", "int score();\n"),
+                ("src/lib/score/score.cpp", "int score() { return 0; }\n"),
+            ],
+            "Found sources in src/lib. Easypp looks for them in src/libs",
+        ),
+        (
+            &["run"],
+            &[
+                (main, MAIN),
+                ("src/bin/helper.cpp", "int help() { return 0; }\n"),
+            ],
+            "src/bin/helper.cpp has no main().",
+        ),
+    ] {
+        let message = explain("folders", args, files);
+        assert!(message.contains(expected), "{expected}\n{message}");
+    }
+    let programs = explain(
+        "programs",
+        &["run"],
+        &[(main, MAIN), ("src/bin/other.cpp", MAIN)],
+    );
+    assert!(programs.contains("several programs exist"), "{programs}");
+    assert!(!programs.contains("has no main()"), "{programs}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn misspelled_headers_are_explained() {
+    for (source, include, expected) in [
+        (
+            "main.cpp",
+            "<iostrem>",
+            "Headers with a similar name: iostream",
+        ),
+        ("main.c", "<iostream>", "Rename the file to .cpp"),
+        (
+            "main.cpp",
+            "\"scroe/score.hpp\"",
+            "Headers with a similar name: score/score.hpp.",
+        ),
+        (
+            "main.cpp",
+            "\"score/score.h\"",
+            "'score/score.h' does not exist, but src/libs/score/score.hpp does",
+        ),
+        (
+            "main.cpp",
+            "\"score/Score.hpp\"",
+            "src/libs/score/score.hpp does. Upper and lower case must match",
+        ),
+        (
+            "main.cpp",
+            "\"score\\score.hpp\"",
+            "write '/' between folders, not '\\': #include \"score/score.hpp\"",
+        ),
+        (
+            "main.cpp",
+            "<nosuchlib/thing.hpp>",
+            "'nosuchlib/thing.hpp' is not part of the project",
+        ),
+    ] {
+        let message = explain(
+            "headers",
+            &["run", "--no-provision"],
+            &[
+                (
+                    &format!("src/bin/{source}"),
+                    &format!("#include {include}\nint main(void) {{ return 0; }}\n"),
+                ),
+                ("src/libs/score/score.hpp", "int score();\n"),
+            ],
+        );
+        assert!(message.contains(expected), "{expected}\n{message}");
+    }
+}
+
+#[test]
+fn functions_in_the_wrong_file_are_explained() {
+    let main = (
+        "src/bin/main.cpp",
+        "#include \"help.hpp\"\nint main() { return help(); }\n",
+    );
+    let header = "#pragma once\nint help();\n";
+    let body = "int help() { return 0; }\n";
+    let caller = "#include \"help.hpp\"\nint other() { return help(); }\n";
+    for (args, files, expected) in [
+        (
+            &["run", "main"][..],
+            &[
+                main,
+                ("src/bin/help.hpp", header),
+                ("src/bin/help.cpp", body),
+            ][..],
+            "Put both files in src/bin/main/, or make it a library in src/libs/help/",
+        ),
+        (
+            &["test"],
+            &[
+                (
+                    "src/tests/one.cpp",
+                    "int help();\nint main() { return help(); }\n",
+                ),
+                (
+                    "src/bin/app.cpp",
+                    "int help() { return 0; }\nint main() { return help(); }\n",
+                ),
+            ],
+            "that file belongs to another program. Move the function to a library",
+        ),
+        (
+            &["run"],
+            &[
+                (
+                    "src/bin/main.cpp",
+                    "int help();\nint main() { return help(); }\n",
+                ),
+                ("src/libs/help.cpp", body),
+            ],
+            "Move the file and its header to src/libs/help/",
+        ),
+        (
+            &["run"],
+            &[("src/bin/app/a.cpp", MAIN), ("src/bin/app/b.cpp", MAIN)],
+            "src/bin/app/a.cpp and src/bin/app/b.cpp both have a main()",
+        ),
+        (
+            &["run"],
+            &[
+                (
+                    "src/bin/main.cpp",
+                    "#include \"help/help.hpp\"\nint main() { return help(); }\n",
+                ),
+                ("src/libs/help/help.hpp", header),
+                (
+                    "src/libs/help/help.cpp",
+                    "int help() { return 0; }\nint main() { return help(); }\n",
+                ),
+            ],
+            "src/libs/help/help.cpp is in a library, so it cannot have a main()",
+        ),
+        (
+            &["run"],
+            &[
+                ("src/bin/app/main.cpp", main.1),
+                ("src/bin/app/other.cpp", caller),
+                (
+                    "src/bin/app/help.hpp",
+                    "#pragma once\nint help() { return 0; }\n",
+                ),
+            ],
+            "src/bin/app/help.hpp defines 'help', so every file that includes it gets a copy",
+        ),
+    ] {
+        let message = explain("functions", args, files);
+        assert!(message.contains(expected), "{expected}\n{message}");
+    }
+}

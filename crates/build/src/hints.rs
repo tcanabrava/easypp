@@ -5,28 +5,29 @@
 
 use crate::project::{BuildInputs, Project};
 use easypp_core::{
-    layout::{BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, walk_all},
+    layout::{self, BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, walk_all},
     options::Options,
-    source::{Lang, is_header},
+    source::{Lang, is_header, mask_comments_and_literals},
 };
 use easypp_deps::system::System;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Help for `fatal error: 'x' file not found`.
 pub fn compile(project: &Project, opts: &Options, output: &str) -> Vec<String> {
-    let missing: BTreeSet<String> = output
+    let missing: BTreeMap<String, bool> = output
         .lines()
         .filter_map(|line| {
             let line = without_color(line);
-            let (_, rest) = line.split_once("fatal error: ")?;
+            let (place, rest) = line.split_once("fatal error: ")?;
             let name = if let Some((name, _)) = rest.split_once(": No such file or directory") {
                 name
             } else {
                 rest.strip_prefix('\'')?.split_once("' file not found")?.0
             };
-            Some(name.to_string())
+            let file = place.split(".c:").next().unwrap_or(place);
+            Some((name.to_string(), file.len() < place.len()))
         })
         .collect();
     let system = (opts.cross.is_none() && !missing.is_empty()).then(|| {
@@ -38,12 +39,12 @@ pub fn compile(project: &Project, opts: &Options, output: &str) -> Vec<String> {
     });
     missing
         .iter()
-        .map(|name| {
+        .map(|(name, from_c)| {
             system
                 .as_ref()
                 .and_then(|system| system.cmake_help(name))
                 .map_or_else(
-                    || missing_header(project, name),
+                    || missing_header(project, system.as_ref(), name, *from_c),
                     |help| format!("'{name}' {help}"),
                 )
         })
@@ -67,7 +68,93 @@ fn without_color(line: &str) -> String {
     clean
 }
 
-fn missing_header(project: &Project, name: &str) -> String {
+/// Whether the names are one typing mistake apart: a letter missing, added or
+/// replaced (a Levenshtein distance of one), or two neighbours swapped.
+fn one_mistake_apart(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[same..], &b[same..]);
+    let ends = a.iter().rev().zip(b.iter().rev());
+    let same = ends.take_while(|(x, y)| x == y).count();
+    match (&a[..a.len() - same], &b[..b.len() - same]) {
+        ([_], []) | ([], [_]) | ([_], [_]) => true,
+        ([a, b], [c, d]) => a == d && b == c,
+        _ => false,
+    }
+}
+
+/// Up to three existing headers that `name` may have meant. One mistake turns
+/// a name of one or two letters into too many others.
+fn similar_names(name: &str, existing: BTreeSet<String>) -> Vec<String> {
+    let stem = Path::new(name).with_extension("");
+    if stem.to_string_lossy().chars().count() < 3 {
+        return Vec::new();
+    }
+    let close = existing
+        .into_iter()
+        .filter(|other| one_mistake_apart(name, other));
+    close.take(3).collect()
+}
+
+/// Headers the compiler finds in the folder that `name` asks for.
+fn installed_headers(system: &System, name: &str, from_c: bool) -> BTreeSet<String> {
+    let folder = Path::new(name).parent().unwrap_or(Path::new(""));
+    system
+        .snapshot()
+        .include_dirs
+        .iter()
+        .flat_map(|dir| layout::sorted_entries(&dir.join(folder)))
+        // C++ standard headers have no extension and are no use to C.
+        .filter(|path| !from_c || path.extension().is_some())
+        .filter(|path| path.is_file())
+        .filter_map(|path| Some(folder.join(path.file_name()?).to_str()?.to_owned()))
+        .collect()
+}
+
+/// The project's headers, each as the last `depth` parts of its path and as a full path.
+fn project_headers(depth: usize) -> Vec<(String, String)> {
+    let mut headers = Vec::new();
+    for dir in [LIBS_DIR, BIN_DIR, TESTS_DIR] {
+        walk_all(Path::new(dir), |path, _| {
+            let Some(shown) = path.strip_prefix(dir).ok().and_then(Path::to_str) else {
+                return;
+            };
+            let shown = shown.replace('\\', "/");
+            let parts: Vec<_> = shown.split('/').collect();
+            if is_header(&path)
+                && let Some(start) = parts.len().checked_sub(depth)
+            {
+                headers.push((parts[start..].join("/"), path.display().to_string()));
+            }
+        });
+    }
+    headers
+}
+
+/// Help for one of the project's headers written with the wrong separator,
+/// capitals or extension.
+fn miswritten_header(name: &str, wanted: &str, headers: &[(String, String)]) -> Option<String> {
+    if name.contains('\\') && headers.iter().any(|(tail, _)| tail == wanted) {
+        return Some(format!(
+            "write '/' between folders, not '\\': #include \"{wanted}\""
+        ));
+    }
+    if let Some((_, place)) = headers
+        .iter()
+        .find(|(tail, _)| tail.eq_ignore_ascii_case(wanted))
+    {
+        return Some(format!(
+            "'{name}' does not exist, but {place} does. Upper and lower case must match"
+        ));
+    }
+    let stem = |path: &str| Path::new(path).with_extension("");
+    headers
+        .iter()
+        .find(|(tail, _)| stem(tail) == stem(wanted))
+        .map(|(_, place)| format!("'{name}' does not exist, but {place} does"))
+}
+
+fn missing_header(project: &Project, system: Option<&System>, name: &str, from_c: bool) -> String {
     if let Some(lib) = project.libs.values().find(|l| l.dir.join(name).is_file()) {
         return format!(
             "'{name}' is in library '{}'; include it with its folder: #include \"{}/{name}\"",
@@ -94,6 +181,24 @@ fn missing_header(project: &Project, name: &str) -> String {
             }
         };
     }
+    let wanted = name.replace('\\', "/");
+    let headers = project_headers(wanted.split('/').count());
+    if let Some(help) = miswritten_header(name, &wanted, &headers) {
+        return help;
+    }
+    // The search list is the C++ compiler's, so C can miss a header that is there.
+    if from_c && system.is_some_and(|s| s.has_compiler_header(name) && !s.is_system_header(name)) {
+        return format!(
+            "'{name}' is a C++ header, but a file that ends in .c is compiled as C. \
+             Rename the file to .cpp to use C++"
+        );
+    }
+    // A header in src/lib/ is there, but not where easypp reads libraries.
+    if !Path::new(LIBS_DIR).is_dir()
+        && let Some(help) = layout::misnamed_folder(Path::new("."), LIBS_DIR)
+    {
+        return format!("'{name}' was not found. {help}");
+    }
     // A bare class header can live under any Qt 5 module.
     let qt = Path::new("/usr/include/qt");
     if qt.join(name).exists()
@@ -111,8 +216,18 @@ fn missing_header(project: &Project, name: &str) -> String {
                 or write #include <unity/unity.h> if Unity is installed from source."
             .into();
     }
+    let mut existing: BTreeSet<_> = headers.into_iter().map(|(tail, _)| tail).collect();
+    if let Some(system) = system {
+        existing.extend(installed_headers(system, &wanted, from_c));
+    }
+    let similar = similar_names(&wanted, existing);
+    let guess = if similar.is_empty() {
+        String::new()
+    } else {
+        format!("Headers with a similar name: {}. ", similar.join(", "))
+    };
     format!(
-        "'{name}' is not part of the project. If it belongs to a library, install its \
+        "{guess}'{name}' is not part of the project. If it belongs to a library, install its \
          development package{}. Run `easypp info --check` to check project dependencies.",
         package_search(name)
     )
@@ -174,10 +289,18 @@ pub fn link(
                 .map(|(_, name)| name.trim().to_owned())
         })
         .collect();
-    if symbols.is_empty() {
+    let duplicates = duplicate_symbols(output);
+    if symbols.is_empty() && duplicates.is_empty() {
         return Vec::new();
     }
     let sources = project_files(project);
+    if symbols.is_empty() {
+        return duplicates
+            .iter()
+            .take(5)
+            .filter_map(|symbol| defined_twice(symbol, &sources, build))
+            .collect();
+    }
     let mut hints: Vec<_> = symbols
         .iter()
         .take(5)
@@ -225,6 +348,94 @@ pub fn link(
     hints
 }
 
+/// Symbols from `multiple definition of ...` (GNU) and `duplicate symbol: ...`
+/// (lld, and mold, which puts the object files first).
+fn duplicate_symbols(output: &str) -> BTreeSet<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let line = without_color(line);
+            if let Some((_, rest)) = line.split_once("multiple definition of ") {
+                let (name, _) = rest.get(1..)?.split_once('\'')?;
+                return Some(name.to_owned());
+            }
+            let (_, rest) = line.split_once("duplicate symbol: ")?;
+            Some(rest.rsplit(": ").next()?.trim().to_owned())
+        })
+        .collect()
+}
+
+/// Help for a function that more than one file of this target defines.
+fn defined_twice(symbol: &str, files: &[(PathBuf, String)], build: &BuildInputs) -> Option<String> {
+    let name = base_name(symbol);
+    let linked = |path: &Path| {
+        build.sources.iter().any(|source| source == path)
+            || library(path).is_some_and(|name| build.libs.contains(&name))
+    };
+    let holders: Vec<_> = files
+        .iter()
+        .filter(|(path, text)| {
+            (is_header(path) || linked(path)) && defines(&mask_comments_and_literals(text), &name)
+        })
+        .map(|(path, _)| path.as_path())
+        .collect();
+    if symbol == "main" {
+        let sources: Vec<_> = holders
+            .into_iter()
+            .filter(|path| !is_header(path))
+            .collect();
+        if let Some(path) = sources.iter().find(|path| path.starts_with(LIBS_DIR)) {
+            return Some(format!(
+                "{} is in a library, so it cannot have a main() of its own. Move that main() \
+                 to a file in {BIN_DIR}/ or {TESTS_DIR}/",
+                path.display()
+            ));
+        }
+        let [first, second, ..] = sources.as_slice() else {
+            return None;
+        };
+        return Some(format!(
+            "{} and {} both have a main(), but a folder is one program with one main(). \
+             For separate programs, put each file directly in {BIN_DIR}/ or in a folder of its own",
+            first.display(),
+            second.display()
+        ));
+    }
+    if class_name(symbol).is_none()
+        && let Some(header) = holders.iter().find(|path| is_header(path))
+    {
+        let header = header.display();
+        return Some(if symbol.contains('(') {
+            format!(
+                "{header} defines '{name}', so every file that includes it gets a copy. Keep only \
+                 the declaration there and move the body to a .cpp file, or mark it `inline`"
+            )
+        } else {
+            format!(
+                "{header} defines '{name}', so every file that includes it gets a copy. Keep only \
+                 the declaration there and move the body to a .c file"
+            )
+        });
+    }
+    match holders.as_slice() {
+        [first, second, ..] if class_name(symbol).is_none() => Some(format!(
+            "{} and {} both define '{name}'. Keep one of them, or rename one if they differ",
+            first.display(),
+            second.display()
+        )),
+        _ => None,
+    }
+}
+
+/// The project library that compiles this file.
+fn library(path: &Path) -> Option<String> {
+    let mut parts = path.strip_prefix(LIBS_DIR).ok()?.components();
+    let name = parts.next()?;
+    // A file directly in src/libs belongs to no library.
+    parts.next()?;
+    Some(name.as_os_str().to_str()?.to_owned())
+}
+
 fn misses_sanitizer_runtime(output: &str) -> bool {
     output.lines().any(|line| {
         (line.contains("cannot find") || line.contains("cannot open"))
@@ -245,10 +456,6 @@ fn defined_elsewhere(
     if symbol == "main" {
         return None;
     }
-    let library = |path: &Path| {
-        let name = path.strip_prefix(LIBS_DIR).ok()?.components().next()?;
-        Some(name.as_os_str().to_str()?.to_owned())
-    };
     let virtual_class = symbol
         .strip_prefix("vtable for ")
         .or_else(|| symbol.strip_prefix("typeinfo for "))
@@ -276,9 +483,14 @@ fn defined_elsewhere(
     if definitions.iter().any(|path| own(path)) {
         return None;
     }
-    let (file, owner) = definitions
+    let Some((file, owner)) = definitions
         .iter()
-        .find_map(|path| Some((path.display(), library(path)?)))?;
+        .find_map(|path| Some((path.display(), library(path)?)))
+    else {
+        return definitions
+            .iter()
+            .find_map(|path| outside_the_target(symbol, &name, path, files, build));
+    };
     if definitions
         .iter()
         .filter_map(|path| library(path))
@@ -309,6 +521,55 @@ fn defined_elsewhere(
         "`{symbol}` is needed, and {file} defines something called '{name}', but this target \
          does not link the library {owner}: easypp links the project libraries whose headers \
          are included. Instead of declaring it again, {remedy}"
+    ))
+}
+
+/// Help for a definition in another program, or in a file that is directly in
+/// src/libs and so belongs to no library.
+fn outside_the_target(
+    symbol: &str,
+    name: &str,
+    path: &Path,
+    files: &[(PathBuf, String)],
+    build: &BuildInputs,
+) -> Option<String> {
+    let file = path.display();
+    let stem = path.file_stem()?.to_string_lossy();
+    let needed = format!("`{symbol}` is needed, and {file} defines something called '{name}'");
+    if path.starts_with(LIBS_DIR) {
+        return Some(format!(
+            "{needed}, but easypp compiles only libraries that have a folder. Move the file and \
+             its header to {LIBS_DIR}/{stem}/ and write #include \"{stem}/<header>\""
+        ));
+    }
+    if !path.starts_with(BIN_DIR) && !path.starts_with(TESTS_DIR) {
+        return None;
+    }
+    let shared = format!("{LIBS_DIR}/{stem}/");
+    let has_main = files
+        .iter()
+        .any(|(other, text)| other == path && defines(text, "main"));
+    if has_main {
+        return Some(format!(
+            "{needed}, but that file belongs to another program. Move the function to a \
+             library, such as {LIBS_DIR}/<name>/, so both can use it"
+        ));
+    }
+    let source = build.sources.first()?;
+    let base = [BIN_DIR, TESTS_DIR]
+        .into_iter()
+        .find(|dir| source.starts_with(dir))?;
+    let inside = source.strip_prefix(base).ok()?;
+    let program = Path::new(inside.components().next()?.as_os_str()).with_extension("");
+    let folder = Path::new(base).join(program);
+    let together = if source.parent() == Some(Path::new(base)) {
+        format!("Put both files in {}/", folder.display())
+    } else {
+        format!("Move it into {}/", folder.display())
+    };
+    Some(format!(
+        "{needed}, but it is not part of this program: every file directly in {BIN_DIR}/ or \
+         {TESTS_DIR}/ is a program of its own. {together}, or make it a library in {shared}"
     ))
 }
 
@@ -515,9 +776,42 @@ mod tests {
 
     #[test]
     fn points_missing_unity_at_a_source_dependency() {
-        let help = missing_header(&Project::default(), "unity.h");
+        let help = missing_header(&Project::default(), None, "unity.h", false);
         assert!(help.contains("ThrowTheSwitch/Unity.git"), "{help}");
         assert!(help.contains("<unity/unity.h>"), "{help}");
+    }
+
+    #[test]
+    fn suggests_existing_headers_with_a_similar_name() {
+        let similar = |name: &str| {
+            let existing = [
+                "algorithm",
+                "io.h",
+                "iostream",
+                "istream",
+                "map",
+                "ostream",
+                "sqlite3.h",
+                "string",
+                "variant",
+                "zlib.h",
+            ];
+            similar_names(name, existing.map(str::to_owned).into()).join(" ")
+        };
+        for (name, expected) in [
+            ("iostrem", "iostream"),
+            ("iosstream", "iostream"),
+            ("iostteam", "iostream"),
+            ("stirng", "string"),
+            ("mpa", "map"),
+            ("sqlite.h", "sqlite3.h"),
+            ("zlb.h", "zlib.h"),
+            ("srtign", ""),
+            ("QVariant", ""),
+            ("ao.h", ""),
+        ] {
+            assert_eq!(similar(name), expected, "{name}");
+        }
     }
 
     #[test]

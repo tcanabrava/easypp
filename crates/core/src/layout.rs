@@ -157,14 +157,26 @@ pub fn find_root(start: &Path) -> Result<PathBuf, String> {
     ))
 }
 
-/// Where to put sources that lie directly in `dir`, outside src/.
+/// Where to put sources that lie directly in `dir` or its src/ folder, or in
+/// a folder below src/ whose name is almost src/bin.
 pub fn misplaced_sources(dir: &Path) -> Option<String> {
-    let files: Vec<_> = sorted_entries(dir)
-        .into_iter()
-        .filter(|path| path.is_file() && crate::source::Lang::of(path).is_some())
-        .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
-        .collect();
-    let first = files.first()?;
+    let sources = |folder: &Path| -> Vec<_> {
+        sorted_entries(folder)
+            .into_iter()
+            .filter(|path| path.is_file() && crate::source::Lang::of(path).is_some())
+            .map(|path| {
+                let shown = path.strip_prefix(dir).unwrap_or(&path);
+                shown.display().to_string()
+            })
+            .collect()
+    };
+    let mut files = sources(dir);
+    if files.is_empty() {
+        files = sources(&dir.join("src"));
+    }
+    let Some(first) = files.first() else {
+        return misnamed_folder(dir, BIN_DIR);
+    };
     let rest = match files.len() {
         1 => String::new(),
         count => format!(" ({} more in this folder)", count - 1),
@@ -172,6 +184,38 @@ pub fn misplaced_sources(dir: &Path) -> Option<String> {
     Some(format!(
         "Move the file with main() into src/bin/ to make it a program. Found {first}{rest}."
     ))
+}
+
+/// A folder with sources that was probably meant to be `expected`, one of the
+/// folders below src/: src/Bin or src/lib, or tests outside src/.
+pub fn misnamed_folder(root: &Path, expected: &str) -> Option<String> {
+    let expected_name = expected.rsplit('/').next().unwrap_or(expected);
+    let singular = |name: &str| name.to_ascii_lowercase().trim_end_matches('s').to_owned();
+    let candidates = sorted_entries(&root.join("src"))
+        .into_iter()
+        .chain(sorted_entries(root));
+    for folder in candidates.filter(|path| path.is_dir()) {
+        let shown = folder.strip_prefix(root).unwrap_or(&folder);
+        let similar = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| singular(name) == singular(expected_name));
+        // A top-level bin/ or lib/ often holds something else.
+        let considered = shown.starts_with("src") || expected == TESTS_DIR;
+        if similar
+            && considered
+            && shown != Path::new(expected)
+            && walk_checked(&folder)
+                .filter_map(Result::ok)
+                .any(|path| crate::source::Lang::of(&path).is_some())
+        {
+            return Some(format!(
+                "Found sources in {}. Easypp looks for them in {expected}, so rename or move that folder.",
+                shown.display()
+            ));
+        }
+    }
+    None
 }
 
 pub fn is_hidden(name: &std::ffi::OsStr) -> bool {
