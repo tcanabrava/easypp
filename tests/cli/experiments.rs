@@ -113,9 +113,12 @@ int main(void){
     p.ok(&["jobs", "cancel", &first]);
     wait(&p, &last, "CANCELLED");
     assert!(p.ok(&["jobs", &first]).contains("CANCELLED"));
+    let middle = format!("{id}_2");
+    let log = p.ok(&["jobs", "logs", &middle]);
     assert!(
-        p.ok(&["jobs", "logs", &format!("{id}_2")])
-            .contains("task 2")
+        log.contains("task 2"),
+        "{log}\n{}",
+        p.ok(&["jobs", &middle])
     );
     p.fails(&[
         "jobs",
