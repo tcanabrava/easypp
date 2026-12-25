@@ -242,6 +242,9 @@ fn defined_elsewhere(
     build: &BuildInputs,
     shared: bool,
 ) -> Option<String> {
+    if symbol == "main" {
+        return None;
+    }
     let library = |path: &Path| {
         let name = path.strip_prefix(LIBS_DIR).ok()?.components().next()?;
         Some(name.as_os_str().to_str()?.to_owned())
@@ -604,6 +607,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(defined_elsewhere("half(int)", &files, &library, true), None);
+
+        // A tool's main() in a library is no use to another program.
+        let tool = vec![(
+            PathBuf::from("src/libs/m/tool.c"),
+            "int main(void) { return 0; }\n".to_string(),
+        )];
+        assert_eq!(
+            defined_elsewhere("main", &tool, &BuildInputs::default(), false),
+            None
+        );
     }
 
     #[test]
