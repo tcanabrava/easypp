@@ -165,8 +165,12 @@ Three more codes cover Kokkos, parallel HDF5 and CUDA. Each needed a three-line
 For h5bench, easypp loaded the HDF5 module by itself. miniMD needs
 `CMAKE_PREFIX_PATH` to point at Kokkos, as its own CMake build does.
 
-We have not built the GPU versions of the five codes above, or Kokkos for a GPU.
-We have not tried the Cray compilers. NVIDIA's `nvc++` 24.11
+Two codes also ran on a V100 on Iris. Quicksilver gives the same particle counts as its
+own GPU build on one and two ranks, after we renamed its files to `.cu`. miniMD with
+[Kokkos for CUDA](hpc.md#kokkos-on-a-gpu) gives the same energies and runs as fast as its
+own build on one rank. On two ranks both builds failed inside MPI.
+
+We have not built the GPU versions of the other four codes or tried the Cray compilers. NVIDIA's `nvc++` 24.11
 [does not work](hpc.md#cuda) as the compiler for C and C++ files.
 If you depend on many combinations of optional packages, or want to follow
 upstream releases, keep the project's own build. The

@@ -347,6 +347,14 @@ pub(super) fn compile_flags(
         project.modules.is_standard_source(src),
     );
     flags.extend(project.compile_options(src).cloned());
+    // The last standard counts, but compiler wrappers can mix up several.
+    let is_standard = |flag: &String| flag.starts_with("-std=") || flag.starts_with("--std=");
+    let last = flags.iter().rposition(is_standard);
+    let mut index = 0;
+    flags.retain(|flag| {
+        index += 1;
+        !is_standard(flag) || Some(index - 1) == last
+    });
     flags
 }
 
@@ -476,7 +484,6 @@ pub(super) fn compile_command(
         cmd.extend([
             // -MMD omits headers found through -isystem, including src/thirdparty.
             "-MD".into(),
-            "-MP".into(),
             "-MF".into(),
             path_str(&depfile_path(obj)),
         ]);

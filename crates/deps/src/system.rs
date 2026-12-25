@@ -942,6 +942,12 @@ impl System {
         include: &str,
         mut matches: Vec<(&Package, &Path)>,
     ) -> Result<SysDep, String> {
+        let unusable = |name: &str, reason: &str| {
+            format!(
+                "belongs to the CMake target {name}, but {reason}. Pass its flags with \
+                 CPPFLAGS and LDFLAGS"
+            )
+        };
         matches.sort_by(|a, b| compare_header_matches(include, a, b));
         let usable = matches
             .iter()
@@ -949,10 +955,7 @@ impl System {
         let Some(index) = usable else {
             let name = &matches[0].0.name;
             let reason = self.cmake_flags(name).err().unwrap_or_default();
-            return Err(format!(
-                "belongs to the CMake target {name}, but {reason}. Pass its flags with \
-                 CPPFLAGS and LDFLAGS"
-            ));
+            return Err(unusable(name, &reason));
         };
         let best = matches[index];
         let targets = &self.snapshot.cmake_targets;
@@ -1004,8 +1007,19 @@ impl System {
                 .or_else(|| only(&is_main))
         };
         match choice {
-            Some(package) => self.cmake_dep(&package.name),
+            Some(package) => self
+                .cmake_dep(&package.name)
+                .map_err(|reason| unusable(&package.name, &reason)),
             None => {
+                // A target that links all of these fits, but was not usable.
+                let main = matches
+                    .iter()
+                    .find(|(package, dir)| !other && *dir == best.1 && covers(&package.name));
+                if let Some((package, _)) = main
+                    && let Err(reason) = self.cmake_flags(&package.name)
+                {
+                    return Err(unusable(&package.name, &reason));
+                }
                 let mut names: Vec<_> = alike.iter().map(|p| p.name.as_str()).collect();
                 names.sort_unstable();
                 Err(format!(
@@ -1122,6 +1136,10 @@ impl System {
         } else if ["OpenMP::OpenMP_CXX", "OpenMP::OpenMP_C"].contains(&name) {
             compile.push("-fopenmp".into());
             link.push("-fopenmp".into());
+        } else if ["CUDA::cudart", "CUDA::cudart_static"].contains(&name) {
+            // CUDA code needs nvcc, and its programs always link the runtime.
+        } else if name == "CUDA::cuda_driver" {
+            link.push("-lcuda".into());
         } else if !name.contains("::")
             && self
                 .snapshot
@@ -2755,9 +2773,33 @@ mod tests {
         one.links = vec!["OpenMP::OpenMP_CXX".into()];
         let all = target("Parts", &parts, &["Parts::Core", "Parts::Gui"]);
         snapshot.cmake_targets.insert("Parts::Parts".into(), all);
-        let system = snapshot.into_system();
+        let system = snapshot.clone().into_system();
         let dep = system.resolve("shared.h").unwrap();
         assert_eq!(dep.label(), "Parts::Parts");
         assert!(system.link_flags(&[dep]).contains(&"-fopenmp".to_owned()));
+
+        // nvcc links the CUDA runtime, but not the driver library.
+        let core = snapshot.cmake_targets.get_mut("Parts::Core").unwrap();
+        core.links = vec!["CUDA::cudart".into(), "CUDA::cuda_driver".into()];
+        let system = snapshot.clone().into_system();
+        let dep = system.resolve("shared.h").unwrap();
+        assert_eq!(system.link_flags(&[dep]), ["-Wl,--as-needed", "-lcuda"]);
+
+        // The help names the target that fits, not only the readable others.
+        let core = snapshot.cmake_targets.get_mut("Parts::Core").unwrap();
+        core.links = vec!["Missing::Library".into()];
+        let help = |snapshot: Snapshot| snapshot.into_system().cmake_help("shared.h").unwrap();
+        let text = help(snapshot.clone());
+        assert!(text.contains("CMake target Parts::Parts"), "{text}");
+        assert!(text.contains("dependency Missing::Library"), "{text}");
+        // The same when it sorts before the readable ones, as in Kokkos.
+        let all = snapshot.cmake_targets.remove("Parts::Parts").unwrap();
+        snapshot.cmake_targets.insert("Parts::All".into(), all);
+        let more = target("Parts", &parts, &[]);
+        snapshot.cmake_targets.insert("Parts::More".into(), more);
+        let all = snapshot.cmake_targets.get_mut("Parts::All").unwrap();
+        all.links.push("Parts::More".into());
+        let text = help(snapshot);
+        assert!(text.contains("CMake target Parts::All"), "{text}");
     }
 }
