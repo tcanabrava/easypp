@@ -245,7 +245,12 @@ fn requirements(project: &Project) -> Vec<Requirement> {
                 let name = name.replace("::", "");
                 system::package_metadata(&name, None).1.map(PathBuf::from)
             }
-            SysDep::Lib { name, .. } if name == "m" => continue,
+            // The C library.
+            SysDep::Lib {
+                name,
+                dir: None,
+                include_dir: None,
+            } if matches!(name.as_str(), "m" | "dl" | "pthread" | "rt") => continue,
             SysDep::Lib {
                 name,
                 dir,
