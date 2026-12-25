@@ -1412,10 +1412,42 @@ fn host_builds_follow_compilers_and_flags_from_the_environment() {
     };
     let output = run("compiler/one");
     assert!(output.contains("gcc -std=c2x"), "{output}");
-    assert!(output.contains("g++ -std=c++23"), "{output}");
+    assert!(output.contains("g++ -std=c++2b"), "{output}");
     assert!(output.contains("-Wl,--build-id=sha1"), "{output}");
     assert!(!run("compiler/one").contains("Compiling"));
     assert!(run("compiler/two").contains("Compiling"));
+}
+
+/// Intel's icpx 2023 and Clang 16 know C++23 only as c++2b. Discovery
+/// must use that spelling too when it asks the compiler about an include.
+#[test]
+fn compilers_that_only_know_c2b_build_and_find_packages() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !have("g++") {
+        return;
+    }
+    let p = Project::temporary("older-spelling");
+    p.write(
+        "older-cxx",
+        "#!/bin/sh\nfor arg; do\n  case \"$arg\" in -std=*23) echo \"invalid value $arg\" >&2; exit 1 ;; esac\ndone\nexec g++ \"$@\"\n",
+    )
+    .write("src/thirdparty/dep/dep.hpp", "int dep();\n")
+    .write("src/thirdparty/dep/dep.cpp", "#include \"dep.hpp\"\nint dep() { return 0; }\n")
+    .write(
+        "src/bin/app.cpp",
+        "#ifdef HAVE_CUDA\n#include <cuda_runtime.h>\n#endif\n#include <dep.hpp>\nint main() { return dep(); }\n",
+    );
+    let wrapper = p.dir.join("older-cxx");
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(easypp())
+        .args(["run", "--release", "--verbose"])
+        .current_dir(&p.dir)
+        .env("CXX", &wrapper)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!text(&out).contains("cudart"), "{}", text(&out));
 }
 
 #[test]
@@ -1467,7 +1499,7 @@ fn loads_environment_profiles_and_compiler_arguments() {
         default.contains("42 1 default base # literal shell-only"),
         "{default}"
     );
-    assert!(default.contains("zig wrapper c++ -std=c++23"), "{default}");
+    assert!(default.contains("zig wrapper c++ -std=c++2b"), "{default}");
     let selected = run(&["run", "--release", "--env", "profile.env"]);
     assert!(
         selected.contains("42 2 selected value base # literal shell-only"),

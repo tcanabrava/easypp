@@ -120,7 +120,7 @@ fn inactive_headers(
             (Lang::C, false) => toolchain::C_STD.into(),
             (Lang::C, true) => "-std=gnu2x".into(),
             (_, false) => toolchain::CPP_STD.into(),
-            (_, true) => "-std=gnu++23".into(),
+            (_, true) => "-std=gnu++2b".into(),
         });
         if let Some(target) = &opts.cross {
             args.extend(target.flags(lang));

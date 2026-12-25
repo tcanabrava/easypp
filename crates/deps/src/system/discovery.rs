@@ -137,6 +137,13 @@ impl Snapshot {
         let mut snapshot = Self::compiler_paths(includes, libs, |dir| {
             resource.as_ref().is_some_and(|root| dir.starts_with(root))
         });
+        // GCC reports the folders of LIBRARY_PATH. Clang does not, and searches
+        // them after /usr/lib, so its libraries need an explicit folder.
+        if let Some(paths) = std::env::var_os("LIBRARY_PATH") {
+            let mut dirs = existing(std::env::split_paths(&paths));
+            dirs.retain(|dir| !snapshot.lib_dirs.contains(dir));
+            snapshot.lib_dirs.splice(0..0, dirs);
+        }
         for dir in existing(EXTRA_LIB_DIRS.iter().map(PathBuf::from)) {
             if !snapshot.lib_dirs.contains(&dir) {
                 snapshot.lib_dirs.push(dir);

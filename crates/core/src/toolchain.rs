@@ -230,9 +230,11 @@ pub fn validate_flags(opts: &Options) -> Result<(), String> {
     Ok(())
 }
 
-/// The language standards of the project's own C and C++ code.
+/// C23, in the spelling that GCC before 14 and Clang before 18 also know.
 pub const C_STD: &str = "-std=c2x";
-pub const CPP_STD: &str = "-std=c++23";
+/// C++23, in the spelling that Clang before 17 and Intel's compilers based on
+/// it also know.
+pub const CPP_STD: &str = "-std=c++2b";
 
 pub fn compile_flags(lang: Lang) -> impl Iterator<Item = &'static String> {
     let flags = FLAGS.as_ref().expect("validated toolchain flags");

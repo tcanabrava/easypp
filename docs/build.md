@@ -382,7 +382,7 @@ package looks up pkg-config dependencies when configuring the client.
      C header with those that the libraries of these packages export:
      `<gio/gio.h>` → `gio-2.0`.
   3. A `lib<name>.so`/`.a` in the `-L` directories from `LDFLAGS`,
-     the compiler's library folders or `/usr/local/lib`,
+     `LIBRARY_PATH`, the compiler's library folders or `/usr/local/lib`,
      `/usr/lib64`, ...: `<pthread.h>` → `-lpthread`. For `<prefix/module...>`
      it tries `lib<prefix>_<module>` first, which covers compiled Boost
      libraries: `<boost/json.hpp>` → `-lboost_json`. Libraries outside the
@@ -486,7 +486,8 @@ their targets from these files. It never runs CMake for this.
 ### Toolchain and development commands
 
 - **Compilers**: `.c` files use C23, passed as `-std=c2x` so that GCC 13
-  accepts it too. C++ files use C++23, and executables containing C++ link
+  accepts it too. C++ files use C++23, passed as `-std=c++2b` for Clang 16 and
+  Intel's 2023 compilers, and executables containing C++ link
   through the C++ driver. easypp honors `CC` and `CXX`, prefers Clang by default,
   and falls back to GCC. The warning flags are `-Wall -Wextra -pedantic -Werror`.
 - **Moving on to CMake**. `easypp export-cmake` writes a root `CMakeLists.txt`

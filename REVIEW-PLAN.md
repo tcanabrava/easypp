@@ -276,11 +276,28 @@ for stable behavior.
   Quicksilver give the same results as their own build systems, as do the `lj`, `eam`
   and `chain` benchmarks of LAMMPS. HPCG reports valid results. LAMMPS also installed on
   Aion from an unedited EasyBuild recipe, and its CMake export builds. Quicksilver needs
-  `-include cstdint` with current compilers, in its own build as well. No GPU code was tried.
+  `-include cstdint` with current compilers, in its own build as well. On Aion, all five
+  also run with the Intel compilers and MPI of 2023 and 2025. LAMMPS used `-std=c++17` there,
+  because the 2023 compiler rejects GCC 13's `<ranges>` in C++23. No GPU code and no
+  NVIDIA or Cray compiler was tried.
+- [x] **HIGH · Loaded MPI replaced by another.** Intel's 2025 MPI module sets no pkg-config
+  path, so easypp loaded Open MPI over it and the programs crashed. When two MPI
+  installations were loaded, it could also pick the one the compiler did not use.
+  The `mpi.h` that the compiler finds now decides. [Regression](tests/cli/hpc.rs).
+- [x] **HIGH · Intel compilers and Clang 16.** They reject `-std=c++23`, so no C++ project
+  built. easypp now passes the same standard as `-std=c++2b`.
+  [Regression](tests/cli/incremental.rs).
+- [x] **MEDIUM · Module libraries with Clang.** Clang does not report the folders of
+  `LIBRARY_PATH`, so easypp missed libraries there that have no pkg-config file.
+  The MPI regression covers both compilers.
 - [ ] **LOW · Intermittent local array test.** `local_array_cancellation_and_backend_override`
   failed once in CI (run 51756033063): the log of task 2 lacked its output. The same
   commit passed in the pull request run, and about 350 local attempts passed. The
   test now prints the task's log and state; inspect them if it fails again.
+  On December 25, `queued_tasks_use_frozen_inputs_and_detect_tampering` failed once
+  locally: the job's supervisor was gone right after a task was seen running. It then
+  passed 168 times, 160 of them under load. Both failures concern local arrays, and
+  neither has an explanation yet.
 
 ## Development checks completed
 

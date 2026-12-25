@@ -520,7 +520,7 @@ impl System {
             // Only targets with this header and usable flags are selected.
             Some(SysDep::CMake { .. }) => true,
             // A standalone mpi.h does not identify a usable MPI installation.
-            _ => compiler_header && include != "mpi.h",
+            _ => compiler_header && (include != "mpi.h" || self.mpi_beside_header().is_some()),
         }
     }
 
@@ -543,7 +543,7 @@ impl System {
         let mut errors = Vec::new();
         let stderr = scratch.join("probe.stderr");
         for (lang, filename, standard) in [
-            (Lang::Cpp, "probe.cpp", "-std=c++23"),
+            (Lang::Cpp, "probe.cpp", toolchain::CPP_STD),
             (Lang::C, "probe.c", "-std=c2x"),
         ] {
             let input = scratch.join(filename);
@@ -671,11 +671,49 @@ impl System {
                 .any(|names| names.split(|&byte| byte == 0).any(|name| name == b"_start"))
     }
 
+    /// The MPI installation whose mpi.h the compiler finds first, for example
+    /// through CPATH. Another one can also be loaded, and mixing the header of
+    /// one with the library of the other crashes. Intel's module sets no
+    /// pkg-config path.
+    fn mpi_beside_header(&self) -> Option<SysDep> {
+        let include_dir = self.compiler_header_dir("mpi.h")?;
+        let prefix = include_dir.parent()?;
+        if [Path::new("/usr"), Path::new("/usr/local")].contains(&prefix) {
+            return None;
+        }
+        let package = easypp_core::source::MPI_PACKAGES
+            .iter()
+            .filter(|name| self.by_exact_name.contains_key(**name))
+            .find(|name| {
+                let file = format!("{name}.pc");
+                let mut dirs = self.snapshot.pc_dirs.iter();
+                dirs.find(|dir| dir.join(&file).is_file())
+                    .and_then(|dir| dir.canonicalize().ok())
+                    .is_some_and(|dir| dir.starts_with(prefix))
+            });
+        if let Some(name) = package {
+            return Some(SysDep::Pkg((*name).into()));
+        }
+        ["mpi", "mpich"].into_iter().find_map(|name| {
+            let mut dirs = self.snapshot.lib_dirs.iter();
+            let dir = dirs.find(|dir| dir.starts_with(prefix) && has_library(dir, name))?;
+            Some(self.library(name, dir, include_dir))
+        })
+    }
+
     fn find_provider(&self, include: &str) -> (Option<SysDep>, &'static str) {
         if let Some(name) = pinned_provider(include) {
             return (
                 self.named_provider(name),
                 "provider pinned by EASYPP_HEADER_PROVIDERS",
+            );
+        }
+        if include == "mpi.h"
+            && let Some(dep) = self.mpi_beside_header()
+        {
+            return (
+                Some(dep),
+                "MPI installation of the header the compiler finds",
             );
         }
         if include == "mpi.h"
