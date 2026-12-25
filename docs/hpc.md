@@ -67,19 +67,23 @@ allocation with 8 tasks, start it with `easypp run --release -- -s 10`. Elsewher
 
 For your own code, start from its Makefile or CMake files.
 
-1. Copy each program into `src/bin/<name>/` and each library into
+1. Load your toolchain module and set `CC` and `CXX`, for example to `icx` and `icpx`.
+   Easypp uses Clang or GCC when you set neither.
+2. Copy each program into `src/bin/<name>/` and each library into
    `src/libs/<name>/`. Leave out files that the original build does not compile, or
    list them in `exclude`.
-2. Copy the `-D` macros into a `[[compile]]` rule. You can leave out the MPI and
+3. Copy the `-D` macros into a `[[compile]]` rule. You can leave out the MPI and
    OpenMP flags, because easypp finds those in the sources.
-3. Add `-w` if the code has warnings that easypp treats as errors.
-4. Add `-O3` or `-march=native` if you need it. Release builds use `-O2`, and a
+4. Add `-w` if the code has warnings that easypp treats as errors.
+5. Add `-O3` or `-march=native` if you need it. Release builds use `-O2`, and a
    compile rule comes later on the command line, so it wins.
-5. If the original build generates headers, copy them or write a
+6. If the original build generates headers, copy them or write a
    [project generator](build.md#project-specific-generators).
-6. Add `-Isrc/libs/<name>` when other folders include a library's headers
+7. Add `-Isrc/libs/<name>` when other folders include a library's headers
    without its folder name.
-7. Run the same input with both builds and compare the results.
+8. If a compiler's own headers fail, choose the C++ version that the code was
+   written for, for example `-std=c++17`. Easypp uses C++23.
+9. Run the same input with both builds and compare the results.
 
 The [comparison](comparison.md#existing-hpc-codes) shows how this went for LULESH, HPCG,
 miniFE, Quicksilver and LAMMPS.
