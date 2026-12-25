@@ -4,8 +4,8 @@
 
 easypp asks for less typing than a build system because the folders already
 say what to build. In exchange you use its folder layout. This page shows
-what that trade looked like on the same small projects, and where another
-tool is the better choice.
+what that trade looked like on the same small projects and on five existing
+HPC codes, and where another tool is the better choice.
 
 We counted lines, edits and messages. We have not timed people or run a
 usability study, so the tables show how much each tool asks you to write
@@ -75,6 +75,7 @@ and launches your own project with the modules the site already has.
 | Describe how your code builds | Folder layout | `CMakeLists.txt` | `package.py`, plus the project's build system | Easyconfig, plus the project's build system |
 | Find the module for a header | Searches Lmod and checks each candidate with the compiler | You load the modules | Uses its own installations | You list the dependencies |
 | Install a missing library | Asks EasyBuild when only one recipe fits, or installs the Conan, vcpkg or Spack packages you list | You or the site | Builds it, or downloads a binary | Builds it |
+| Turn on optional GPU or I/O code | Set its macro in a [compile rule](build.md#source-selection-and-compiler-flags) | An option you write in `CMakeLists.txt` | Variants | Configure options in the easyconfig |
 | Run an MPI program under Slurm | `easypp run`, or `easypp jobs submit` to queue it | You write the job script | Outside its scope | Outside its scope |
 | Use a scheduler other than Slurm | Not supported | Any scheduler | Does not depend on one | Can submit its builds to Slurm and others |
 | Run tests through ReFrame | `easypp test --backend reframe` | You write the checks | You write the checks | You write the checks |
@@ -104,6 +105,50 @@ Both ran on two MPI ranks and printed the same checksum. The xxHash module
 was already installed. easypp needs a
 [`[environment.hpc.slurm]` section](hpc.md#hpc-module-environments) when it
 has to request nodes itself.
+
+### Existing HPC codes
+
+We also moved five published C++ codes into the easypp layout and built them
+with MPI. No C++ source needed an edit. The first number is our whole
+`easypp.conf`. The second counts the makefiles that the project's own build
+used for the same configuration, without helper scripts. Blank lines and
+comments are not counted.
+
+| Code | Source files | easypp | Its own makefiles | Results compared with its own build |
+|---|---|---|---|---|
+| [LULESH](https://github.com/LLNL/LULESH) | 5 | 3 lines | 29 lines | Same iterations and final energy on 8 ranks |
+| [miniFE](https://github.com/Mantevo/miniFE) | 7 | 3 lines | 45 lines | Same residual |
+| [HPCG](https://github.com/hpcg-benchmark/hpcg) | 40 | 3 lines | 43 lines | Both valid, residuals agree to 4 digits |
+| [Quicksilver](https://github.com/LLNL/Quicksilver) | 40 | 4 lines | 75 lines | Same particle counts |
+| [LAMMPS](https://github.com/lammps/lammps) | 534 | 3 lines | 555 lines | Same energies in `lj`, `eam` and `chain` |
+
+The upstream files do more for their lines. They cover several compilers,
+GPU versions and optional packages, and LAMMPS prefers its much larger CMake
+build. Our `easypp.conf` files describe one CPU configuration.
+
+What the move showed:
+
+- **You have to move the files.** LAMMPS became a library in
+  `src/libs/lammps` and a program in `src/bin`. Its Make build writes some headers and
+  source files, and miniFE and Quicksilver need generated headers. We copied these
+  files from the upstream build. A
+  [project generator](build.md#project-specific-generators) could write them.
+- **Old code needs `-w`.** easypp treats many warnings as errors, which stops
+  LULESH, for example. We turned warnings off for all five codes.
+- **Speed is similar.** On a laptop, LULESH, miniFE, HPCG and LAMMPS ran about as
+  fast from both builds. Repeated runs varied more than the builds differed.
+  easypp used Clang with `-O2`, and the Make builds used GCC with `-O3`.
+- **One module was enough on the cluster.** We loaded the `gompi/2023b` toolchain and
+  set `CC=gcc` and `CXX=g++`. All five then built and ran on 8 ranks on Aion.
+- **Quicksilver needs a flag for current compilers.** It lacks an include, in its own
+  build as well. `-include cstdint` in the compile rule replaces a source edit.
+- **Sharing works for a large code.** The EasyBuild recipe that easypp wrote for LAMMPS
+  installed on Aion without edits. Its exported CMake project also builds.
+
+We have not built the GPU versions of these codes, or codes that use Kokkos.
+If you depend on many combinations of optional packages, or want to follow
+upstream releases, keep the project's own build. The
+[porting steps](hpc.md#moving-an-existing-code-to-easypp) show how to try easypp on yours.
 
 When the program is ready for other people on the cluster, let easypp
 [write the recipe](hpc.md#recipes-for-easybuild-and-spack) and hand it to
