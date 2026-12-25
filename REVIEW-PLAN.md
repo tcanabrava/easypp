@@ -238,6 +238,13 @@ for stable behavior.
 - [x] **MEDIUM · Relative paths in exported compile rules.** Flags such as `-Iinclude` worked
   natively, but the exported CMake project looked for the folder in its build
   directory. [Regression](tests/cli/editor_tools.rs).
+- [x] **LOW · Hint for a missing `main()`.** When a project library held a file with its own
+  `main()`, easypp suggested linking that library. It now says that the program
+  needs a `main()`. [Regression](crates/build/src/hints.rs).
+- [x] **INFO · More GNOME projects.** libsecret, libsoup, libgweather, gcr, GtkSourceView, File
+  Roller, GNOME System Monitor and GNOME Text Editor build natively and as exported
+  CMake projects. Their remaining test failures come from upstream code, the
+  network, or tests that cannot run in parallel or with sanitizers.
 
 ## Development checks completed
 
