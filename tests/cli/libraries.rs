@@ -70,6 +70,52 @@ fn configured_include_root_resolves_the_owning_library() {
     p.ok(&["run", "--release"]);
 }
 
+/// The compiler searches the folders of a compile rule first, so discovery must
+/// not match their headers with an installed package that has the same names.
+#[test]
+fn compile_rule_include_folders_come_before_installed_packages() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("rule-includes");
+    p.write(
+        "easypp.conf",
+        "[[compile]]\npath = \"src\"\nflags = [\"-Isrc/libs/engine\", \"-I\", \"include\"]\n",
+    )
+    .write("src/libs/engine/input.h", "int input(void);\n")
+    .write(
+        "src/libs/engine/input.c",
+        "#include \"input.h\"\n#include \"settings.h\"\nint input(void) { return SETTING; }\n",
+    )
+    .write("include/settings.h", "#define SETTING 42\n")
+    .write(
+        "src/bin/app.c",
+        "#include \"input.h\"\n#include \"settings.h\"\nint main(void) { return input() != SETTING; }\n",
+    );
+    for name in ["input", "settings"] {
+        p.write(&format!("sdk/include/{name}.h"), "#error wrong header\n")
+            .write(
+                &format!("sdk/pc/{name}.pc"),
+                &format!(
+                    "Name: {name}\nDescription: fixture\nVersion: 1\nCflags: -I{0}/include\n\
+                     Libs: -L{0} -lunrelated{name}\n",
+                    p.dir.join("sdk").display()
+                ),
+            );
+    }
+    for args in [&["run", "--release"][..], &["info"]] {
+        let out = Command::new(easypp())
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_PATH", p.dir.join("sdk/pc"))
+            .output()
+            .unwrap();
+        let message = text(&out);
+        assert!(out.status.success(), "{message}");
+        assert!(!message.contains("settings"), "{message}");
+    }
+}
+
 #[test]
 fn targeted_static_commands_build_only_reachable_libraries() {
     let project = Project::temporary("targeted-libraries");

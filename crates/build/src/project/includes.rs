@@ -6,7 +6,7 @@ use easypp_core::{
     layout::{LIBS_DIR, THIRDPARTY_DIR},
     project_config,
     source::{DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, has_header_extension, include_target},
-    ui,
+    toolchain, ui,
 };
 use easypp_deps::{grammar::Generator, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -30,6 +30,7 @@ impl Discovery<'_> {
         include: &str,
         search_here: bool,
         generated: Option<&Path>,
+        rule_dirs: &[PathBuf],
     ) -> Option<PathBuf> {
         let here = search_here
             .then(|| from.parent())
@@ -45,13 +46,21 @@ impl Discovery<'_> {
                 return fs::canonicalize(&candidate).ok();
             }
         }
-        // A caller can add a public include root inside a library via CPPFLAGS.
+        // CPPFLAGS and compile rules can add include roots inside the project.
         // Leave external headers to normal system dependency discovery.
-        for dir in &self.configured_includes {
+        for dir in self.configured_includes.iter().chain(rule_dirs) {
             let candidate = dir.join(include);
             if candidate.is_file() {
                 let canonical = fs::canonicalize(&candidate).ok()?;
-                return self.owner(&canonical).is_some().then_some(canonical);
+                let source = canonical
+                    .strip_prefix(&self.canonical_root)
+                    .is_ok_and(|path| {
+                        // A folder beside src can hold an SDK with a library to link.
+                        path.starts_with("src")
+                            || !path.starts_with("build")
+                                && !self.system.supplies(include, &canonical)
+                    });
+                return (source || self.owner(&canonical).is_some()).then_some(canonical);
             }
         }
         self.system_includes
@@ -59,6 +68,26 @@ impl Discovery<'_> {
             .map(|dir| dir.join(include))
             .find(|candidate| candidate.is_file())
             .and_then(|candidate| fs::canonicalize(candidate).ok())
+    }
+
+    /// Include roots that `[[compile]]` rules add for a component's sources.
+    pub(super) fn rule_includes(&self, entry: &Path) -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        if self.config.compile.is_empty() {
+            return dirs;
+        }
+        for source in self.inventory[entry]
+            .iter()
+            .filter(|file| Lang::of(file).is_some())
+        {
+            let options = self.generated.compile_options(&self.config.compile, source);
+            for dir in toolchain::include_dirs(&options.cloned().collect::<Vec<_>>()) {
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+        }
+        dirs
     }
 
     /// Autoconf and Meson projects each have a config.h of their own. One that
@@ -108,7 +137,12 @@ impl Discovery<'_> {
 
     /// Check reachable library headers for macro includes without expanding
     /// the conventional library edges that the regular scan collects.
-    fn has_macro_include(&self, mut headers: Vec<PathBuf>, visited: &mut HashSet<PathBuf>) -> bool {
+    fn has_macro_include(
+        &self,
+        mut headers: Vec<PathBuf>,
+        visited: &mut HashSet<PathBuf>,
+        rule_dirs: &[PathBuf],
+    ) -> bool {
         while let Some(header) = headers.pop() {
             for token in self.file_includes(&header) {
                 if token == MACRO_INCLUDE {
@@ -118,7 +152,8 @@ impl Discovery<'_> {
                     continue;
                 }
                 let (include, search_here) = include_target(&token);
-                if let Some(next) = self.resolve_include(&header, include, search_here, None)
+                if let Some(next) =
+                    self.resolve_include(&header, include, search_here, None, rule_dirs)
                     && visited.insert(next.clone())
                 {
                     headers.push(next);
@@ -251,6 +286,7 @@ impl Discovery<'_> {
         let check_header = build.and(self.check_header);
         let files = &self.inventory[entry];
         let generated = self.generated.include_dir(entry);
+        let rule_dirs = self.rule_includes(entry);
         let mut scan = Scan::default();
         let mut visited: HashSet<PathBuf> = HashSet::new();
         let mut work: Vec<PathBuf> = files.iter().map(|f| canonical(f)).collect();
@@ -303,7 +339,7 @@ impl Discovery<'_> {
                     continue;
                 }
                 let found = self
-                    .resolve_include(&file, include, search_here, generated)
+                    .resolve_include(&file, include, search_here, generated, &rule_dirs)
                     .or_else(|| {
                         let dir =
                             self.component_dir_with(entry, &file, source, include, search_here)?;
@@ -410,12 +446,16 @@ impl Discovery<'_> {
             }
         }
         if let Some(build) = build
-            && (macro_include || self.has_macro_include(library_headers, &mut visited))
+            && (macro_include || self.has_macro_include(library_headers, &mut visited, &rule_dirs))
         {
             for src in &build.sources {
                 if matches!(Lang::of(src), Some(Lang::C | Lang::Cpp)) {
                     let path = canonical(src);
-                    if self.has_macro_include(vec![path.clone()], &mut HashSet::from([path])) {
+                    if self.has_macro_include(
+                        vec![path.clone()],
+                        &mut HashSet::from([path]),
+                        &rule_dirs,
+                    ) {
                         scan.macro_sources.push(src.clone());
                     }
                 }

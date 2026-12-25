@@ -483,6 +483,23 @@ impl System {
         self.compiler_header_dir(include).is_some()
     }
 
+    /// Whether the header at this path belongs to the provider of `include`,
+    /// and not only shares its name with a header of an installed package.
+    pub fn supplies(&self, include: &str, header: &Path) -> bool {
+        match self.resolve(include) {
+            Some(SysDep::Pkg(name)) if pinned_provider(include).is_none() => {
+                let package = &self.snapshot.packages[self.by_exact_name[&name]];
+                !package.has_header(include)
+                    || package.include_dirs.iter().any(|dir| {
+                        dir.join(include)
+                            .canonicalize()
+                            .is_ok_and(|path| path == header)
+                    })
+            }
+            dep => dep.is_some(),
+        }
+    }
+
     /// Check whether the current compiler and dependency resolver can use a header.
     pub fn has_header(&self, include: &str) -> bool {
         if let Some(name) = pinned_provider(include) {
