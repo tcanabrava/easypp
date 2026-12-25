@@ -153,8 +153,21 @@ What the move showed:
 - **Sharing works for a large code.** The EasyBuild recipe that easypp wrote for LAMMPS
   installed on Aion without edits. Its exported CMake project also builds.
 
-We have not built the GPU versions of these codes, codes that use Kokkos, or
-anything with the NVIDIA or Cray compilers.
+Three more codes cover Kokkos, parallel HDF5 and CUDA. Each needed a three-line
+`easypp.conf` and no source edits.
+
+| Code | Uses | What we checked |
+|---|---|---|
+| [miniMD](https://github.com/Mantevo/miniMD) | MPI and [Kokkos](https://github.com/kokkos/kokkos) 4.5 with OpenMP | Same energies as its own build, on Arch Linux |
+| [h5bench](https://github.com/hpc-io/h5bench) | MPI and parallel HDF5 | Same HDF5 and MPI libraries and same file size as its own build, on 8 ranks on Aion |
+| [BabelStream](https://github.com/UoB-HPC/BabelStream) | CUDA | Runs on an NVIDIA V100 on Iris and on a laptop GPU |
+
+For h5bench, easypp loaded the HDF5 module by itself. miniMD needs
+`CMAKE_PREFIX_PATH` to point at Kokkos, as its own CMake build does.
+
+We have not built the GPU versions of the five codes above, or Kokkos for a GPU.
+We have not tried the Cray compilers. NVIDIA's `nvc++` 24.11
+[does not work](hpc.md#cuda) as the compiler for C and C++ files.
 If you depend on many combinations of optional packages, or want to follow
 upstream releases, keep the project's own build. The
 [porting steps](hpc.md#moving-an-existing-code-to-easypp) show how to try easypp on yours.

@@ -471,13 +471,15 @@ Some libraries install `lib/cmake/<name>/*Targets.cmake` files but no pkg-config
 file. Easypp reads the include folders, definitions, options and libraries of
 their targets from these files. It never runs CMake for this.
 
-* Add `-L/path/to/prefix/lib` to `LDFLAGS` for a package outside the default
-  library folders.
+* For a package outside the default library folders, set `CMAKE_PREFIX_PATH` as you
+  would for CMake, or add `-L/path/to/prefix/lib` to `LDFLAGS`.
 * Several targets of a package can share an include folder. Easypp takes the one
   named like the header or the package, or the one that links all the others.
   Otherwise the error message lists them, and `EASYPP_HEADER_PROVIDERS` chooses
   one: `{"shared.h":"Kit::extra"}`.
-* Properties that depend on conditions need CMake itself. The error
+* A definition for one language, as in Kokkos, applies to all your files. A
+  target that needs `OpenMP::OpenMP_CXX` or `OpenMP::OpenMP_C` adds `-fopenmp`.
+* Properties that depend on other conditions need CMake itself. The error
   message names such a target, or the dependency that easypp could not find.
   Pass its flags with `CPPFLAGS` and `LDFLAGS`.
 

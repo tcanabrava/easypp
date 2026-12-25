@@ -278,8 +278,23 @@ for stable behavior.
   Aion from an unedited EasyBuild recipe, and its CMake export builds. Quicksilver needs
   `-include cstdint` with current compilers, in its own build as well. On Aion, all five
   also run with the Intel compilers and MPI of 2023 and 2025. LAMMPS used `-std=c++17` there,
-  because the 2023 compiler rejects GCC 13's `<ranges>` in C++23. No GPU code and no
-  NVIDIA or Cray compiler was tried.
+  because the 2023 compiler rejects GCC 13's `<ranges>` in C++23. Their GPU versions
+  and the Cray compilers were not tried.
+- [x] **MEDIUM · CMake packages outside `/usr`.** easypp ignored `CMAKE_PREFIX_PATH`, which
+  CMake reads and EasyBuild modules set. [Regression](tests/cli/libraries.rs).
+- [x] **MEDIUM · Kokkos.** Its CMake targets use a definition for one language and
+  `OpenMP::OpenMP_CXX`. easypp could not read them and suggested the wrong targets.
+  Regressions for [definitions](crates/deps/src/cmake.rs) and [targets](crates/deps/src/system.rs).
+- [x] **MEDIUM · CUDA from NVIDIA's HPC SDK.** Its `nvcc` starts another toolkit's, so easypp
+  reported a missing `cuda_runtime.h`. It now asks `nvcc` for the real folder.
+  [Regression](tests/cli/cuda.rs).
+- [x] **INFO · Kokkos, HDF5 and CUDA codes.** miniMD with Kokkos 4.5 gives the same energies
+  as its own build and from its CMake export on Arch Linux. h5bench on 8 ranks on Aion
+  writes a file of the same size and layout as its own build. BabelStream runs on a V100
+  on Iris. Kokkos for a GPU was not tried.
+- [ ] **LOW · `nvc++` as the host compiler.** NVHPC 24.11 has no C23 and no sanitizers,
+  rejects `-std=c++2b` and `-ffast-math`, and does not let `-w` override `-Werror`.
+  [Documented](docs/hpc.md#cuda) as unsupported. Decide whether Release builds of C++ are worth it.
 - [x] **HIGH · Loaded MPI replaced by another.** Intel's 2025 MPI module sets no pkg-config
   path, so easypp loaded Open MPI over it and the programs crashed. When two MPI
   installations were loaded, it could also pick the one the compiler did not use.

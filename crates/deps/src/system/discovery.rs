@@ -151,8 +151,15 @@ impl Snapshot {
         }
         snapshot.pkg_config = process::in_path("pkg-config");
         snapshot.load_packages();
+        // CMake searches the same prefixes, and modules set them.
+        let prefixes = std::env::var_os("CMAKE_PREFIX_PATH").unwrap_or_default();
+        let mut lib_dirs: Vec<_> = std::env::split_paths(&prefixes)
+            .filter(|prefix| prefix.is_absolute())
+            .flat_map(|prefix| [prefix.join("lib"), prefix.join("lib64")])
+            .collect();
+        lib_dirs.extend(snapshot.lib_dirs.iter().cloned());
         (snapshot.cmake_targets, snapshot.cmake_paths) =
-            cmake::installed(&snapshot.lib_dirs, &snapshot.include_dirs);
+            cmake::installed(&lib_dirs, &snapshot.include_dirs);
         snapshot
     }
 

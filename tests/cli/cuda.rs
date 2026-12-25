@@ -60,6 +60,29 @@ exit 1
     );
     assert!(unsupported.contains("set NVCC_CCBIN"), "{unsupported}");
 
+    // NVIDIA's HPC SDK has an nvcc that starts the one of another toolkit.
+    p.write(
+        "sdk/bin/nvcc",
+        "#!/bin/sh\n[ \"$1\" = -dryrun ] && echo \"#\\$ TOP=$TOOLKIT/bin/..\" >&2\nexec \"$TOOLKIT/bin/nvcc\" \"$@\"\n",
+    );
+    fs::set_permissions(
+        p.dir.join("sdk/bin/nvcc"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let out = Command::new(easypp())
+        .args(["build", "--release"])
+        .current_dir(&p.dir)
+        .env("PATH", p.dir.join("sdk/bin"))
+        .env("TOOLKIT", p.dir.join("toolkit"))
+        .output()
+        .unwrap();
+    assert!(
+        text(&out).contains("unsupported GNU version"),
+        "{}",
+        text(&out)
+    );
+
     // The failed compile selected nvcc's default with no GPU present.
     p.write(
         "toolkit/bin/nvidia-smi",
