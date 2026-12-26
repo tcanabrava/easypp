@@ -144,10 +144,7 @@ fn source_files(project: &Project, output_dir: &Path) -> Result<Vec<PathBuf>, St
         path != build
             && path != output_dir
             && !path.file_name().is_some_and(is_hidden)
-            && !project_config::excluded(
-                project.exclusions(),
-                path.strip_prefix(root).unwrap_or(path),
-            )
+            && !project.excluded(path)
     };
     let mut files = Vec::new();
     let mut visit = |path: PathBuf, kind: fs::FileType| {

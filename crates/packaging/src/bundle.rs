@@ -3,8 +3,7 @@
 use crate::install::{self, Destination};
 use crate::package;
 use easypp_build::builder::BuildResult;
-use easypp_core::{cross::Target, ui};
-use sha2::{Digest, Sha256};
+use easypp_core::{cross::Target, generated, ui};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -80,7 +79,9 @@ pub fn run(
             Format::Deb => deb(&mut out, &entries, &name, version, arch).map_err(error)?,
         }
         drop(out);
-        let checksum = sha256(&output).map_err(error)?;
+        let checksum = File::open(&output)
+            .and_then(generated::digest_file)
+            .map_err(error)?;
         let sidecar = output.with_added_extension("sha256");
         let file = output.file_name().unwrap().to_string_lossy();
         fs::write(&sidecar, format!("{checksum}  {file}\n"))
@@ -245,15 +246,4 @@ fn deb(
         }
     }
     Ok(())
-}
-
-fn sha256(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hash = Sha256::new();
-    io::copy(&mut file, &mut hash)?;
-    Ok(hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
 }

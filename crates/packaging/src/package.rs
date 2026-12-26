@@ -1,7 +1,7 @@
 //! Development metadata shared by the native installer and the CMake export.
 
 use easypp_build::project::{Library, Project, private_header};
-use easypp_core::{layout::is_hidden, project_config, source::has_header_extension};
+use easypp_core::{layout::is_hidden, source::has_header_extension};
 use easypp_deps::{soap, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -107,13 +107,8 @@ pub(crate) fn headers<T>(
                 base = include;
             }
         }
-        let include = |path: &Path| {
-            !is_hidden(path.file_name().unwrap())
-                && !project_config::excluded(
-                    project.exclusions(),
-                    path.strip_prefix(&project.root).unwrap(),
-                )
-        };
+        let include =
+            |path: &Path| !is_hidden(path.file_name().unwrap()) && !project.excluded(path);
         walk(&base, &include, &mut |path, kind| {
             if kind.is_file() && has_header_extension(&path) {
                 let relative = path.strip_prefix(&base).unwrap();

@@ -152,7 +152,8 @@ options or `easypp help deps add` for a nested command.
 
 Use `easypp run <name>` or `easypp debug <name>` to discover and build a
 specific executable with the project libraries. A named debug target can
-also be a test executable.
+also be a test executable. If the name is missing, the suggested targets
+omit entries excluded by `easypp.conf`.
 
 `easypp info --check` works before you create a project. It compiles a small
 C program and links a C++ program in a temporary directory. If a compiler

@@ -71,7 +71,9 @@ impl Configuration {
                 .keys()
                 .map(|name| root.join(MANAGED_SOURCES).join(name)),
         );
-        dirs.retain(|dir| dir.is_dir());
+        dirs.retain(|dir| {
+            dir.is_dir() && !excluded(&self.exclude, dir.strip_prefix(root).unwrap())
+        });
         dirs
     }
 }

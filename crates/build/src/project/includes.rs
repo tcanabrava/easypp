@@ -5,7 +5,10 @@ use crate::modules::Modules;
 use easypp_core::{
     layout::{LIBS_DIR, THIRDPARTY_DIR},
     project_config,
-    source::{DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, has_header_extension, include_target},
+    source::{
+        DEFINES_MAIN, Lang, MACRO_INCLUDE, MOC_MARKER, has_header_extension, include_target,
+        is_markdown,
+    },
     toolchain, ui,
 };
 use easypp_deps::{grammar::Generator, system::SysDep};
@@ -298,10 +301,7 @@ impl Discovery<'_> {
 
         while let Some(file) = work.pop() {
             let source = own.get(&file).map_or(file.as_path(), |p| p.as_path());
-            if source
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-            {
+            if is_markdown(source) {
                 continue;
             }
             let public = modules.provides(source)

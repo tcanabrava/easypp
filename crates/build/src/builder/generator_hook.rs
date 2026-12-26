@@ -170,7 +170,7 @@ impl TaskPlan {
     }
 }
 
-struct HookPlan {
+pub struct HookPlan {
     python: PathBuf,
     tasks: BTreeMap<String, TaskPlan>,
     inputs: Vec<PathBuf>,
@@ -313,17 +313,25 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
 }
 
 /// Read declared files without running generation jobs.
-pub(crate) fn declared_files(root: &Path, opts: &Options) -> Result<Generated, String> {
-    let plan = read_plan(root, opts, false)?;
-    Ok(plan.map_or_else(Generated::default, |plan| {
-        Generated::from_plans(&plan.tasks)
-    }))
+pub(crate) fn declared_files(
+    root: &Path,
+    opts: &Options,
+    save_cache: bool,
+) -> Result<(Generated, Generation<'static>), String> {
+    let Some(plan) = read_plan(root, opts, save_cache)? else {
+        return Ok((Generated::default(), Generation::Skip));
+    };
+    Ok((
+        Generated::from_plans(&plan.tasks),
+        Generation::Planned(plan),
+    ))
 }
 
 /// How discovery should handle the project's custom generators.
 pub enum Generation<'a> {
     Skip,
     Build,
+    Planned(HookPlan),
     Export,
     Watch(&'a mut BTreeSet<PathBuf>),
 }
@@ -334,14 +342,16 @@ pub(crate) fn generate(
     selection: &BuildSelection,
     mode: Generation,
 ) -> Result<Generated, String> {
-    if matches!(mode, Generation::Skip) {
-        return Ok(Generated::default());
-    }
+    let (plan, mode) = match mode {
+        Generation::Skip => return Ok(Generated::default()),
+        Generation::Planned(plan) => (Some(plan), Generation::Build),
+        mode => (read_plan(root, opts, true)?, mode),
+    };
     let Some(HookPlan {
         python,
         tasks: mut plans,
         inputs,
-    }) = read_plan(root, opts, true)?
+    }) = plan
     else {
         if let Generation::Watch(paths) = mode {
             *paths = BTreeSet::from([SCRIPT.into()]);

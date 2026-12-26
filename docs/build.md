@@ -141,8 +141,10 @@ CMake exports generate the bindings in their build directories.
 
 Put a Python script at `easypp/generate.py` when the project needs a custom
 generation step. Python 3 is required for projects with this script. Build,
-run, test, install, lint, and watch can execute the hook with your user
-permissions.
+run, debug, test, install, lint, and watch can execute the hook with your
+user permissions. When a program and a test share a name, `easypp debug NAME`
+prefers the program even if all its sources are generated. Excluding that
+program in `easypp.conf` lets the debugger select the test.
 
 For one output per input, use the built-in `@generate` decorator. Easypp
 provides the Python module when it runs the script, including in exported

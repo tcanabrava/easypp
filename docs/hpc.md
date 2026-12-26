@@ -498,6 +498,10 @@ It rejects candidates that would unload an active module. If more than one
 module works, list your choice in `easypp.conf`. Installed EasyBuild modules in
 `EASYBUILD_PREFIX/modules/all` are also available for discovery.
 
+The scan ignores include examples in Markdown files. A vendor excluded in
+`easypp.conf` contributes neither source files nor its own include directory
+to module discovery.
+
 Code behind a macro such as `HAVE_CUDA` needs a module only when your flags turn
 it on. Easypp asks the compiler, using the `[[compile]]` rules, `CPPFLAGS` and the
 compiler flags. In a project with an `easypp/generate.py` script, all such headers

@@ -23,11 +23,11 @@ use crate::{
 use easypp_core::{
     layout::{
         BIN_DIR, ExecutableSelection, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, NameFilter, TESTS_DIR,
-        THIRDPARTY_DIR, sorted_entries, walk,
+        THIRDPARTY_DIR, sorted_entries,
     },
     options::Options,
     project_config,
-    source::{Lang, executable_name, thirdparty_files, thirdparty_include_root},
+    source::{Lang, entry_files, executable_entries, thirdparty_files, thirdparty_include_root},
     toolchain, ui,
 };
 use easypp_deps::{
@@ -270,6 +270,10 @@ impl Project {
         &self.exclude
     }
 
+    pub fn excluded(&self, path: &Path) -> bool {
+        project_config::excluded(&self.exclude, path.strip_prefix(&self.root).unwrap_or(path))
+    }
+
     pub fn compile_options(&self, source: &Path) -> impl Iterator<Item = &String> + use<'_> {
         self.generated.compile_options(&self.compile, source)
     }
@@ -496,54 +500,24 @@ fn discover(
             .chain(project_config::joined_flags(&configuration.compile))
             .for_each(|advice| ui::warn(&advice));
     }
-    let mut libs = BTreeMap::<String, Library>::new();
-    let mut inventory = HashMap::new();
-    let mut system_includes = Vec::new();
-    for (base, third_party) in [(LIBS_DIR, false), (THIRDPARTY_DIR, true)] {
-        if selection.userspace.is_none() && (third_party || !selection.firmware) {
-            continue;
-        }
-        let base = Path::new(base);
-        if third_party && base.is_dir() {
-            system_includes.push(base.to_owned());
-        }
-        let entries = if third_party {
-            configuration.vendors(Path::new(""))
-        } else {
-            sorted_entries(base)
-        };
-        for entry in entries {
-            if project_config::excluded(&configuration.exclude, &entry) {
-                continue;
+    let mut entries = Vec::new();
+    if selection.userspace.is_some() || selection.firmware {
+        entries = sorted_entries(Path::new(LIBS_DIR));
+        entries.retain(|entry| {
+            if project_config::excluded(&configuration.exclude, entry) {
+                return false;
             }
-            if !entry.is_dir() {
-                if !third_party && Lang::of(&entry).is_some() {
-                    ui::warn(&format!(
-                        "ignoring {}: library code must live in a folder, e.g. src/libs/<name>/",
-                        entry.display()
-                    ));
-                }
-                continue;
+            if entry.is_dir() {
+                return true;
             }
-            if selection.userspace.is_none() {
-                continue;
-            }
-            let name = file_name(&entry);
-            if third_party && libs.contains_key(&name) {
-                return Err(format!(
-                    "{} and {} have the same name; rename one",
-                    libs[&name].dir.display(),
+            if Lang::of(entry).is_some() {
+                ui::warn(&format!(
+                    "ignoring {}: library code must live in a folder, e.g. src/libs/<name>/",
                     entry.display()
                 ));
             }
-            let files = component_files(&entry, &generated, &configuration.exclude, Path::new(""));
-            let lib = Library::new(name, entry.clone(), &files, third_party);
-            if third_party {
-                system_includes.push(lib.include_root.clone());
-            }
-            inventory.insert(entry, files);
-            libs.insert(lib.name.clone(), lib);
-        }
+            false
+        });
     }
 
     let Some(executables) = selection.userspace.clone() else {
@@ -557,6 +531,32 @@ fn discover(
             ..Project::default()
         });
     };
+
+    let mut libs = BTreeMap::<String, Library>::new();
+    let mut inventory = HashMap::new();
+    let mut system_includes = Vec::new();
+    if Path::new(THIRDPARTY_DIR).is_dir() {
+        system_includes.push(THIRDPARTY_DIR.into());
+    }
+    entries.extend(configuration.vendors(Path::new("")));
+    for entry in entries {
+        let third_party = entry.starts_with(THIRDPARTY_DIR);
+        let name = file_name(&entry);
+        if third_party && let Some(other) = libs.get(&name) {
+            return Err(format!(
+                "{} and {} have the same name; rename one",
+                other.dir.display(),
+                entry.display()
+            ));
+        }
+        let files = component_files(&entry, &generated, &configuration.exclude, Path::new(""));
+        let lib = Library::new(name, entry.clone(), &files, third_party);
+        if third_party {
+            system_includes.push(lib.include_root.clone());
+        }
+        inventory.insert(entry, files);
+        libs.insert(lib.name.clone(), lib);
+    }
 
     let configured_includes = if opts.cross.is_none() {
         easypp_core::toolchain::preprocessor_include_dirs()
@@ -1047,10 +1047,8 @@ fn component_files(
     let relative = entry.strip_prefix(root).unwrap_or(entry);
     let mut files = if relative.starts_with(THIRDPARTY_DIR) {
         thirdparty_files(entry)
-    } else if entry.is_dir() {
-        walk(entry)
     } else {
-        vec![entry.to_path_buf()]
+        entry_files(entry)
     };
     files
         .retain(|file| !project_config::excluded(exclude, file.strip_prefix(root).unwrap_or(file)));
@@ -1073,10 +1071,7 @@ fn collect_targets(
     let mut targets = Vec::new();
     let mut seen: HashMap<String, PathBuf> = HashMap::new();
 
-    for entry in sorted_entries(&dir) {
-        let Some(name) = executable_name(&entry) else {
-            continue;
-        };
+    for (entry, name) in executable_entries(&dir) {
         if !filter.matches(&name) {
             continue;
         }
@@ -1123,20 +1118,42 @@ fn collect_targets(
     Ok(targets)
 }
 
-pub fn test_names(root: &Path, opts: &Options, filter: &NameFilter) -> Result<Vec<String>, String> {
-    let generated = generator_hook::declared_files(root, opts)?;
-    let configuration = project_config::read(root)?;
-    Ok(collect_targets(
-        Kind::Test,
+/// Inspect the declared targets without executing generator jobs.
+fn preview_targets(
+    root: &Path,
+    opts: &Options,
+    kind: Kind,
+    filter: &NameFilter,
+) -> Result<(Vec<Target>, Generation<'static>), String> {
+    let exclude = project_config::read(root)?.exclude;
+    let (generated, generation) = generator_hook::declared_files(root, opts, kind == Kind::Bin)?;
+    let targets = collect_targets(
+        kind,
         filter,
         &generated,
-        &configuration.exclude,
+        &exclude,
         root,
         &mut Inventory::new(),
-    )?
-    .into_iter()
-    .map(|target| target.name)
-    .collect())
+    )?;
+    Ok((targets, generation))
+}
+
+/// Prefer a named program over a test, including programs made entirely by a
+/// generator. Reuse its plan so selection and execution see the same outputs.
+pub fn debug_target(
+    root: &Path,
+    opts: &Options,
+    selection: &mut ExecutableSelection,
+) -> Result<Generation<'static>, String> {
+    let (bins, generation) = preview_targets(root, opts, Kind::Bin, &selection.filter)?;
+    selection.binaries = !bins.is_empty();
+    selection.tests = bins.is_empty();
+    Ok(generation)
+}
+
+pub fn test_names(root: &Path, opts: &Options, filter: &NameFilter) -> Result<Vec<String>, String> {
+    let (tests, _) = preview_targets(root, opts, Kind::Test, filter)?;
+    Ok(tests.into_iter().map(|target| target.name).collect())
 }
 
 /// A static-only .pc must work with plain --libs. Requires.private would

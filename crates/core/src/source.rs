@@ -238,21 +238,36 @@ pub fn executable_name(entry: &Path) -> Option<String> {
     Some(name.to_string_lossy().into_owned())
 }
 
-pub fn target_files(dir: &Path, filter: &NameFilter) -> Vec<PathBuf> {
+/// Candidate programs or tests in discovery order, before checking their contents.
+pub fn executable_entries(dir: &Path) -> impl Iterator<Item = (PathBuf, String)> + use<> {
+    sorted_entries(dir)
+        .into_iter()
+        .filter_map(|entry| executable_name(&entry).map(|name| (entry, name)))
+}
+
+pub fn entry_files(entry: &Path) -> Vec<PathBuf> {
+    if entry.is_dir() {
+        walk(entry)
+    } else {
+        vec![entry.to_path_buf()]
+    }
+}
+
+fn target_files(dir: &Path, filter: &NameFilter) -> Vec<PathBuf> {
+    // An unfiltered scan also sees shared headers directly in the target directory.
     if filter == &NameFilter::All {
         return walk(dir);
     }
-    sorted_entries(dir)
-        .into_iter()
-        .filter(|entry| executable_name(entry).is_some_and(|name| filter.matches(&name)))
-        .flat_map(|entry| {
-            if entry.is_dir() {
-                walk(&entry)
-            } else {
-                vec![entry]
-            }
-        })
+    executable_entries(dir)
+        .filter(|(_, name)| filter.matches(name))
+        .flat_map(|(entry, _)| entry_files(&entry))
         .collect()
+}
+
+/// Markdown examples are documentation, even when they contain include directives.
+pub fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
 }
 
 /// The files of a third-party folder that belong to the library: those in the
@@ -316,7 +331,10 @@ pub fn project_dependencies(
                 .directories()
                 .flat_map(|dir| target_files(&root.join(dir), &executables.filter)),
         )
-        .filter(|file| !excluded(&config.exclude, file.strip_prefix(root).unwrap_or(file)));
+        .filter(|file| {
+            !is_markdown(file)
+                && !excluded(&config.exclude, file.strip_prefix(root).unwrap_or(file))
+        });
 
     let mut deps = ProjectDependencies::default();
     for file in files {
@@ -501,6 +519,28 @@ mod tests {
             deps.headers,
             BTreeSet::from(["first.h".into(), "group.h".into()])
         );
+        assert!(!deps.uses_cuda);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn excluded_vendor_cannot_supply_a_header_to_module_discovery() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let vendor = root.join(THIRDPARTY_DIR).join("unused");
+        fs::create_dir_all(vendor.join("include")).unwrap();
+        fs::write(vendor.join("include/external.h"), "").unwrap();
+        fs::write(vendor.join("unused.cu"), "").unwrap();
+        fs::create_dir_all(root.join("src/bin")).unwrap();
+        fs::write(root.join("src/bin/app.c"), "#include <external.h>\n").unwrap();
+        fs::write(
+            root.join("easypp.conf"),
+            "exclude = ['src/thirdparty/unused']",
+        )
+        .unwrap();
+        let config = crate::project_config::read(root).unwrap();
+        let deps = project_dependencies(root, &ExecutableSelection::ALL, &config, Platform::Linux);
+        assert_eq!(deps.headers, BTreeSet::from(["external.h".into()]));
         assert!(!deps.uses_cuda);
     }
 

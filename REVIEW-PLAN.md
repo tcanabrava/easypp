@@ -13,7 +13,8 @@ follow once the maintainer lifts the hold.
 Use this file for current status. Keep detailed reproductions and historical
 measurements in the [original plan](docs/1.0-plan.md). See the [code map](CODEMAP.md)
 for source and test locations and the [compatibility contract](docs/compatibility.md)
-for stable behavior.
+for stable behavior. Track architecture findings and measurements in the
+[architecture review plan](docs/architecture-review.md).
 
 ## How to resume
 

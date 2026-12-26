@@ -180,7 +180,7 @@ fn packages_the_staged_installation_with_checksums() {
             .success()
     );
 
-    if have("unzip") {
+    if in_path("unzip") {
         check_installed(&listing(&output, &["unzip", "-Z1", "p-1.2.3.zip"]));
         let modes = listing(&output, &["unzip", "-Z", "p-1.2.3.zip"]);
         assert!(

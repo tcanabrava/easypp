@@ -218,9 +218,18 @@ fn selective_build_keeps_compile_commands_for_unselected_sources() {
 }
 
 #[test]
-fn named_run_and_debug_skip_unrelated_executable_discovery() {
-    use std::os::unix::fs::PermissionsExt;
+fn unavailable_programs_are_not_suggested_after_exclusion() {
+    let p = Project::temporary("excluded-program");
+    p.write("src/bin/hidden.c", "int main(void) { return 0; }\n")
+        .write("src/bin/visible/main.c", "int main(void) { return 0; }\n")
+        .write("easypp.conf", "exclude = ['src/bin/hidden.c']\n");
+    let message = p.fails(&["run", "missing"]);
+    assert!(message.contains("Available: visible"), "{message}");
+    assert!(!message.contains("hidden"), "{message}");
+}
 
+#[test]
+fn named_run_and_debug_skip_unrelated_executable_discovery() {
     let p = Project::temporary("named-executable");
     p.write("src/bin/main.c", "int main(void) { return 0; }\n");
     p.write("src/bin/unrelated.c", "int main(void) { return 0; }\n");
@@ -233,6 +242,42 @@ fn named_run_and_debug_skip_unrelated_executable_discovery() {
     assert!(database.contains("src/bin/unrelated.c"));
     assert!(database.contains("src/tests/check.c"));
 
+    assert!(debug_target(&p, "check").contains("build/release/tests/check"));
+}
+
+#[test]
+fn debug_prefers_a_generated_program_to_a_test_with_the_same_name() {
+    if !have("python3") {
+        return;
+    }
+    let p = Project::temporary("debug-generated");
+    p.write("src/bin/demo/.keep", "")
+        .write("src/tests/demo/.keep", "")
+        .write(
+            "easypp/generate.py",
+            r#"import json, sys
+from pathlib import Path
+if sys.argv[1] == "plan":
+    with open("plans", "a") as log:
+        log.write("plan\n")
+    print(json.dumps([dict(name=k, component=f"src/{k}/demo", outputs=["main.c"])
+                      for k in ("bin", "tests")]))
+else:
+    expected = "tests" if Path("easypp.conf").exists() else "bin"
+    assert sys.argv[2] == expected, "ran the wrong generator"
+    (Path(sys.argv[3]) / "main.c").write_text("int main(void) { return 0; }\n")
+"#,
+        );
+    assert!(debug_target(&p, "demo").contains("build/release/bin/demo"));
+    assert_eq!(fs::read_to_string(p.dir.join("plans")).unwrap(), "plan\n");
+
+    p.write("easypp.conf", r#"exclude = ["src/bin/demo"]"#);
+    assert!(debug_target(&p, "demo").contains("build/release/tests/demo"));
+}
+
+fn debug_target(p: &Project, name: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+
     p.write("tools/lldb", "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
     fs::set_permissions(p.dir.join("tools/lldb"), fs::Permissions::from_mode(0o755)).unwrap();
     let path = std::env::join_paths(
@@ -241,13 +286,13 @@ fn named_run_and_debug_skip_unrelated_executable_discovery() {
     )
     .unwrap();
     let output = Command::new(easypp())
-        .args(["debug", "check", "--release"])
+        .args(["debug", name, "--release"])
         .current_dir(&p.dir)
         .env("PATH", path)
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", text(&output));
-    assert!(text(&output).contains("build/release/tests/check"));
+    text(&output)
 }
 
 #[test]

@@ -172,7 +172,8 @@ pub fn record(root: &Path, environment: Option<&str>) -> Result<(), String> {
 pub fn replay(
     root: &Path,
     opts: &Options,
-    executables: Option<&ExecutableSelection>,
+    mut executables: Option<&mut ExecutableSelection>,
+    mut select: impl FnMut(&mut ExecutableSelection) -> Result<(), String>,
 ) -> Result<Vec<Requirement>, String> {
     let initial = Environment::current();
     let mut environment = initial.clone();
@@ -184,10 +185,12 @@ pub fn replay(
     if let Some(discovery) = pending(root, name) {
         check_inputs(root, name, &config, &discovery.inputs)?;
     }
-    let scan = || {
-        executables
-            .map(|targets| requirements::for_project(root, targets, opts))
-            .transpose()
+    let mut scan = || {
+        let Some(targets) = executables.as_deref_mut() else {
+            return Ok(None);
+        };
+        select(targets)?;
+        requirements::for_project(root, targets, opts).map(Some)
     };
     let mut requirements = None;
     if (environment.lmod().is_some() || name.is_some())

@@ -741,6 +741,7 @@ fn switched_off_includes_need_no_module() {
         "#ifndef PORTABILITY_H\n#define PORTABILITY_H\n#if defined(HAVE_CUDA)\n\
          #include <cuda.h>\n#include <cuda_runtime.h>\n#include \"kernels.h\"\n#endif\n#endif\n",
     )
+    .write("src/bin/sim/README.MD", "```cpp\n#include <archive.hpc>\n```\n")
     .write("src/bin/sim/kernels.h", "#include <gpu_kernels.h>\n")
     .write(
         "src/bin/sim/output.h",

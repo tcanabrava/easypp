@@ -374,6 +374,11 @@ fn run_action(
         _ => None,
     };
     let debug = matches!(action, Actions::Debug(_));
+    let programs = |name: Option<String>| ExecutableSelection {
+        binaries: true,
+        tests: false,
+        filter: name.map_or(NameFilter::All, NameFilter::Exact),
+    };
     let executables = match action {
         Actions::Build { binaries, test, .. } if selected_build => ExecutableSelection {
             binaries,
@@ -381,16 +386,8 @@ fn run_action(
             filter: NameFilter::All,
         },
         #[cfg(target_os = "linux")]
-        Actions::Package { .. } => ExecutableSelection {
-            binaries: true,
-            tests: false,
-            filter: NameFilter::All,
-        },
-        Actions::Install { .. } => ExecutableSelection {
-            binaries: true,
-            tests: false,
-            filter: NameFilter::All,
-        },
+        Actions::Package { .. } => programs(None),
+        Actions::Install { .. } => programs(None),
         Actions::Test(ref args) => ExecutableSelection {
             binaries: reframe.as_ref().is_some_and(|files| !files.is_empty()),
             tests: true,
@@ -399,27 +396,7 @@ fn run_action(
         Actions::Run {
             program: ref args, ..
         }
-        | Actions::Debug(ref args) => {
-            let filter = args.name.clone().map_or(NameFilter::All, NameFilter::Exact);
-            let test = if debug && args.name.is_some() {
-                let config = project_config::read(&root)?;
-                !source::target_files(&root.join(BIN_DIR), &filter)
-                    .iter()
-                    .any(|entry| {
-                        let relative = entry.strip_prefix(&root).unwrap_or(entry);
-                        !project_config::excluded(&config.exclude, relative)
-                            && (source::Lang::of(entry).is_some()
-                                || easypp_deps::grammar::Generator::from_path(entry).is_some())
-                    })
-            } else {
-                false
-            };
-            ExecutableSelection {
-                binaries: !test,
-                tests: test,
-                filter,
-            }
-        }
+        | Actions::Debug(ref args) => programs(args.name.clone()),
         _ => ExecutableSelection::ALL,
     };
     let environment = match &action {
@@ -455,7 +432,7 @@ fn run_action(
     } else {
         None
     };
-    let selection = match &action {
+    let mut selection = match &action {
         Actions::Lint => project::BuildSelection {
             firmware: root.join(firmware::SOURCE_DIR).is_dir(),
             kernel: root.join(kernel::SOURCE_DIR).is_dir(),
@@ -465,11 +442,7 @@ fn run_action(
             default_targets(&root, &opts, write_report)?
         }
         Actions::KernelTest { program, .. } => project::BuildSelection {
-            userspace: program.as_ref().map(|name| ExecutableSelection {
-                binaries: true,
-                tests: false,
-                filter: NameFilter::Exact(name.clone()),
-            }),
+            userspace: program.as_ref().map(|name| programs(Some(name.clone()))),
             firmware: false,
             kernel: true,
         },
@@ -533,6 +506,15 @@ fn run_action(
             sources::prepare(&root, sources, mode)?;
         }
     }
+    // Resolve a named debug target when first needed. Only an HPC header scan
+    // needs to know the target before package preparation.
+    let mut debug_plan = None;
+    let mut resolve_debug = |targets: &mut ExecutableSelection| -> Result<(), String> {
+        if debug && debug_plan.is_none() && matches!(targets.filter, NameFilter::Exact(_)) {
+            debug_plan = Some(project::debug_target(&root, &opts, targets)?);
+        }
+        Ok(())
+    };
     // Installed files must not depend on modules the user did not choose,
     // but a recipe records them.
     #[cfg(target_os = "linux")]
@@ -542,7 +524,7 @@ fn run_action(
         _ => false,
     };
     #[cfg(target_os = "linux")]
-    let hpc_build = selection.userspace.as_ref().filter(|_| {
+    let hpc_build = selection.userspace.as_mut().filter(|_| {
         prepare_host
             && (!installs || opts.named_environment().is_some())
             && opts.environment.as_deref() != Some("local")
@@ -553,7 +535,7 @@ fn run_action(
             && opts.cross.is_none()
             && matches!(action, Actions::Deps { .. }))
     {
-        hpc::replay(&root, &opts, hpc_build)?
+        hpc::replay(&root, &opts, hpc_build, &mut resolve_debug)?
     } else {
         Vec::new()
     };
@@ -622,6 +604,9 @@ fn run_action(
     if !requirements.is_empty() {
         hpc::discover(&root, &invoked_from, &requirements, &opts)?;
     }
+    if let Some(targets) = &mut selection.userspace {
+        resolve_debug(targets)?;
+    }
     let generation = match action {
         _ if expected.is_some() => Generation::Skip,
         #[cfg(target_os = "linux")]
@@ -629,7 +614,7 @@ fn run_action(
             Generation::Export
         }
         _ if builds_project || matches!(action, Actions::Lint | Actions::KernelTest { .. }) => {
-            Generation::Build
+            debug_plan.unwrap_or(Generation::Build)
         }
         Actions::ExportCmake { .. } => Generation::Export,
         _ => Generation::Skip,
@@ -903,8 +888,9 @@ fn pick_target<'a>(
                 let available = dirs
                     .into_iter()
                     .flatten()
-                    .flat_map(|dir| layout::sorted_entries(&project.root.join(dir)))
-                    .filter_map(|entry| source::executable_name(&entry))
+                    .flat_map(|dir| source::executable_entries(&project.root.join(dir)))
+                    .filter(|(entry, _)| !project.excluded(entry))
+                    .map(|(_, name)| name)
                     .collect::<Vec<_>>()
                     .join(", ");
                 if available.is_empty() {
@@ -915,14 +901,8 @@ fn pick_target<'a>(
         None => match project.bins.as_slice() {
             [only] => Ok(only),
             [] => {
-                let excluded = project_config::read(&project.root)?.exclude;
-                let skipped = layout::sorted_entries(&project.root.join(BIN_DIR))
-                    .iter()
-                    .filter(|entry| source::executable_name(entry).is_some())
-                    .any(|entry| {
-                        let relative = entry.strip_prefix(&project.root).unwrap_or(entry);
-                        project_config::excluded(&excluded, relative)
-                    });
+                let skipped = source::executable_entries(&project.root.join(BIN_DIR))
+                    .any(|(entry, _)| project.excluded(&entry));
                 Err(if skipped {
                     "there is nothing to run: exclude in easypp.conf leaves out the programs in src/bin".into()
                 } else {
