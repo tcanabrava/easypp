@@ -303,6 +303,10 @@ fn header_in_flags(flags: &[String], include: &str) -> Option<PathBuf> {
 }
 
 impl Package {
+    fn supported(&self) -> bool {
+        !crate::qt::is_unsupported_package(&self.name)
+    }
+
     fn has_header(&self, include: &str) -> bool {
         self.include_dirs
             .iter()
@@ -338,7 +342,7 @@ impl System {
         let mut by_exact_name = HashMap::new();
         let mut versioned_packages = HashMap::new();
         for (i, package) in snapshot.packages.iter().enumerate() {
-            if !crate::qt::is_unsupported_package(&package.name) {
+            if package.supported() {
                 by_name.entry(normalize(&package.name)).or_insert(i);
                 by_exact_name.entry(package.name.clone()).or_insert(i);
                 if let Some((base, version)) = package_api_version(&package.name) {
@@ -602,14 +606,16 @@ impl System {
             _ => None,
         };
         let mut matches: Vec<_> = header_matches(&self.snapshot.packages, include).collect();
-        if matches.is_empty() {
+        // Unsupported packages are listed for diagnostics but cannot win
+        // the lookup or prevent it from considering CMake targets.
+        if !matches.iter().any(|(package, _)| package.supported()) {
             matches.extend(header_matches(&self.cmake, include));
         }
         matches.sort_by(|a, b| compare_header_matches(include, a, b));
-        let provider_header = pinned_provider(include)
-            .filter(|_| selected.is_some())
-            .and_then(|name| self.named_provider(name))
-            .and_then(|dep| self.provider_flags(&dep).ok())
+        let provider_header = provider
+            .as_ref()
+            .filter(|_| pinned_provider(include).is_some())
+            .and_then(|dep| self.provider_flags(dep).ok())
             .and_then(|(flags, _)| header_in_flags(&flags, include))
             .or_else(|| {
                 matches
@@ -625,7 +631,7 @@ impl System {
             .map(|(package, directory)| HeaderCandidate {
                 name: package.name.clone(),
                 header: directory.join(include),
-                unsupported: crate::qt::is_unsupported_package(&package.name),
+                unsupported: !package.supported(),
             })
             .collect();
         let compiler_header = self
@@ -750,13 +756,14 @@ impl System {
         if let Some(dep) = self.qt_module(include) {
             return (Some(dep), "Qt module name");
         }
+        let runtime = |name: &str| SysDep::Lib {
+            name: name.into(),
+            dir: None,
+            include_dir: None,
+        };
         if let Some(name) = self.libc_library(include) {
             return (
-                Some(SysDep::Lib {
-                    name: name.into(),
-                    dir: None,
-                    include_dir: None,
-                }),
+                Some(runtime(name)),
                 "C library header with a separate linker library",
             );
         }
@@ -770,11 +777,7 @@ impl System {
             && !dir.ends_with("v1")
         {
             return (
-                Some(SysDep::Lib {
-                    name: name.into(),
-                    dir: None,
-                    include_dir: None,
-                }),
+                Some(runtime(name)),
                 "C++ library header with a separate linker library",
             );
         }
@@ -803,12 +806,21 @@ impl System {
             );
         }
 
-        if let Some(provider) = self.ugly_known_provider(include) {
+        let compiler_dir = self.compiler_header_dir(include);
+        if let Some(provider) = self.ugly_known_provider(include, compiler_dir) {
             return (Some(provider), "library known to provide this header");
         }
 
+        let cmake_provider = |header: &str, matches, rule| match self.select_target(header, matches)
+        {
+            Ok(dep) => (Some(dep), rule),
+            Err(_) => (
+                None,
+                "no usable CMake target could be selected for this header",
+            ),
+        };
         // In the compiler's default folders: guess the library from the header's name.
-        if let Some(dir) = self.compiler_header_dir(include) {
+        if let Some(dir) = compiler_dir {
             if self.snapshot.builtin_dirs.contains(dir) {
                 return (None, "compiler builtin header");
             }
@@ -858,34 +870,26 @@ impl System {
                     "installed CMake package matches the include namespace",
                 );
             }
-            if provider.is_none()
-                && let Some((rest, matches)) = self.cmake_folder(include, dir)
-            {
-                return match self.select_target(&rest, matches) {
-                    Ok(dep) => (
-                        Some(dep),
-                        "header is in the include folder of this CMake target",
-                    ),
-                    Err(_) => (
-                        None,
-                        "no usable CMake target could be selected for this header",
-                    ),
-                };
+            if provider.is_some() {
+                return (provider, named_rule);
             }
-            if provider.is_none()
-                && let Some(library) = self.windows_library(include, dir)
-            {
+            if let Some((rest, matches)) = self.cmake_folder(include, dir) {
+                return cmake_provider(
+                    &rest,
+                    matches,
+                    "header is in the include folder of this CMake target",
+                );
+            }
+            if let Some(library) = self.windows_library(include, dir) {
                 return (
                     Some(library),
                     "library of the Windows compiler exports the functions of this header",
                 );
             }
-            let rule = if provider.is_some() {
-                "header is in compiler search paths; provider matches its name"
-            } else {
-                "header is in compiler search paths; no separate library was inferred"
-            };
-            return (provider, rule);
+            return (
+                None,
+                "header is in compiler search paths; no separate library was inferred",
+            );
         }
 
         // Elsewhere: the package whose own include folder holds it. When several
@@ -896,7 +900,7 @@ impl System {
         // share a directory, then the fewest folders, then the shortest
         // name (gtk4 over gtk4-x11, which share gtk-4.0).
         let provider = header_matches(&self.snapshot.packages, include)
-            .filter(|(package, _)| !crate::qt::is_unsupported_package(&package.name))
+            .filter(|(package, _)| package.supported())
             .min_by(|a, b| compare_header_matches(include, a, b));
         if let Some((package, dir)) = provider {
             if let Some(owner) = self.package_with_functions(include, package, dir) {
@@ -918,13 +922,11 @@ impl System {
                 "no compiler header or eligible package supplied this include",
             );
         }
-        match self.select_target(include, targets) {
-            Ok(dep) => (Some(dep), "CMake target match ranked by include path"),
-            Err(_) => (
-                None,
-                "no usable CMake target could be selected for this header",
-            ),
-        }
+        cmake_provider(
+            include,
+            targets,
+            "CMake target match ranked by include path",
+        )
     }
 
     /// Targets whose own include folder, below a folder the compiler searches,
@@ -1370,7 +1372,7 @@ impl System {
             .packages
             .iter()
             .filter(|package| !package.declared_libraries.is_empty())
-            .filter(|package| !crate::qt::is_unsupported_package(&package.name))
+            .filter(|package| package.supported())
             .filter_map(|package| Some((package, folders(package)?)))
             .collect();
         let deepest = matches
@@ -1416,9 +1418,8 @@ impl System {
     }
 
     /// The installed package or library behind a header with an unrelated name.
-    fn ugly_known_provider(&self, include: &str) -> Option<SysDep> {
+    fn ugly_known_provider(&self, include: &str, compiler_dir: Option<&PathBuf>) -> Option<SysDep> {
         let names = ugly_known_providers(include);
-        let compiler_dir = self.compiler_header_dir(include);
         let package = names.iter().find_map(|name| {
             let index = *self.by_exact_name.get(*name)?;
             let package = &self.snapshot.packages[index];
@@ -2752,6 +2753,20 @@ mod tests {
         assert!(system.has_header("one.h"));
         assert_eq!(system.cmake_help("one.h"), None);
         assert_eq!(system.cmake_help("absent.h"), None);
+        // An unsupported pkg-config match must not hide the selected CMake header.
+        let mut legacy = snapshot.clone();
+        legacy.packages[0].name = "Qt5Legacy".into();
+        let legacy = legacy.into_system();
+        let explanation = legacy.explain_header("both.h");
+        assert_eq!(explanation.provider, legacy.resolve("both.h"));
+        assert_eq!(explanation.provider.unwrap().label(), "One::One");
+        assert_eq!(
+            explanation.provider_header,
+            Some(Path::new(&one).join("both.h"))
+        );
+        assert_eq!(explanation.other_packages.len(), 1);
+        assert!(explanation.other_packages[0].unsupported);
+
         // A wrong guess would only fail when linking.
         for (header, first) in [
             ("shared.h", "Parts::Core, Parts::Gui"),

@@ -48,8 +48,10 @@ flowchart TD
 
 ## From command to executable
 
-1. **Dispatch.** In [main.rs](src/main.rs), `run` and `run_action` parse options,
-   select targets and coordinate the project lock. [Invocation environment](src/invocation_env.rs)
+1. **Dispatch.** In [main.rs](src/main.rs), `run` and `run_action` parse options
+   and coordinate the project lock. `select_targets` chooses components and
+   executables before `run_action` selects dependency and generator modes.
+   [Invocation environment](src/invocation_env.rs)
    loads `.env` and `--env` before toolchain detection. A native
    `run` releases the lock before starting Slurm so the build step can acquire
    it. Ranks with a prepared executable bypass the lock.

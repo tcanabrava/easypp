@@ -16,7 +16,7 @@ use cli::{Actions, BuildArgs, Cli, DependencyAction, ProgramArgs, TestArgs};
 use easypp_build::report::{self, TargetKind};
 use easypp_build::{
     builder,
-    project::{self, Generation, Project, Target},
+    project::{self, BuildSelection, Generation, Project, Target},
 };
 use easypp_core::{
     cond::Platform,
@@ -37,7 +37,7 @@ use easypp_hpc::{self as hpc, slurm};
 use easypp_packaging::install;
 use easypp_platforms::{firmware, kernel};
 use easypp_runner::{self as runner, testrun};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -374,31 +374,6 @@ fn run_action(
         _ => None,
     };
     let debug = matches!(action, Actions::Debug(_));
-    let programs = |name: Option<String>| ExecutableSelection {
-        binaries: true,
-        tests: false,
-        filter: name.map_or(NameFilter::All, NameFilter::Exact),
-    };
-    let executables = match action {
-        Actions::Build { binaries, test, .. } if selected_build => ExecutableSelection {
-            binaries,
-            tests: test,
-            filter: NameFilter::All,
-        },
-        #[cfg(target_os = "linux")]
-        Actions::Package { .. } => programs(None),
-        Actions::Install { .. } => programs(None),
-        Actions::Test(ref args) => ExecutableSelection {
-            binaries: reframe.as_ref().is_some_and(|files| !files.is_empty()),
-            tests: true,
-            filter: args.name_filter(),
-        },
-        Actions::Run {
-            program: ref args, ..
-        }
-        | Actions::Debug(ref args) => programs(args.name.clone()),
-        _ => ExecutableSelection::ALL,
-    };
     let environment = match &action {
         Actions::Build { environment, .. } => Some(environment),
         Actions::Test(args) => Some(&args.environment),
@@ -432,71 +407,45 @@ fn run_action(
     } else {
         None
     };
-    let mut selection = match &action {
-        Actions::Lint => project::BuildSelection {
-            firmware: root.join(firmware::SOURCE_DIR).is_dir(),
-            kernel: root.join(kernel::SOURCE_DIR).is_dir(),
-            ..project::BuildSelection::USERSPACE
-        },
-        Actions::Info { .. } | Actions::Build { .. } if !selected_build => {
-            default_targets(&root, &opts, write_report)?
+    let mut selection = select_targets(&action, &root, &opts, selected_build, reframe.as_deref())?;
+    // Installed binaries must not rely on unrequested modules. Recipes
+    // record the active stack instead, and export the generator graph.
+    enum Dependencies {
+        Build,
+        Install,
+        Check,
+        Skip,
+    }
+    let (dependencies, mut generation) = match &action {
+        // Frozen builds verify existing inputs without planning generators.
+        _ if expected.is_some() => (Dependencies::Build, Generation::Skip),
+        #[cfg(target_os = "linux")]
+        Actions::Package { format, .. } if format.iter().any(|f| f.is_recipe()) => {
+            (Dependencies::Build, Generation::Export)
         }
-        Actions::KernelTest { program, .. } => project::BuildSelection {
-            userspace: program.as_ref().map(|name| programs(Some(name.clone()))),
-            firmware: false,
-            kernel: true,
-        },
-        Actions::Run { program, .. }
-            if cfg!(target_os = "linux")
-                && opts.cross.is_none()
-                && (opts.board.is_some()
-                    || (!root.join(BIN_DIR).is_dir()
-                        && root.join(firmware::SOURCE_DIR).is_dir())) =>
-        {
-            if program.name.is_some() || !program.args.is_empty() {
-                return Err(
-                    "firmware has no command-line arguments; select it with --board".into(),
-                );
-            }
-            project::BuildSelection {
-                userspace: None,
-                firmware: true,
-                kernel: false,
-            }
+        #[cfg(target_os = "linux")]
+        Actions::Package { .. } => (Dependencies::Install, Generation::Build),
+        Actions::Install { .. } => (Dependencies::Install, Generation::Build),
+        Actions::Build { .. } | Actions::Run { .. } | Actions::Test(_) | Actions::Debug(_) => {
+            (Dependencies::Build, Generation::Build)
         }
-        _ => project::BuildSelection {
-            userspace: Some(executables),
-            ..project::BuildSelection::USERSPACE
-        },
+        Actions::Info { .. } => (Dependencies::Check, Generation::Skip),
+        Actions::Lint => (Dependencies::Check, Generation::Build),
+        Actions::ExportCmake { .. } => (Dependencies::Check, Generation::Export),
+        Actions::KernelTest { .. } => (Dependencies::Skip, Generation::Build),
+        _ => (Dependencies::Skip, Generation::Skip),
     };
-
-    let builds_project = matches!(
-        action,
-        Actions::Build { .. }
-            | Actions::Run { .. }
-            | Actions::Test(_)
-            | Actions::Debug(_)
-            | Actions::Install { .. }
-    );
-    #[cfg(target_os = "linux")]
-    let builds_project = builds_project || matches!(action, Actions::Package { .. });
-    let prepare_host = builds_project && expected.is_none() && opts.cross.is_none();
+    let builds_project = matches!(dependencies, Dependencies::Build | Dependencies::Install);
+    let prepare_dependencies = builds_project && expected.is_none();
     // Reports and frozen builds need fresh detection, including HPC probes.
     if write_report || expected.is_some() {
         opts.cache = false;
     }
     // Lmod discovery must see vendored headers before looking for providers.
-    if (builds_project
-        || matches!(
-            action,
-            Actions::Info { .. } | Actions::ExportCmake { .. } | Actions::Lint
-        ))
-        && selection.userspace.is_some()
-    {
+    if !matches!(dependencies, Dependencies::Skip) && selection.userspace.is_some() {
         let sources = project_config::Sources::new(&root)?;
         if !sources.is_empty() {
-            let mode =
-                sources::Mode::for_build(builds_project && opts.provision && expected.is_none());
+            let mode = sources::Mode::for_build(prepare_dependencies && opts.provision);
             #[cfg(target_os = "linux")]
             let mode = if slurm::experiment_bundle(&root).is_some() {
                 sources::Mode::Snapshot
@@ -508,25 +457,21 @@ fn run_action(
     }
     // Resolve a named debug target when first needed. Only an HPC header scan
     // needs to know the target before package preparation.
-    let mut debug_plan = None;
     let mut resolve_debug = |targets: &mut ExecutableSelection| -> Result<(), String> {
-        if debug && debug_plan.is_none() && matches!(targets.filter, NameFilter::Exact(_)) {
-            debug_plan = Some(project::debug_target(&root, &opts, targets)?);
+        if debug
+            && matches!(generation, Generation::Build)
+            && matches!(targets.filter, NameFilter::Exact(_))
+        {
+            generation = project::debug_target(&root, &opts, targets)?;
         }
         Ok(())
     };
-    // Installed files must not depend on modules the user did not choose,
-    // but a recipe records them.
-    #[cfg(target_os = "linux")]
-    let installs = match &action {
-        Actions::Install { .. } => true,
-        Actions::Package { format, .. } => !format.iter().any(|format| format.is_recipe()),
-        _ => false,
-    };
     #[cfg(target_os = "linux")]
     let hpc_build = selection.userspace.as_mut().filter(|_| {
-        prepare_host
-            && (!installs || opts.named_environment().is_some())
+        prepare_dependencies
+            && opts.cross.is_none()
+            && (!matches!(dependencies, Dependencies::Install)
+                || opts.named_environment().is_some())
             && opts.environment.as_deref() != Some("local")
     });
     #[cfg(target_os = "linux")]
@@ -591,13 +536,13 @@ fn run_action(
     if let Some(destination) = &destination {
         destination.recover_pending(opts.project_lock())?;
     }
-    let prepare_mxe = builds_project
-        && expected.is_none()
+    if prepare_dependencies
+        && selection.userspace.is_some()
         && opts
             .cross
             .as_ref()
-            .is_some_and(|target| target.mxe.is_some());
-    if (prepare_host || prepare_mxe) && selection.userspace.is_some() {
+            .is_none_or(|target| target.mxe.is_some())
+    {
         dependency::ensure_installed(&root, &opts)?;
     }
     #[cfg(target_os = "linux")]
@@ -607,18 +552,6 @@ fn run_action(
     if let Some(targets) = &mut selection.userspace {
         resolve_debug(targets)?;
     }
-    let generation = match action {
-        _ if expected.is_some() => Generation::Skip,
-        #[cfg(target_os = "linux")]
-        Actions::Package { ref format, .. } if format.iter().any(|f| f.is_recipe()) => {
-            Generation::Export
-        }
-        _ if builds_project || matches!(action, Actions::Lint | Actions::KernelTest { .. }) => {
-            debug_plan.unwrap_or(Generation::Build)
-        }
-        Actions::ExportCmake { .. } => Generation::Export,
-        _ => Generation::Skip,
-    };
     let project =
         project::load_selected(&root, &opts, &selection, generation).map_err(|error| {
             if expected.is_some() {
@@ -766,12 +699,82 @@ fn run_action(
     }
 }
 
+/// Choose the components before probing dependencies or running generators.
+fn select_targets(
+    action: &Actions,
+    root: &Path,
+    opts: &Options,
+    selected_build: bool,
+    reframe: Option<&[PathBuf]>,
+) -> Result<BuildSelection, String> {
+    let programs = |name: Option<String>| ExecutableSelection {
+        binaries: true,
+        tests: false,
+        filter: name.map_or(NameFilter::All, NameFilter::Exact),
+    };
+    let userspace = |targets| BuildSelection {
+        userspace: Some(targets),
+        ..BuildSelection::USERSPACE
+    };
+    Ok(match action {
+        Actions::Build { environment, .. } if !selected_build => {
+            default_targets(root, opts, environment.report)?
+        }
+        Actions::Info { .. } => default_targets(root, opts, false)?,
+        Actions::Build { binaries, test, .. } => userspace(ExecutableSelection {
+            binaries: *binaries,
+            tests: *test,
+            filter: NameFilter::All,
+        }),
+        Actions::Test(args) => userspace(ExecutableSelection {
+            binaries: reframe.is_some_and(|files| !files.is_empty()),
+            tests: true,
+            filter: args.name_filter(),
+        }),
+        Actions::Lint => BuildSelection {
+            firmware: root.join(firmware::SOURCE_DIR).is_dir(),
+            kernel: root.join(kernel::SOURCE_DIR).is_dir(),
+            ..BuildSelection::USERSPACE
+        },
+        Actions::KernelTest { program, .. } => BuildSelection {
+            userspace: program.as_ref().map(|name| programs(Some(name.clone()))),
+            firmware: false,
+            kernel: true,
+        },
+        Actions::Run { program, .. }
+            if cfg!(target_os = "linux")
+                && opts.cross.is_none()
+                && (opts.board.is_some()
+                    || (!root.join(BIN_DIR).is_dir()
+                        && root.join(firmware::SOURCE_DIR).is_dir())) =>
+        {
+            if program.name.is_some() || !program.args.is_empty() {
+                return Err(
+                    "firmware has no command-line arguments; select it with --board".into(),
+                );
+            }
+            BuildSelection {
+                userspace: None,
+                firmware: true,
+                kernel: false,
+            }
+        }
+        Actions::Run { program, .. } | Actions::Debug(program) => {
+            userspace(programs(program.name.clone()))
+        }
+        #[cfg(target_os = "linux")]
+        Actions::Package { .. } => userspace(programs(None)),
+        Actions::Install { .. } => userspace(programs(None)),
+        _ => BuildSelection::USERSPACE,
+    })
+}
+
 /// An unfiltered build, project summary and toolchain check select the same targets.
 fn default_targets(
     root: &Path,
     opts: &Options,
     write_report: bool,
-) -> Result<project::BuildSelection, String> {
+) -> Result<BuildSelection, String> {
     let firmware = cfg!(target_os = "linux")
         && opts.cross.is_none()
         && (opts.board.is_some() || root.join(firmware::SOURCE_DIR).is_dir())
@@ -786,7 +789,7 @@ fn default_targets(
     } else {
         !firmware || write_report || root.join(BIN_DIR).is_dir() || root.join(TESTS_DIR).is_dir()
     };
-    Ok(project::BuildSelection {
+    Ok(BuildSelection {
         userspace: userspace.then_some(ExecutableSelection::ALL),
         firmware,
         kernel,
@@ -1046,7 +1049,7 @@ fn run_tests(
     project: &Project,
     opts: &mut Options,
     args: &TestArgs,
-    reframe: Option<&[std::path::PathBuf]>,
+    reframe: Option<&[PathBuf]>,
     expected: Option<serde_json::Value>,
     results: &mut Option<testrun::ResultFile>,
 ) -> Result<ExitCode, String> {
@@ -1119,11 +1122,7 @@ fn command_status(success: bool) -> ExitCode {
     }
 }
 
-fn print_info(
-    project: &Project,
-    opts: &Options,
-    selection: &project::BuildSelection,
-) -> Result<(), String> {
+fn print_info(project: &Project, opts: &Options, selection: &BuildSelection) -> Result<(), String> {
     let list = |v: &[String]| {
         if v.is_empty() {
             "-".to_string()

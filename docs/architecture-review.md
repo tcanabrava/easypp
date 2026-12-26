@@ -70,18 +70,20 @@ boundaries and aim to make each decision once across consumers.
   scans. Apply vendor exclusions before collecting header search paths.
   Use the discovered exclusions for CLI suggestions, package headers
   and recipe inputs.
-- [ ] **HIGH · Command preparation.** The 600-line
-  [run_action](../src/main.rs) repeatedly classifies commands. Resolve target
-  selection, provisioning permissions and generation mode once. Preserve
-  lock lifetimes, Slurm re-entry, frozen reports and compiler-free commands.
-  Review [watch](../src/watch.rs) and [doctor](../src/doctor.rs) before sharing
-  preparation. Keep watch state fresh across edits.
+- [x] **HIGH · Command preparation.** [select_targets](../src/main.rs)
+  chooses components and executables together. One command match pairs
+  dependency policy with generator mode. Recipes export the generator graph,
+  binary packages build the selected programs and frozen builds skip planning.
+  Keep [watch](../src/watch.rs) separate because it refreshes inputs on
+  each edit. [Doctor](../src/doctor.rs) inspects sources without provisioning.
 - [ ] **HIGH · Header resolution.** [System](../crates/deps/src/system.rs)
   and its submodules account for 3,050 production lines. Share provider
   selection evidence between builds, explanations and HPC probes. Preserve
   precedence, pinned packages, cache invalidation and separate usability
   checks. Collect diagnostic candidates only on request. Test ambiguous
-  pkg-config and CMake providers and MPI installations.
+  pkg-config and CMake providers and MPI installations. The initial fix
+  keeps unsupported Qt 5 matches visible in diagnostics without hiding the
+  selected CMake header. Further work remains on sharing the candidate scan.
 - [ ] **MEDIUM · Native and CMake builds.** Follow the existing shared
   [binding plan](../crates/deps/src/codegen/inputs.rs) for resource ownership
   and source classification where the backends agree. Compare static and
@@ -101,8 +103,10 @@ boundaries and aim to make each decision once across consumers.
 
 ## Local verification on Linux
 
-Working tree based on `189fe39`, 26 December 2026. The new regression first
-ran the wrong generator. The fix shares target discovery with test listing
+### Target discovery at `450ec20`
+
+The new regression first ran the wrong generator. The fix shares target
+discovery with test listing
 and reuses the plan if an HPC scan requests it early. The test checks a
 single planning pass, program precedence and fallback after exclusion.
 A separate manual check launched a generated-only program from a subdirectory
@@ -113,14 +117,35 @@ example loaded an unnecessary Lmod module and wrote a lock file, an excluded
 vendor hid a missing dependency, and `run missing` suggested an excluded
 program. They now pass.
 
-The working tree passed 196 workspace library tests, 55 targeted CLI
+The patch passed 204 release unit tests, 55 targeted CLI
 tests and seven native host tests on stable Rust. This includes all 11 HPC
 and six package tests. Selection, generator, beginner and native host tests
 ran outside the sandbox because LeakSanitizer needs process tracing.
-Workspace formatting and release Clippy passed. Full release and installed
-smoke suites remain outstanding.
+Workspace formatting and release Clippy passed.
 
-The Rust counter measured **39,861 production lines** in the working tree,
+The Rust counter measured **39,861 production lines** at `450ec20`,
 two fewer than the baseline. CLI and packaging removed 39 lines combined.
 Build, core and HPC added 37. The counter also passed a small fixture with
 a comment opener in a string, a block comment, and standalone and inline tests.
+
+### Command preparation and header resolution after `450ec20`
+
+The counter measured **39,856 production lines**, down three in the CLI and
+two in dependencies since `450ec20`. Moving target selection out of
+`run_action` shortened that function by 67 lines. The workspace count
+includes the new helper.
+
+A fixture with both a Qt 5 package and a CMake target reproduced a missing
+provider path in `info --explain`. The [regression test](../crates/deps/src/system.rs)
+now checks the selected target, its header path and the unsupported alternative.
+The resolver also reuses the compiler header directory when checking known
+providers and inferring a library from the header name.
+
+Run all unit tests, including the CLI binary, with
+`cargo test --locked --release --workspace --lib --bins -- --include-ignored`.
+All 204 passed (196 library and eight CLI), with zero ignored or filtered.
+Formatting, release Clippy across all targets, 147 targeted CLI tests
+including the beginner walkthrough, and seven stable native host tests
+passed. The installed student and Conan smoke tests passed with a temporary
+installation and a fresh Conan cache. The full integration suite including
+ignored tests remains outstanding.
