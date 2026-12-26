@@ -339,10 +339,14 @@ for stable behavior.
   failed once in CI (run 51756033063): the log of task 2 lacked its output. The same
   commit passed in the pull request run, and about 350 local attempts passed. The
   test now prints the task's log and state; inspect them if it fails again.
-  On December 25, `queued_tasks_use_frozen_inputs_and_detect_tampering` failed once
-  locally: the job's supervisor was gone right after a task was seen running. It then
-  passed 168 times, 160 of them under load. Both failures concern local arrays, and
-  neither has an explanation yet.
+  On December 26, 1,000 cancellations at different moments, 303 of them during the
+  build and 400 with a shared `ccache`, did not reproduce it either.
+- [x] **LOW · Tampering test changed inputs too early.**
+  `queued_tasks_use_frozen_inputs_and_detect_tampering` failed once locally: the job's
+  supervisor was gone right after a task was seen running. A task is `RUNNING` while
+  its inputs are still being verified, so the test could also invalidate the first
+  task, and the job ended before it was cancelled. Reproduced with 4,000 input files.
+  The test now waits until the program starts. easypp behaved correctly.
 
 ## Development checks completed
 

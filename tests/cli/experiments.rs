@@ -52,6 +52,20 @@ fn wait(p: &Project, id: &str, state: &str) -> String {
     }
 }
 
+/// A task is RUNNING while easypp still verifies its inputs and builds it.
+/// Wait for the program itself before changing those inputs.
+fn wait_for_launch(p: &Project, id: &str) {
+    let start = Instant::now();
+    loop {
+        let log = text(&p.run(&["jobs", "logs", id]));
+        if log.contains("Running") {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "{log}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn local_jobs_preserve_arguments_logs_and_exit_codes() {
     let p = Project::temporary("local-job");
@@ -214,7 +228,7 @@ int main(void){
     );
     let id = submit(&p, &["--release", "--backend", "local", "--array", "0-1%1"]);
     let first = format!("{id}_0");
-    wait(&p, &first, "RUNNING");
+    wait_for_launch(&p, &first);
     fs::write(
         p.dir
             .join(".easypp-experiments")
@@ -241,11 +255,7 @@ fn queued_tasks_reject_replaced_launch_files() {
     );
     let id = submit(&p, &["--release", "--backend", "local", "--array", "0-1%1"]);
     let first = format!("{id}_0");
-    let start = Instant::now();
-    while !text(&p.run(&["jobs", "logs", &first])).contains("Running") {
-        assert!(start.elapsed() < Duration::from_secs(30));
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_launch(&p, &first);
     let launches = p.dir.join(".easypp-experiments").join(&id).join("launches");
     let bundle = fs::read_dir(launches)
         .unwrap()
