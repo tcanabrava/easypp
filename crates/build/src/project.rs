@@ -485,6 +485,13 @@ fn discover(
 ) -> Result<Project, String> {
     // Libraries.
     let configuration = project_config::read_with_libraries(root, selection.userspace.is_some())?;
+    if !exports {
+        for path in project_config::unmatched_paths(&configuration.compile, root) {
+            ui::warn(&format!(
+                "easypp.conf: the [[compile]] flags for {path} apply to nothing, because it does not exist"
+            ));
+        }
+    }
     let mut libs = BTreeMap::<String, Library>::new();
     let mut inventory = HashMap::new();
     let mut system_includes = Vec::new();

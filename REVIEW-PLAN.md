@@ -292,6 +292,17 @@ for stable behavior.
   as its own build and from its CMake export on Arch Linux. h5bench on 8 ranks on Aion
   writes a file of the same size and layout as its own build. BabelStream runs on a V100
   on Iris.
+- [x] **MEDIUM · Project headers matched to unrelated packages.** Arch installs `draco.pc`
+  and 14 AWS SDK files with the relative folder `-Iinclude`. Easypp read it below the
+  project, so a project with its own `include/util.hpp` used the header and linked
+  draco. Relative folders in package files now count only below a relative search path.
+  [Regression](tests/cli/libraries.rs).
+- [x] **LOW · Configuration and dependency mistakes.** About 50 mistakes with `easypp.conf`,
+  dependencies, tests and copied or damaged build folders were tried. Easypp now warns
+  about a `[[compile]]` path that does not exist, and explains `[compile]`, a missing
+  list, `fmt = "11.0"`, a mistyped Git URL, `deps add fmt` and headers in `include/`.
+  Tests that hang or crash, copied projects and stale build files needed no change.
+  [Regression](tests/cli/beginner.rs).
 - [x] **MEDIUM · Wrong help for misplaced files.** With `helper.cpp` next to `main.cpp` in
   `src/bin`, easypp said that the definition did not match, although it did. For
   `src/libs/score.cpp` it named a library `score.cpp`. It now says where the file belongs.

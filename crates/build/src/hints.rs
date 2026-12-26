@@ -193,6 +193,18 @@ fn missing_header(project: &Project, system: Option<&System>, name: &str, from_c
              Rename the file to .cpp to use C++"
         );
     }
+    // Other build tools often keep headers in include/ or directly in src/.
+    if let Some(place) = ["include", "src", "src/include", "."]
+        .iter()
+        .map(|dir| Path::new(dir).join(&wanted))
+        .find(|path| path.is_file())
+    {
+        let place = place.strip_prefix(".").unwrap_or(&place).display();
+        return format!(
+            "'{name}' is at {place}, where easypp does not look. Put the header and its source \
+             file in a library folder, {LIBS_DIR}/<name>/, and write #include \"<name>/{name}\""
+        );
+    }
     // A header in src/lib/ is there, but not where easypp reads libraries.
     if !Path::new(LIBS_DIR).is_dir()
         && let Some(help) = layout::misnamed_folder(Path::new("."), LIBS_DIR)

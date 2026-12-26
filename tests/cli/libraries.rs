@@ -1720,3 +1720,47 @@ fn a_header_links_the_library_with_its_functions() {
     let info = run(&["info", "--explain", "--release"]);
     assert!(info.contains("Provider kit-1"), "{info}");
 }
+
+#[test]
+fn relative_folders_in_package_files_do_not_match_project_headers() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("relative-package");
+    // Arch Linux installs draco.pc and the AWS SDK's files like this.
+    p.write(
+        "sdk/pc/relative.pc",
+        "Name: relative\nDescription: fixture\nVersion: 1\nCflags: -Iinclude\nLibs: -Llib -lrelative\n",
+    )
+    .write("include/easypp_own.h", "int own(void);\n")
+    .write(
+        "src/bin/app.c",
+        "#include \"easypp_own.h\"\nint main(void) { return 0; }\n",
+    );
+    let run = |args: &[&str], paths: std::path::PathBuf| {
+        let out = Command::new(easypp())
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_PATH", paths)
+            .output()
+            .unwrap();
+        text(&out)
+    };
+    let absolute = p.dir.join("sdk/pc");
+    let explained = run(&["info", "--explain"], absolute.clone());
+    assert!(!explained.contains("Provider relative"), "{explained}");
+    let message = run(&["run", "--no-provision"], absolute);
+    assert!(
+        message.contains("file not found") || message.contains("No such file"),
+        "{message}"
+    );
+    assert!(message.contains("where easypp does not look"), "{message}");
+
+    // A relative search path does lead to relative folders that mean something.
+    p.write(
+        "sdk/pc/relative.pc",
+        "Name: relative\nDescription: fixture\nVersion: 1\nCflags: -I${pcfiledir}/../../include\nLibs: -lm\n",
+    );
+    let explained = run(&["info", "--explain"], "sdk/pc".into());
+    assert!(explained.contains("Provider relative"), "{explained}");
+}

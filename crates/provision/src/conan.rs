@@ -115,7 +115,11 @@ pub(crate) fn install(
             || r.starts_with('-')
             || r.chars().any(char::is_whitespace)
     }) {
-        return Err("usage: easypp deps add <name/version>... [--release]".into());
+        return Err(
+            "Conan packages need a name and a version, such as `easypp deps add fmt/11.0.2`. \
+             List the versions with `conan search fmt`."
+                .into(),
+        );
     }
     if !process::in_path("pkg-config") {
         return Err("Conan dependencies require pkg-config".into());
@@ -210,7 +214,12 @@ pub fn check_version(program: &Path) -> Result<String, String> {
         return Ok(version.to_owned());
     }
     let reported = if version.is_empty() {
-        output.status.to_string()
+        let errors = String::from_utf8_lossy(&output.stderr);
+        let last = errors.lines().rfind(|line| !line.trim().is_empty());
+        last.map_or_else(
+            || output.status.to_string(),
+            |line| format!("{} ({})", line.trim(), output.status),
+        )
     } else {
         version.to_owned()
     };

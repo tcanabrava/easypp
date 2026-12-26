@@ -542,3 +542,63 @@ fn functions_in_the_wrong_file_are_explained() {
         assert!(message.contains(expected), "{expected}\n{message}");
     }
 }
+
+#[test]
+fn configuration_mistakes_are_explained() {
+    let main = "src/bin/main.cpp";
+    for (config, expected) in [
+        (
+            "[compile]\npath = \"src/bin\"\nflags = []\n",
+            "Write the name in double brackets, such as [[compile]].",
+        ),
+        (
+            "exclude = \"src/bin\"\n",
+            "Write a list in square brackets, such as [\"first\", \"second\"].",
+        ),
+        (
+            "[dependencies]\nfmt = \"11.0\"\n",
+            "expected a table such as { path = \"../name\" }",
+        ),
+        (
+            "[[compile]]\npath = \"src/bni\"\nflags = [\"-DX\"]\n",
+            "the [[compile]] flags for src/bni apply to nothing",
+        ),
+    ] {
+        let message = explain("config", &["run"], &[(main, MAIN), ("easypp.conf", config)]);
+        assert_eq!(
+            message.matches(expected).count(),
+            1,
+            "{expected}\n{message}"
+        );
+    }
+    let valid = "[[compile]]\npath = \"src/bin\"\nflags = [\"-DX\"]\n\
+                 [[compile]]\npath = \"src/*/none\"\nflags = []\n";
+    let message = explain(
+        "config-valid",
+        &["run"],
+        &[(main, MAIN), ("easypp.conf", valid)],
+    );
+    assert!(!message.contains("apply to nothing"), "{message}");
+
+    let message = explain("no-version", &["deps", "add", "fmt"], &[(main, MAIN)]);
+    assert!(message.contains("need a name and a version"), "{message}");
+}
+
+#[test]
+fn headers_outside_the_libraries_are_explained() {
+    let message = explain(
+        "include-folder",
+        &["run", "--no-provision"],
+        &[
+            (
+                "src/bin/main.cpp",
+                "#include \"easypp_own.hpp\"\nint main() { return 0; }\n",
+            ),
+            ("include/easypp_own.hpp", "int own();\n"),
+        ],
+    );
+    assert!(
+        message.contains("is at include/easypp_own.hpp, where easypp does not look"),
+        "{message}"
+    );
+}
