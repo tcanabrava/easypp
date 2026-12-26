@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 25; // Packages with a shared folder: use the one with the functions.
+const RULES_VERSION: u32 = 26; // Relative folders in installed .pc files are ignored.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -380,6 +380,32 @@ pub(super) fn qt_private_dir(module: &Path, version: &OsStr) -> Option<PathBuf> 
     dir.join(name).join("private").is_dir().then_some(dir)
 }
 
+/// The words of a `.pc` field or of pkg-config's output, without relative
+/// folders. Some packages are installed with `Cflags: -Iinclude`. That would
+/// name a folder of whatever project is being built, so it says nothing about
+/// the package. A relative search path gives real folders that start with it.
+fn package_flags(s: &str) -> Vec<String> {
+    let searched: Vec<PathBuf> = ["PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .filter(|path| !path.as_os_str().is_empty() && !path.has_root())
+        .collect();
+    let mut flags = split_flags(s);
+    flags.retain(|flag| {
+        flag.strip_prefix("-I")
+            .or_else(|| flag.strip_prefix("-L"))
+            .is_none_or(|dir| {
+                let path = Path::new(dir);
+                dir.is_empty()
+                    || dir.starts_with('=')
+                    || path.has_root()
+                    || searched.iter().any(|search| path.starts_with(search))
+            })
+    });
+    flags
+}
+
 fn split_flags(s: &str) -> Vec<String> {
     let mut flags = Vec::new();
     let mut word = String::new();
@@ -578,7 +604,7 @@ pub fn package_metadata(
 
 fn query_pkg_flag(mut command: Command, name: &str, flag: &str) -> Result<Vec<String>, String> {
     let bytes = output(command.args([flag, name]))?;
-    Ok(split_flags(&String::from_utf8_lossy(&bytes)))
+    Ok(package_flags(&String::from_utf8_lossy(&bytes)))
 }
 
 pub(super) fn query_pkg_flags(name: &str, command: impl Fn() -> Command) -> Result<Flags, String> {
@@ -661,9 +687,9 @@ fn parse_pc(path: &Path) -> Option<(Package, String)> {
         }
     }
 
-    let cflags = split_flags(&cflags);
+    let cflags = package_flags(&cflags);
     let include_dirs = existing(flag_dirs(&cflags, "-I").map(Path::to_owned));
-    let libs = split_flags(&libs);
+    let libs = package_flags(&libs);
     Some((
         Package {
             name,

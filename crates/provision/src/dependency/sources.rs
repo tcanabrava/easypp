@@ -69,7 +69,18 @@ fn checkout(root: &Path, dest: &Path, source: &SourceDependency) -> io::Result<S
     git::checkout(url, dest, &reference, &config, |commit| {
         verify_commit(source, Some(commit)).map_err(|e| e.to_string())
     })
-    .map_err(|e| Error::other(format!("git fetch failed: {e}")))
+    .map_err(|e| {
+        let e = e.to_string();
+        // Hosts ask for a password instead of saying that a repository is missing.
+        Error::other(if e.contains("obtain credentials") {
+            format!(
+                "git fetch failed: {url} asks for credentials that Git does not have. Check the URL: the repository may \
+                 not exist, or it is private"
+            )
+        } else {
+            format!("git fetch failed: {e}")
+        })
+    })
 }
 
 // The default mirrors easypp_core::source::thirdparty_files. A published

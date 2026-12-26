@@ -37,7 +37,10 @@ pub struct Configuration {
 }
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(
+    deny_unknown_fields,
+    expecting = "a table such as { path = \"../name\" } or { git = \"https://...\", tag = \"v1.0\" }"
+)]
 pub struct SourceDependency {
     pub git: Option<String>,
     pub tag: Option<String>,
@@ -270,6 +273,23 @@ pub struct CompileRule {
     scope: PathBuf,
 }
 
+/// The project's own rules whose path has no wildcard and does not exist.
+/// Generated files and downloaded sources can appear later.
+pub fn unmatched_paths<'a>(rules: &'a [CompileRule], root: &Path) -> Vec<&'a str> {
+    rules
+        .iter()
+        .filter(|rule| rule.scope.as_os_str().is_empty())
+        .map(|rule| rule.path.0.as_str())
+        .filter(|path| !path.contains(['*', '?', '[']))
+        .filter(|path| {
+            ![crate::layout::BUILD_DIR, MANAGED_SOURCES]
+                .iter()
+                .any(|dir| Path::new(path).starts_with(dir))
+        })
+        .filter(|path| !root.join(path).exists())
+        .collect()
+}
+
 pub fn compile_options<'a>(
     rules: &'a [CompileRule],
     source: &Path,
@@ -310,7 +330,17 @@ fn read_file<T: Default + DeserializeOwned>(path: &Path) -> Result<T, String> {
     let mut text = String::new();
     file.read_to_string(&mut text)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    toml::from_str(&text).map_err(|error| format!("invalid {}: {error}", path.display()))
+    toml::from_str(&text).map_err(|error| {
+        let message = error.to_string();
+        let help = if message.contains("invalid type: map, expected a sequence") {
+            "\nWrite the name in double brackets, such as [[compile]]. Repeat it for each entry."
+        } else if message.contains("expected a sequence") {
+            "\nWrite a list in square brackets, such as [\"first\", \"second\"]."
+        } else {
+            ""
+        };
+        format!("invalid {}: {}{help}", path.display(), message.trim_end())
+    })
 }
 
 fn validate_sources(
