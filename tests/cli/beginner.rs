@@ -602,3 +602,66 @@ fn headers_outside_the_libraries_are_explained() {
         "{message}"
     );
 }
+
+#[test]
+fn a_full_disk_is_explained_and_new_projects_can_be_repeated() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("full-disk");
+    fs::create_dir(&p.dir).unwrap();
+    // Every write to a file fails, without filling a real disk.
+    let limited = |args: &str| {
+        let out = Command::new("sh")
+            .args([
+                "-c",
+                &format!("trap '' XFSZ; ulimit -f 0; exec \"$0\" {args}"),
+            ])
+            .arg(easypp())
+            .current_dir(&p.dir)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(text(&out).contains("cannot write"), "{}", text(&out));
+    };
+    limited("new app");
+    assert!(!p.exists("app"));
+    p.ok(&["new", "app"]);
+
+    p.write("notes.txt", "mine");
+    limited("new .");
+    assert!(p.exists("notes.txt") && !p.exists("src"));
+    p.ok(&["new", "."]);
+
+    p.write(
+        "tools/full",
+        "#!/bin/sh\n\
+         case \" $* \" in *\" $FULL \"*)\n\
+         [ -z \"$DEBUGINFOD_URLS\" ] || echo 'would download debug files' >&2\n\
+         echo 'fatal error: error in backend: IO failure on output stream: No space left on device' >&2\n\
+         echo 'PLEASE submit a bug report' >&2\n\
+         exit 1;; esac\n\
+         exec c++ \"$@\"\n",
+    );
+    let compiler = p.dir.join("tools/full");
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
+    for (step, failing) in [("compile", "-c"), ("link", "build/release/bin/hello")] {
+        let out = text(
+            &Command::new(easypp())
+                .args(["build", "--release"])
+                .current_dir(&p.dir)
+                .env("CXX", &compiler)
+                .env("FULL", failing)
+                .env("CCACHE_DISABLE", "1")
+                .env("DEBUGINFOD_URLS", "https://debuginfod.invalid")
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(
+            out.matches("help: there is no space left").count(),
+            1,
+            "{step}: {out}"
+        );
+        assert!(!out.contains("would download"), "{step}: {out}");
+        assert!(!out.contains("help: easypp inferred"), "{step}: {out}");
+    }
+}

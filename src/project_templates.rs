@@ -38,7 +38,12 @@ pub fn new_project(dir: &Path) -> Result<(), String> {
         }
         Err(error) => return Err(format!("cannot create {}: {error}", dir.display())),
     }
-    write_layout(dir)
+    write_layout(dir).inspect_err(|_| discard(dir))
+}
+
+/// Removes a folder this command has just created, so that it can be repeated.
+pub(crate) fn discard(created: &Path) {
+    let _ = std::fs::remove_dir_all(created);
 }
 
 /// Adds the standard layout to an existing folder that has no `src/` yet.
@@ -52,7 +57,7 @@ pub fn init(dir: &Path) -> Result<(), String> {
         }
         Err(error) => return Err(format!("cannot create src/: {error}")),
     }
-    write_layout(dir)
+    write_layout(dir).inspect_err(|_| discard(&dir.join("src")))
 }
 
 fn write_layout(dir: &Path) -> Result<(), String> {

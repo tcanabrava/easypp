@@ -206,6 +206,10 @@ fn create_from(root: &Path, parts: &[&str; 3], destination: &Path) -> Result<(),
 
     generated::create_directory(destination)
         .map_err(|e| format!("cannot create {}: {e}", destination.display()))?;
+    write_files(destination, files).inspect_err(|_| project_templates::discard(destination))
+}
+
+fn write_files(destination: &Path, files: BTreeMap<PathBuf, CatalogFile>) -> Result<(), String> {
     for (relative, file) in files {
         let path = destination.join(relative);
         generated::ensure_directory(path.parent().unwrap_or(destination))

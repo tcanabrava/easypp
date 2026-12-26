@@ -14,8 +14,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Clang asks for a bug report when it runs out of space, and hides the reason
+/// above a stack trace.
+pub fn no_space(output: &str) -> Option<String> {
+    ["No space left on device", "Disk quota exceeded"]
+        .iter()
+        .any(|error| output.contains(error))
+        .then(|| {
+            "there is no space left on the disk, in your quota or in the temporary folder. \
+             This is not a mistake in your code. Free some space and build again."
+                .into()
+        })
+}
+
 /// Help for `fatal error: 'x' file not found`.
 pub fn compile(project: &Project, opts: &Options, output: &str) -> Vec<String> {
+    if let Some(help) = no_space(output) {
+        return vec![help];
+    }
     let missing: BTreeMap<String, bool> = output
         .lines()
         .filter_map(|line| {
