@@ -339,6 +339,7 @@ pub enum PackageFormat {
     Spack,
 }
 
+#[cfg(target_os = "linux")]
 impl PackageFormat {
     pub fn is_recipe(self) -> bool {
         matches!(self, Self::Easybuild | Self::Spack)
