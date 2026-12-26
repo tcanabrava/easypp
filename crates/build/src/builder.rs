@@ -899,14 +899,11 @@ pub fn run_step(
     )?;
     print_diagnostics(&out, false);
     if !out.status.success() {
-        if let Step::Link(Some((project, build))) = step {
-            for hint in hints::link(
-                project,
-                build,
-                opts.shared,
-                &String::from_utf8_lossy(&out.stderr),
-                opts.verbose,
-            ) {
+        let errors = String::from_utf8_lossy(&out.stderr);
+        if let Some(help) = hints::no_space(&errors) {
+            ui::help(&help);
+        } else if let Step::Link(Some((project, build))) = step {
+            for hint in hints::link(project, build, opts.shared, &errors, opts.verbose) {
                 ui::help(&hint);
             }
         }
@@ -962,6 +959,9 @@ fn run_command(
     let cache_driver = compiler_path.as_deref().and_then(|path| path.file_name());
     let run = |mut command: Command| {
         command.args(&cmd[1..]);
+        // A crashing Clang runs llvm-symbolizer, which would download debug
+        // files for the compiler itself and can hold the build for a minute.
+        command.env_remove("DEBUGINFOD_URLS");
         if compiling && ui::color() && matches!(compiler.to_str(), Some("clang" | "clang++")) {
             command.arg("-fcolor-diagnostics");
         }

@@ -297,6 +297,13 @@ for stable behavior.
   project, so a project with its own `include/util.hpp` used the header and linked
   draco. Relative folders in package files now count only below a relative search path.
   [Regression](tests/cli/libraries.rs).
+- [x] **MEDIUM · Full disk or quota.** Commands ran in a private 64 MB filesystem with
+  different amounts of free space. Every build recovered once space was free, also after
+  source changes. When Clang ran out of space it asked for a bug report, and easypp only
+  said to fix the errors. It now explains that the disk is full. The crashing Clang also
+  downloaded debug files, which took 43 seconds on Arch; compiler and linker commands no
+  longer do that. A failed `easypp new` left a folder that blocked the next attempt; it
+  is now removed. [Regression](tests/cli/beginner.rs).
 - [x] **LOW · Configuration and dependency mistakes.** About 50 mistakes with `easypp.conf`,
   dependencies, tests and copied or damaged build folders were tried. Easypp now warns
   about a `[[compile]]` path that does not exist, and explains `[compile]`, a missing
