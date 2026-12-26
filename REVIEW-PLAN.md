@@ -360,6 +360,13 @@ for stable behavior.
 - [x] **CI reliability.** The [catalog harness](tests/cli/examples.rs) checks
   optional prerequisites before execution. Compiler and test errors containing
   dependency-like messages fail the suite. Linux missing-tool checks ran locally.
+- [x] **macOS and Windows lints.** `PackageFormat::is_recipe` is only used on Linux, so
+  Clippy rejected it as unused elsewhere. The native jobs stopped there from December 25
+  and ran no tests (run 51921498246). It is now Linux-only. Clippy passes for
+  `aarch64-apple-darwin` and `x86_64-pc-windows-gnu`, checked from Linux. The eight
+  native tests and eight folder installation tests of the Windows GNU build pass under
+  Wine 11.23 with GCC 16.2, and a compiler behind a junction causes no extra rebuilds.
+  Real Windows, the MSVC build and macOS still have to pass in CI.
 - [x] **Incremental builds.** Compared clean, edited and repeated builds with
   GCC and Clang. Covered compiler wrappers, response files, header shadowing,
   SDK directory replacement, indirect and dangling links, and library searches
