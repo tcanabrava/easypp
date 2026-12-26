@@ -93,33 +93,16 @@ impl Discovery<'_> {
         dirs
     }
 
-    /// Autoconf and Meson projects each have a config.h of their own. One that
-    /// a package happens to install says nothing about this project.
-    fn has_package_for(&self, include: &str) -> bool {
-        include != PRIVATE_CONFIG && self.system.resolve(include).is_some()
-    }
-
-    /// The folder of the component that has a header its file names without that
-    /// folder: `<config.h>`, as Autotools and Meson projects write it, or a
-    /// generated file that includes the header it was made from. Installed
-    /// packages come first, as their headers do for the compiler.
-    fn component_dir_with(
+    /// Find a component header and its include directory. Only check for
+    /// higher-priority system providers if a local candidate actually exists.
+    fn component_header(
         &self,
         entry: &Path,
         file: &Path,
         source: &Path,
         include: &str,
         search_here: bool,
-    ) -> Option<PathBuf> {
-        let generated = search_here
-            && self
-                .generated
-                .include_dir(entry)
-                .is_some_and(|dir| source.starts_with(dir));
-        if self.system.has_compiler_header(include) || (!generated && self.has_package_for(include))
-        {
-            return None;
-        }
+    ) -> Option<(PathBuf, PathBuf)> {
         let root = if entry.is_dir() {
             entry
         } else {
@@ -129,13 +112,24 @@ impl Discovery<'_> {
             .strip_prefix(&self.canonical_root)
             .unwrap_or(source)
             .parent()?;
-        [beside, root]
-            .into_iter()
-            .find(|dir| {
-                let header = dir.join(include);
-                header.is_file() && canonical(&header) != file
-            })
-            .map(Path::to_owned)
+        let (dir, header) = [beside, root].into_iter().find_map(|dir| {
+            let path = dir.join(include);
+            let header = path.is_file().then(|| canonical(&path))?;
+            (header != file).then_some((dir, header))
+        })?;
+        // A generated source can include its input. Autotools and Meson
+        // projects have their own config.h even if a package installs one.
+        let generated = search_here
+            && self
+                .generated
+                .include_dir(entry)
+                .is_some_and(|dir| source.starts_with(dir));
+        if self.system.has_compiler_header(include)
+            || (!generated && include != PRIVATE_CONFIG && self.system.resolve(include).is_some())
+        {
+            return None;
+        }
+        Some((dir.to_owned(), header))
     }
 
     /// Check reachable library headers for macro includes without expanding
@@ -189,7 +183,7 @@ impl Discovery<'_> {
         })
     }
 
-    fn file_includes(&self, canonical: &Path) -> Vec<String> {
+    pub(super) fn file_includes(&self, canonical: &Path) -> Vec<String> {
         self.index
             .borrow_mut()
             .includes(canonical, self.opts.platform())
@@ -341,9 +335,8 @@ impl Discovery<'_> {
                 let found = self
                     .resolve_include(&file, include, search_here, generated, &rule_dirs)
                     .or_else(|| {
-                        let dir =
-                            self.component_dir_with(entry, &file, source, include, search_here)?;
-                        let header = canonical(&dir.join(include));
+                        let (dir, header) =
+                            self.component_header(entry, &file, source, include, search_here)?;
                         let dirs = if search_here {
                             &mut scan.quote_dirs
                         } else {

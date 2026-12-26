@@ -6,7 +6,7 @@ use super::{
     shared_export_symbol,
 };
 use crate::builder;
-use easypp_core::source::{Lang, include_target};
+use easypp_core::source::{CUDA_RUNTIME_HEADERS, Lang, include_target};
 use easypp_core::{
     depfile, generated, inactive, layout::LIBS_DIR, options::Options, parallel, process, ui,
 };
@@ -57,21 +57,27 @@ impl Discovery<'_> {
         args
     }
 
-    pub(super) fn includes_cuda_runtime(&self) -> bool {
-        let mut index = self.index.borrow_mut();
-        self.inventory.values().flatten().any(|file| {
-            index
-                .includes(&canonical(file), self.opts.platform())
-                .iter()
-                .any(|token| {
-                    self.system.resolve(include_target(token).0) == Some(SysDep::CudaRuntime)
-                })
-        })
-    }
-
-    /// Headers of the wanted packages that only switched-off code of the
-    /// project includes, which would otherwise make these packages required.
-    pub(super) fn inactive_headers(&self, wanted: impl Fn(&SysDep) -> bool) -> BTreeSet<String> {
+    /// Exports need every active package. Native builds only need to
+    /// avoid requiring a toolkit for switched-off CUDA code.
+    pub(super) fn inactive_headers(&self, exports: bool) -> BTreeSet<String> {
+        let wanted = |header: &str| {
+            if exports {
+                self.system.resolve(header).is_some()
+            } else {
+                // An explicit pin can override even a CUDA runtime header.
+                CUDA_RUNTIME_HEADERS.contains(&header)
+                    && self.system.resolve(header) == Some(SysDep::CudaRuntime)
+            }
+        };
+        if !exports
+            && !self.inventory.values().flatten().any(|file| {
+                self.file_includes(&canonical(file))
+                    .iter()
+                    .any(|token| wanted(include_target(token).0))
+            })
+        {
+            return BTreeSet::new();
+        }
         let mut units = Vec::new();
         for (entry, files) in &self.inventory {
             let include_dirs: Vec<_> = std::iter::once(PathBuf::from(LIBS_DIR))
@@ -87,24 +93,19 @@ impl Discovery<'_> {
                 include_dirs: include_dirs.clone(),
             }));
         }
-        inactive::headers(
-            &units,
-            self.opts,
-            |header| self.system.resolve(header).is_some_and(|dep| wanted(&dep)),
-            |unit, headers| {
-                let packages = headers
-                    .iter()
-                    .filter_map(|header| self.system.resolve(header))
-                    .collect();
-                let library = self
-                    .library_dirs
-                    .iter()
-                    .find(|(_, (dir, _))| *dir == unit.component)
-                    .map(|(name, _)| name.as_str());
-                let flags = self.compile_flags(&unit.component, &packages, library);
-                self.source_flags(&unit.path, &flags)
-            },
-        )
+        inactive::headers(&units, self.opts, wanted, |unit, headers| {
+            let packages = headers
+                .iter()
+                .filter_map(|header| self.system.resolve(header))
+                .collect();
+            let library = self
+                .library_dirs
+                .iter()
+                .find(|(_, (dir, _))| *dir == unit.component)
+                .map(|(name, _)| name.as_str());
+            let flags = self.compile_flags(&unit.component, &packages, library);
+            self.source_flags(&unit.path, &flags)
+        })
     }
 
     /// One worker queue for all components that need compiler expansion.

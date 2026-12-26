@@ -606,16 +606,7 @@ fn discover(
         cache: cache.is_some().then(OnceCell::new),
         inactive: BTreeSet::new(),
     };
-    // An unused library only costs a link flag in a local build, but CUDA
-    // needs a toolkit that most machines do not have.
-    let inactive = if exports {
-        discovery.inactive_headers(|_| true)
-    } else if discovery.includes_cuda_runtime() {
-        discovery.inactive_headers(|dep| *dep == SysDep::CudaRuntime)
-    } else {
-        BTreeSet::new()
-    };
-    discovery.inactive = inactive;
+    discovery.inactive = discovery.inactive_headers(exports);
     for lib in libs.values_mut().filter(|lib| lib.third_party) {
         // Vendored example programs are not part of the library.
         lib.build.sources.retain(|s| !discovery.defines_main(s));

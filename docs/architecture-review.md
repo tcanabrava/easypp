@@ -76,19 +76,20 @@ boundaries and aim to make each decision once across consumers.
   binary packages build the selected programs and frozen builds skip planning.
   Keep [watch](../src/watch.rs) separate because it refreshes inputs on
   each edit. [Doctor](../src/doctor.rs) inspects sources without provisioning.
-- [ ] **HIGH · Header resolution.** [System](../crates/deps/src/system.rs)
-  and its submodules account for 3,050 production lines. Share provider
-  selection evidence between builds, explanations and HPC probes. Preserve
-  precedence, pinned packages, cache invalidation and separate usability
-  checks. Collect diagnostic candidates only on request. Test ambiguous
-  pkg-config and CMake providers and MPI installations. The initial fix
-  keeps unsupported Qt 5 matches visible in diagnostics without hiding the
-  selected CMake header. Further work remains on sharing the candidate scan.
+- [x] **HIGH · Header resolution.** [System](../crates/deps/src/system.rs)
+  streams package matches for builds and HPC probes. Explanations use the
+  same selection rules and keep alternatives for display. The selected
+  provider is cached for subsequent requests in the same scan. HPC still
+  verifies usability separately. CMake and pkg-config share the search for
+  nested SDK headers. [CUDA detection](../crates/build/src/project/include_probe.rs)
+  checks provider pins only for the two runtime header names.
 - [ ] **MEDIUM · Native and CMake builds.** Follow the existing shared
   [binding plan](../crates/deps/src/codegen/inputs.rs) for resource ownership
-  and source classification where the backends agree. Compare static and
-  shared Qt resource behavior in [export](../crates/packaging/src/export.rs)
-  and native builds. Keep CMake-specific commands in the exporter.
+  and source classification where the backends agree. The [native linker](../crates/build/src/builder.rs)
+  adds resource objects from static libraries to the program. The
+  [exporter](../crates/packaging/src/export.rs) handles named QML modules,
+  anonymous QML and QRC files, shaders and translations separately.
+  Check anonymous resources from shared libraries before combining rules.
 - [ ] **MEDIUM · Diagnostics.** Reuse known project inputs and compiler
   evidence in [hints](../crates/build/src/hints.rs). Check misleading hints
   as well as successful suggestions before expanding C++ heuristics.
@@ -106,9 +107,9 @@ boundaries and aim to make each decision once across consumers.
 ### Target discovery at `450ec20`
 
 The new regression first ran the wrong generator. The fix shares target
-discovery with test listing
-and reuses the plan if an HPC scan requests it early. The test checks a
-single planning pass, program precedence and fallback after exclusion.
+discovery with test listing and reuses the plan if an HPC scan requests
+it early. The test checks a single planning pass, program precedence
+and fallback after exclusion.
 A separate manual check launched a generated-only program from a subdirectory
 with a stub debugger, both with and without the HPC scan.
 
@@ -128,7 +129,7 @@ two fewer than the baseline. CLI and packaging removed 39 lines combined.
 Build, core and HPC added 37. The counter also passed a small fixture with
 a comment opener in a string, a block comment, and standalone and inline tests.
 
-### Command preparation and header resolution after `450ec20`
+### Command preparation and header resolution at `f0a1f8d`
 
 The counter measured **39,856 production lines**, down three in the CLI and
 two in dependencies since `450ec20`. Moving target selection out of
@@ -149,3 +150,34 @@ including the beginner walkthrough, and seven stable native host tests
 passed. The installed student and Conan smoke tests passed with a temporary
 installation and a fresh Conan cache. The full integration suite including
 ignored tests remains outstanding.
+
+### Header searches after `f0a1f8d`
+
+The counter measured **39,846 production lines**, down ten from `f0a1f8d`
+and 17 from the original baseline. The new and extended unit tests add 44
+lines to the separate embedded test count.
+
+In an isolated project, two pkg-config files provided the same header from
+versioned include folders. With `strace` on the CLI process, `info --explain`
+made six file status calls for those two paths at `f0a1f8d`, then two after
+the change. The output was byte-for-byte identical, including the winning
+version, header path and alternative. This measures file lookups in one
+fixture. It does not establish a general build speedup.
+
+The [provider tests](../crates/deps/src/system.rs) compare independent
+build and diagnostic lookups and check nested pkg-config and CMake folders.
+The [CUDA test](../tests/cli/cuda.rs) exercises each runtime header with the
+feature disabled and enabled on a compiler path without nvcc. In a separate
+manual check, `info --explain` selected a pinned pkg-config provider for
+`cuda_runtime_api.h` and the C program built and ran with its header.
+
+All 205 workspace unit tests passed in release mode, including the CLI
+binary, with zero ignored or filtered. The targeted run passed 150 CLI tests
+and seven native host tests on stable Rust. Formatting, release Clippy and
+the installed student and Conan smoke tests passed. This run reused the
+isolated Conan cache from the previous check.
+
+Two normally ignored [Qt tests](../tests/cli/desktop.rs) also passed
+with Qt 6.12.1. They cover resource regeneration and named QML libraries
+under static and shared linkage in native and exported CMake builds.
+The full integration suite including ignored tests remains outstanding.

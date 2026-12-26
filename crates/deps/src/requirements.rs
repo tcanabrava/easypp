@@ -38,14 +38,16 @@ pub fn for_project(
     let inactive = inactive_headers(root, &config, &dependencies, opts);
     let ProjectDependencies {
         mut headers,
-        uses_cuda,
+        mut uses_cuda,
         ..
     } = dependencies;
     headers.retain(|header| !inactive.contains(header));
-    let cuda_headers = headers.remove("cuda_runtime.h") | headers.remove("cuda_runtime_api.h");
+    for header in source::CUDA_RUNTIME_HEADERS {
+        uses_cuda |= headers.remove(header);
+    }
     headers.remove("");
     let mut requirements = Vec::new();
-    if cuda_headers || uses_cuda {
+    if uses_cuda {
         requirements.push(Requirement {
             probe: Probe::Executable("nvcc"),
             families: &["CUDA"],

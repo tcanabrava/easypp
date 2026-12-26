@@ -361,6 +361,7 @@ pub fn project_dependencies(
 }
 
 pub const MPI_PACKAGES: &[&str] = &["ompi-c", "ompi", "ompi-cxx", "mpich", "mpi"];
+pub const CUDA_RUNTIME_HEADERS: [&str; 2] = ["cuda_runtime.h", "cuda_runtime_api.h"];
 
 fn include_operand_end(prefix: &str, text: &str) -> Option<usize> {
     let end = match text.as_bytes().first()? {

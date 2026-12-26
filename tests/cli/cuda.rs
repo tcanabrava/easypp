@@ -281,13 +281,9 @@ file(GENERATE OUTPUT "options.txt" CONTENT "$<TARGET_GENEX_EVAL:p::device,$<TARG
 #[test]
 fn switched_off_cuda_code_needs_no_toolkit() {
     let project = Project::temporary("cuda-off");
-    project.write(
-        "src/bin/app.cpp",
-        "#ifdef HAVE_CUDA\n#include <cuda_runtime.h>\n#endif\nint main() { return 0; }\n",
-    );
     // The PATH has the compiler and linker, but no nvcc.
     let tools = project.dir.join("tools");
-    fs::create_dir(&tools).unwrap();
+    fs::create_dir_all(&tools).unwrap();
     for name in [
         "cc", "c++", "gcc", "g++", "clang", "clang++", "ar", "ld", "as",
     ] {
@@ -306,18 +302,25 @@ fn switched_off_cuda_code_needs_no_toolkit() {
             .output()
             .unwrap()
     };
-    let out = build();
-    assert!(out.status.success(), "{}", text(&out));
+    for header in ["cuda_runtime.h", "cuda_runtime_api.h"] {
+        project.write(
+            "src/bin/app.cpp",
+            &format!("#ifdef HAVE_CUDA\n#include <{header}>\n#endif\nint main() {{ return 0; }}\n"),
+        );
+        let out = build();
+        assert!(out.status.success(), "{header}: {}", text(&out));
 
-    project.write(
-        "easypp.conf",
-        "[[compile]]\npath = 'src/bin'\nflags = ['-DHAVE_CUDA']\n",
-    );
-    let out = build();
-    assert!(!out.status.success(), "{}", text(&out));
-    assert!(
-        text(&out).contains("CUDA sources require nvcc"),
-        "{}",
-        text(&out)
-    );
+        project.write(
+            "easypp.conf",
+            "[[compile]]\npath = 'src/bin'\nflags = ['-DHAVE_CUDA']\n",
+        );
+        let out = build();
+        assert!(!out.status.success(), "{header}");
+        assert!(
+            text(&out).contains("CUDA sources require nvcc"),
+            "{header}: {}",
+            text(&out)
+        );
+        project.remove("easypp.conf");
+    }
 }

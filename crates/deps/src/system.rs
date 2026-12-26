@@ -28,7 +28,7 @@ use self::header_names::{
 
 use easypp_core::{
     cross,
-    source::{Lang, OPENMP_PRAGMA},
+    source::{CUDA_RUNTIME_HEADERS, Lang, OPENMP_PRAGMA},
     toolchain, ui,
 };
 use std::cell::{OnceCell, RefCell};
@@ -425,11 +425,7 @@ impl System {
         if let Some(hit) = self.resolved.borrow().get(include) {
             return hit.clone();
         }
-        let (dep, _) = self.lookup(include);
-        self.resolved
-            .borrow_mut()
-            .insert(include.to_string(), dep.clone());
-        dep
+        self.lookup(include, None).0
     }
 
     /// Direct linker names for an inferred header provider. Explicit pins and
@@ -600,17 +596,12 @@ impl System {
 
     /// Describe the same resolution rule used by a build.
     pub fn explain_header(&self, include: &str) -> HeaderResolution {
-        let (provider, rule) = self.lookup(include);
+        let mut matches = Vec::new();
+        let (provider, rule) = self.lookup(include, Some(&mut matches));
         let selected = match &provider {
             Some(SysDep::Pkg(name) | SysDep::CMake { target: name, .. }) => Some(name.as_str()),
             _ => None,
         };
-        let mut matches: Vec<_> = header_matches(&self.snapshot.packages, include).collect();
-        // Unsupported packages are listed for diagnostics but cannot win
-        // the lookup or prevent it from considering CMake targets.
-        if !matches.iter().any(|(package, _)| package.supported()) {
-            matches.extend(header_matches(&self.cmake, include));
-        }
         matches.sort_by(|a, b| compare_header_matches(include, a, b));
         let provider_header = provider
             .as_ref()
@@ -646,18 +637,39 @@ impl System {
         }
     }
 
-    fn lookup(&self, include: &str) -> (Option<SysDep>, &'static str) {
-        let found = self.find_provider(include);
+    /// Stream matches for builds and HPC probes. Only explanations need
+    /// the alternatives, including packages excluded from selection.
+    fn lookup<'a>(
+        &'a self,
+        include: &'a str,
+        alternatives: Option<&mut Vec<HeaderMatch<'a>>>,
+    ) -> (Option<SysDep>, &'static str) {
+        let packages = header_matches(&self.snapshot.packages, include);
+        let targets = header_matches(&self.cmake, include);
+        let mut found = if let Some(matches) = alternatives {
+            matches.extend(packages);
+            let count = matches.len();
+            if !matches.iter().any(|(package, _)| package.supported()) {
+                matches.extend(targets);
+            }
+            let (packages, targets) = matches.split_at(count);
+            self.find_provider(include, packages.iter().copied(), targets.iter().copied())
+        } else {
+            self.find_provider(include, packages, targets)
+        };
         if let Some(SysDep::Pkg(name)) = &found.0
             && pinned_provider(include).is_none()
-            && self.compiler_header_dir(include).is_some()
+            && self.has_compiler_header(include)
             && self.links_startup_code(name)
         {
-            return (
+            found = (
                 None,
                 "header is in compiler search paths; its package links only standalone tools",
             );
         }
+        self.resolved
+            .borrow_mut()
+            .insert(include.to_owned(), found.0.clone());
         found
     }
 
@@ -709,7 +721,12 @@ impl System {
         })
     }
 
-    fn find_provider(&self, include: &str) -> (Option<SysDep>, &'static str) {
+    fn find_provider<'a>(
+        &self,
+        include: &str,
+        packages: impl Iterator<Item = HeaderMatch<'a>>,
+        targets: impl Iterator<Item = HeaderMatch<'a>>,
+    ) -> (Option<SysDep>, &'static str) {
         if let Some(name) = pinned_provider(include) {
             return (
                 self.named_provider(name),
@@ -731,7 +748,7 @@ impl System {
         {
             return (Some(dep), "MPI package precedence");
         }
-        if matches!(include, "cuda_runtime.h" | "cuda_runtime_api.h") {
+        if CUDA_RUNTIME_HEADERS.contains(&include) {
             return (Some(SysDep::CudaRuntime), "CUDA runtime header");
         }
         // <omp.h> ships with the compiler, so it would otherwise count as a built-in.
@@ -873,7 +890,7 @@ impl System {
             if provider.is_some() {
                 return (provider, named_rule);
             }
-            if let Some((rest, matches)) = self.cmake_folder(include, dir) {
+            if let Some((rest, matches)) = nested_headers(folders(&self.cmake), include, dir) {
                 return cmake_provider(
                     &rest,
                     matches,
@@ -899,7 +916,7 @@ impl System {
         // SDL), then a package named for the include prefix when SDKs
         // share a directory, then the fewest folders, then the shortest
         // name (gtk4 over gtk4-x11, which share gtk-4.0).
-        let provider = header_matches(&self.snapshot.packages, include)
+        let provider = packages
             .filter(|(package, _)| package.supported())
             .min_by(|a, b| compare_header_matches(include, a, b));
         if let Some((package, dir)) = provider {
@@ -915,7 +932,7 @@ impl System {
             );
         }
         // Then the libraries that only describe themselves to CMake.
-        let targets: Vec<_> = header_matches(&self.cmake, include).collect();
+        let targets: Vec<_> = targets.collect();
         if targets.is_empty() {
             return (
                 None,
@@ -929,30 +946,12 @@ impl System {
         )
     }
 
-    /// Targets whose own include folder, below a folder the compiler searches,
-    /// holds the header. The header is returned relative to that folder.
-    fn cmake_folder(
-        &self,
-        include: &str,
-        include_dir: &Path,
-    ) -> Option<(String, Vec<(&Package, &Path)>)> {
-        let path = include_dir.join(include);
-        let holds = |dir: &Path| dir.starts_with(include_dir) && path.starts_with(dir);
-        let mut matches: Vec<_> = folders(&self.cmake).filter(|(_, dir)| holds(dir)).collect();
-        let deepest = matches
-            .iter()
-            .map(|(_, dir)| *dir)
-            .max_by_key(|dir| dir.components().count())?;
-        matches.retain(|(_, dir)| *dir == deepest);
-        Some((path.strip_prefix(deepest).ok()?.to_str()?.into(), matches))
-    }
-
     /// Choose the target for a header, or explain why none can be chosen.
     /// Linking the wrong one would fail later with a less useful message.
     fn select_target(
         &self,
         include: &str,
-        mut matches: Vec<(&Package, &Path)>,
+        mut matches: Vec<HeaderMatch<'_>>,
     ) -> Result<SysDep, String> {
         let unusable = |name: &str, reason: &str| {
             format!(
@@ -1357,35 +1356,13 @@ impl System {
     /// The package whose own include folder holds the header, as mysqlclient's
     /// /usr/include/mysql does for <mysql/mysql.h>.
     fn package_with_folder(&self, include: &str, include_dir: &Path) -> Option<SysDep> {
-        let path = include_dir.join(include);
-        let folders = |package: &'_ Package| {
-            package
-                .include_dirs
-                .iter()
-                .filter(|dir| dir.as_path() != include_dir && dir.starts_with(include_dir))
-                .filter(|dir| path.starts_with(dir))
-                .max_by_key(|dir| dir.components().count())
-                .cloned()
-        };
-        let matches: Vec<_> = self
-            .snapshot
-            .packages
-            .iter()
-            .filter(|package| !package.declared_libraries.is_empty())
-            .filter(|package| package.supported())
-            .filter_map(|package| Some((package, folders(package)?)))
-            .collect();
-        let deepest = matches
-            .iter()
-            .map(|(_, dir)| dir)
-            .max_by_key(|dir| dir.components().count())?;
-        let rest = path.strip_prefix(deepest).ok()?.to_str()?;
+        let eligible = folders(&self.snapshot.packages).filter(|(package, dir)| {
+            *dir != include_dir && package.supported() && !package.declared_libraries.is_empty()
+        });
+        let (rest, matches) = nested_headers(eligible, include, include_dir)?;
         matches
-            .iter()
-            .filter(|(_, dir)| dir == deepest)
-            .min_by(|(a, x), (b, y)| {
-                compare_header_matches(rest, &(*a, x.as_path()), &(*b, y.as_path()))
-            })
+            .into_iter()
+            .min_by(|a, b| compare_header_matches(&rest, a, b))
             .map(|(package, _)| SysDep::Pkg(package.name.clone()))
     }
 
@@ -1778,8 +1755,28 @@ impl System {
     }
 }
 
-/// Rank matches by path depth, include version, GTK variant and package specificity.
-fn folders(packages: &[Package]) -> impl Iterator<Item = (&Package, &Path)> {
+type HeaderMatch<'a> = (&'a Package, &'a Path);
+
+/// Keep the deepest matching SDK folder and rank providers relative to it.
+/// The compiler already found the header, so there is no need to reopen it.
+fn nested_headers<'a>(
+    folders: impl Iterator<Item = HeaderMatch<'a>>,
+    include: &str,
+    include_dir: &Path,
+) -> Option<(String, Vec<HeaderMatch<'a>>)> {
+    let path = include_dir.join(include);
+    let mut matches: Vec<_> = folders
+        .filter(|(_, dir)| dir.starts_with(include_dir) && path.starts_with(dir))
+        .collect();
+    let deepest = matches
+        .iter()
+        .map(|(_, dir)| *dir)
+        .max_by_key(|dir| dir.components().count())?;
+    matches.retain(|(_, dir)| *dir == deepest);
+    Some((path.strip_prefix(deepest).ok()?.to_str()?.into(), matches))
+}
+
+fn folders(packages: &[Package]) -> impl Iterator<Item = HeaderMatch<'_>> {
     packages.iter().flat_map(|package| {
         let dirs = package.include_dirs.iter();
         dirs.map(move |dir| (package, dir.as_path()))
@@ -1789,7 +1786,7 @@ fn folders(packages: &[Package]) -> impl Iterator<Item = (&Package, &Path)> {
 fn header_matches<'a>(
     packages: &'a [Package],
     include: &'a str,
-) -> impl Iterator<Item = (&'a Package, &'a Path)> + 'a {
+) -> impl Iterator<Item = HeaderMatch<'a>> + 'a {
     folders(packages).filter(move |(_, dir)| dir.join(include).is_file())
 }
 
@@ -2381,9 +2378,51 @@ mod tests {
             ..Default::default()
         }
         .into_system();
+        let fresh = system.snapshot().clone().into_system();
+        let explanation = fresh.explain_header("foo/foo.h");
+        assert_eq!(
+            explanation.provider_header,
+            Some(root.join("foo-4.0/foo/foo.h"))
+        );
+        assert_eq!(explanation.other_packages.len(), 1);
+        assert_eq!(explanation.other_packages[0].name, "foo-3.0");
+        assert_eq!(fresh.answers().0["foo/foo.h"], explanation.provider);
+        assert_eq!(explanation.provider, system.resolve("foo/foo.h"));
         assert_eq!(
             system.resolve("foo/foo.h"),
             Some(SysDep::Pkg("foo-4.0".into()))
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn nested_sdk_headers_prefer_the_deepest_eligible_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let header = "sdk/detail/feature.h";
+        fs::create_dir_all(root.join("sdk/detail")).unwrap();
+        fs::write(root.join(header), "").unwrap();
+        let mut snapshot = packages(root, ["outer", "inner"]);
+        for (package, folder) in snapshot.packages.iter_mut().zip(["sdk", "sdk/detail"]) {
+            let dir = root.join(folder);
+            package.include_dirs = vec![dir.clone()];
+            package.declared_libraries.push(package.name.clone());
+            snapshot.cmake_targets.insert(
+                package.name.clone(),
+                crate::cmake::Target {
+                    package: package.name.clone(),
+                    includes: vec![dir.to_str().unwrap().into()],
+                    ..Default::default()
+                },
+            );
+        }
+        let resolve = |snapshot: &Snapshot| snapshot.clone().into_system().resolve(header);
+        assert_eq!(resolve(&snapshot), Some(SysDep::Pkg("inner".into())));
+        snapshot.packages[1].declared_libraries.clear();
+        assert_eq!(resolve(&snapshot), Some(SysDep::Pkg("outer".into())));
+        snapshot.packages.clear();
+        assert!(
+            matches!(resolve(&snapshot), Some(SysDep::CMake { target, .. }) if target == "inner")
         );
     }
 
@@ -2758,7 +2797,10 @@ mod tests {
         legacy.packages[0].name = "Qt5Legacy".into();
         let legacy = legacy.into_system();
         let explanation = legacy.explain_header("both.h");
-        assert_eq!(explanation.provider, legacy.resolve("both.h"));
+        assert_eq!(
+            explanation.provider,
+            legacy.snapshot().clone().into_system().resolve("both.h")
+        );
         assert_eq!(explanation.provider.unwrap().label(), "One::One");
         assert_eq!(
             explanation.provider_header,
