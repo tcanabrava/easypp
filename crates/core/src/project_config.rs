@@ -290,6 +290,53 @@ pub fn unmatched_paths<'a>(rules: &'a [CompileRule], root: &Path) -> Vec<&'a str
         .collect()
 }
 
+/// Advice for flags that look like several in one string: the compiler gets
+/// `"-DA -DB"` or `"-I include"` as one argument. Spaces in a value are fine.
+pub fn joined_flags(rules: &[CompileRule]) -> Vec<String> {
+    let flags = rules
+        .iter()
+        .filter(|rule| !rule.scope.starts_with(layout::THIRDPARTY_DIR))
+        .flat_map(|rule| rule.flags.iter().map(move |flag| (rule, flag)));
+    flags
+        .filter(|(_, flag)| flag.starts_with('-') && !flag.contains(['"', '\'']))
+        .filter_map(|(rule, flag)| {
+            let parts: Vec<_> = flag.split_whitespace().collect();
+            let several = parts.iter().skip(1).any(|part| {
+                let name = part.trim_start_matches('-');
+                name != *part && name.starts_with(|c: char| c.is_ascii_alphabetic())
+            });
+            // -I include, -D NAME
+            let apart = parts.len() > 1 && parts[0].len() == 2;
+            (several || apart).then(|| {
+                format!(
+                    "{}: {flag:?} is a single compiler argument. Write each part in its own quotes: flags = {parts:?}",
+                    rule.scope.join(FILE).display()
+                )
+            })
+        })
+        .collect()
+}
+
+/// A settings file with a name that easypp does not read: easypp.toml,
+/// Easypp.conf, or the easypp.conf.txt that Notepad saves.
+pub fn misnamed(root: &Path) -> Option<String> {
+    if root.join(FILE).exists() {
+        return None;
+    }
+    let found = layout::sorted_entries(root).into_iter().find(|path| {
+        path.is_file()
+            && path.file_name().is_some_and(|name| {
+                ["easypp.toml", FILE, "easypp.conf.txt"]
+                    .iter()
+                    .any(|wrong| name.eq_ignore_ascii_case(wrong))
+            })
+    })?;
+    Some(format!(
+        "{} is not used. Rename it to {FILE}",
+        Path::new(found.file_name()?).display()
+    ))
+}
+
 pub fn compile_options<'a>(
     rules: &'a [CompileRule],
     source: &Path,

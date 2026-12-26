@@ -123,6 +123,41 @@ fn header_edit_rebuilds_only_its_users() {
 }
 
 #[test]
+fn copying_an_older_file_over_an_input_rebuilds_its_users() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir_all(root.join("src/bin")).unwrap();
+    fs::create_dir_all(root.join("src/libs/value")).unwrap();
+    let source = root.join("src/bin/app.c");
+    let header = root.join("src/libs/value/value.h");
+    let program = |text: &str| {
+        format!(
+            "#include \"value/value.h\"\n#include <stdio.h>\n\
+             int main(void) {{ printf(\"{text} %d\\n\", VALUE); return 0; }}\n"
+        )
+    };
+    fs::write(&source, program("one")).unwrap();
+    fs::write(&header, "#define VALUE 1\n").unwrap();
+    // Copies keep the time of the original on Windows.
+    let older = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let replace = |path: &Path, text: &str| {
+        fs::write(path, text).unwrap();
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(older).unwrap();
+    };
+    let (out, _) = run(root, &["run", "--release"], true);
+    assert!(out.contains("one 1"), "{out}");
+    replace(&header, "#define VALUE 2\n");
+    let (out, _) = run(root, &["run", "--release"], true);
+    assert!(out.contains("one 2"), "{out}");
+    replace(&source, &program("two"));
+    let (out, _) = run(root, &["run", "--release"], true);
+    assert!(out.contains("two 2"), "{out}");
+    let (_, log) = run(root, &["build", "--release", "--explain"], true);
+    assert!(!log.contains("Compiling"), "{log}");
+}
+
+#[test]
 fn creates_builds_runs_tests_and_cleans_a_native_project() {
     let workspace = tempfile::tempdir().unwrap();
     run(workspace.path(), &["new", "native project"], true);
@@ -641,4 +676,88 @@ fn libraries_included_for_the_host_platform_are_linked() {
     );
     let (stdout, _) = run(root, &["run", "--release"], true);
     assert!(stdout.contains("plat 42"), "{stdout}");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_headers_link_the_library_with_their_functions() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir_all(root.join("src/bin")).unwrap();
+    for (name, source) in [
+        (
+            "net.c",
+            "#include <winsock2.h>\n#include <windows.h>\n#include <stdio.h>\n\
+             int main(void) {\n    WSADATA data;\n\
+             if (WSAStartup(MAKEWORD(2, 2), &data)) return 1;\n\
+             puts(\"ready\");\n    return WSACleanup();\n}\n",
+        ),
+        (
+            "draw.c",
+            "#include <windows.h>\n#include <wingdi.h>\n#include <mmsystem.h>\n\
+             int main(void) { return GetStockObject(BLACK_PEN) && timeGetTime() ? 0 : 1; }\n",
+        ),
+    ] {
+        fs::write(root.join("src/bin").join(name), source).unwrap();
+    }
+    assert!(
+        run(root, &["run", "net", "--release"], true)
+            .0
+            .contains("ready")
+    );
+    run(root, &["run", "draw", "--release"], true);
+    let (info, _) = run(root, &["info", "--release"], true);
+    for library in ["ws2_32", "gdi32", "winmm"] {
+        assert!(info.contains(library), "{info}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn crashes_fail_and_ctrl_c_waits_for_the_program() {
+    use std::os::windows::process::CommandExt;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir_all(root.join("src/bin")).unwrap();
+    // The exit code of an access violation, without an error reporting window.
+    fs::write(
+        root.join("src/bin/crash.c"),
+        "#include <stdlib.h>\nint main(void) { exit((int)0xC0000005); }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/bin/save.c"),
+        r#"#include <stdio.h>
+#include <windows.h>
+static volatile LONG stop;
+static BOOL WINAPI finish(DWORD event) { stop = event == CTRL_C_EVENT; return TRUE; }
+int main(void) {
+    SetConsoleCtrlHandler(NULL, FALSE);
+    SetConsoleCtrlHandler(finish, TRUE);
+    if (!GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0)) return 2;
+    for (int i = 0; i < 100 && !stop; i++) Sleep(100);
+    Sleep(500);
+    puts(stop ? "saved" : "no event");
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let (_, stderr) = run(root, &["run", "crash", "--release"], false);
+    assert!(stderr.contains("crash.exe crashed"), "{stderr}");
+    assert!(stderr.contains("0xc0000005"), "{stderr}");
+
+    // The event reaches every process of the console, so use a separate one.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = Command::new(env!("CARGO_BIN_EXE_easypp"))
+        .current_dir(root)
+        .args(["run", "save", "--release"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "saved");
+    let stages = fs::read_dir(root.join(".easypp-runtime")).unwrap().count();
+    assert_eq!(stages, 1, "only .gitignore remains");
 }

@@ -4,8 +4,8 @@ mod board;
 pub use board::{Board, Origin, Output, Run, Startup, Toolchain};
 use easypp_build::{builder, project::Project};
 use easypp_core::{
-    depfile, generated, layout::LIBS_DIR, options::Options, process, project_config, source::Lang,
-    ui,
+    depfile, foreground, generated, layout::LIBS_DIR, options::Options, process, project_config,
+    source::Lang, ui,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -88,9 +88,8 @@ pub fn run(project: &Project, opts: &mut Options) -> Result<ExitCode, String> {
     let program = command.get_program().to_string_lossy().into_owned();
     opts.release_project();
     ui::status("Running", &image.display().to_string());
-    let status = command
-        .status()
-        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    let status =
+        foreground::status(&mut command).map_err(|e| format!("cannot run {program}: {e}"))?;
     Ok(process::exit_code(status))
 }
 

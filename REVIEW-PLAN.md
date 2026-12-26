@@ -297,6 +297,50 @@ for stable behavior.
   project, so a project with its own `include/util.hpp` used the header and linked
   draco. Relative folders in package files now count only below a relative search path.
   [Regression](tests/cli/libraries.rs).
+- [x] **HIGH · Ctrl+C while a program runs.** Easypp ended at once instead of waiting.
+  In `easypp debug`, Ctrl+C closed the session and left the debugged program running.
+  With `easypp run`, a program that saves its work was cut off from the terminal, and a
+  copy of the project's programs stayed in `.easypp-runtime` each time. Easypp now waits
+  for the program, passes on a signal sent only to easypp, and removes leftovers of
+  killed runs after a day. Checked in a real terminal, including LLDB.
+  [Regression](tests/cli/writers.rs).
+  Windows waits for the program too. [Native test](tests/native_host.rs), run under Wine.
+- [x] **HIGH · Crashes reported as success on Windows.** A crash there has a negative exit
+  code, which `easypp run` turned into 0 without a message. It now fails and names the
+  program and code. `easypp test` was not affected. [Native test](tests/native_host.rs).
+- [x] **HIGH · Older copies ignored on Windows.** Copying an older version over a source or
+  header keeps the older time there, as Explorer and `copy` do. Easypp compared only times,
+  reported success and ran the old program. It now also compares the creation time and
+  size. [Native test](tests/native_host.rs).
+- [x] **MEDIUM · Windows libraries.** A program with `<winsock2.h>`, `<wingdi.h>`,
+  `<mmsystem.h>` or many other MinGW headers did not link, and nothing in `easypp.conf`
+  could add the library. Easypp now selects the import library that exports the functions
+  of the header, without a table. The rule was tried on all 1601 headers of WinLibs
+  GCC 16.2. A program that includes only `<windows.h>` still needs the header of the
+  library, and the error says so. [Unit tests](crates/deps/src/system/exports.rs),
+  [native test](tests/native_host.rs).
+- [x] **LOW · Help for Windows mistakes.** A program without `main()` was explained as a
+  missing `WinMain`, sources that PowerShell saved as UTF-16 got a page of errors, and
+  `easypp test` printed crashes as negative numbers.
+- [ ] **INFO · Windows beginner sweep, Wine only.** About 55 small projects with typical
+  mistakes, spaces and accents in folders, CRLF, BOM, read-only files, several builds at
+  once and a rebuild while the program runs. Open, because Wine cannot tell: sources with
+  accents in their *file* name fail there in GNU as, and an include in another case
+  (`"Util/util.hpp"`) selects no library. Repeat both on real Windows. Paths of more than
+  260 characters build, but the program cannot start and the message does not say why.
+- [x] **LOW · Settings without effect.** `easypp.toml` and `easypp.conf.txt` were ignored
+  silently, and `flags = ["-DA -DB"]` reached the compiler as one argument. Easypp now
+  warns and shows the correction. [Regression](tests/cli/beginner.rs).
+- [x] **INFO · Upgrading easypp.** Eleven examples and a mixed project built by `dc99ac7`
+  (23 December) were built and tested with the current version on the same folders and
+  caches, then built with the old version and the new one again. Each switch rebuilt
+  everything once, and a later build found nothing to do. With header units, one source
+  compiles a second time, as after any full rebuild there. The mixed project was also
+  edited between versions, in Debug, Release and with shared libraries, and always ran
+  the current code. The upgrade smoke test passed.
+- [x] **INFO · Interrupted builds.** Ctrl+C, a closed terminal, `SIGTERM` and `SIGKILL` at
+  different moments never damaged a build. If only easypp is killed, running compilers
+  finish first and keep the project lock, so the next build waits for them.
 - [x] **MEDIUM · Full disk or quota.** Commands ran in a private 64 MB filesystem with
   different amounts of free space. Every build recovered once space was free, also after
   source changes. When Clang ran out of space it asked for a bug report, and easypp only

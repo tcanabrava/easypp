@@ -32,6 +32,11 @@ pub fn compile(project: &Project, opts: &Options, output: &str) -> Vec<String> {
     if let Some(help) = no_space(output) {
         return vec![help];
     }
+    if output.contains("null character")
+        && let Some(help) = utf16_file(&project.root)
+    {
+        return vec![help];
+    }
     let missing: BTreeMap<String, bool> = output
         .lines()
         .filter_map(|line| {
@@ -65,6 +70,44 @@ pub fn compile(project: &Project, opts: &Options, output: &str) -> Vec<String> {
                 )
         })
         .collect()
+}
+
+/// Windows PowerShell 5 writes UTF-16 with `>`. GCC reports each character.
+fn utf16_file(root: &Path) -> Option<String> {
+    let mut found = Vec::new();
+    for dir in [LIBS_DIR, BIN_DIR, TESTS_DIR] {
+        walk_all(&root.join(dir), |path, _| {
+            if (is_header(&path) || Lang::of(&path).is_some())
+                && fs::read(&path).is_ok_and(|data| {
+                    data.starts_with(b"\xff\xfe") || data.starts_with(b"\xfe\xff")
+                })
+            {
+                found.push(path);
+            }
+        });
+    }
+    let file = found.iter().min()?;
+    let file = file.strip_prefix(root).unwrap_or(file);
+    Some(format!(
+        "{} is saved as UTF-16, which the compiler cannot read. Save it as UTF-8 in your editor.",
+        file.display()
+    ))
+}
+
+/// The function of a DLL that GNU ld or LLD could not find.
+fn dll_function(symbol: &str) -> Option<&str> {
+    symbol
+        .strip_prefix("__imp_")
+        .or_else(|| symbol.strip_prefix("__declspec(dllimport) "))
+}
+
+/// The name in the source of a symbol that the linker reports. On Windows a
+/// program without main() lacks WinMain, and functions of a DLL have a prefix.
+fn source_name(symbol: &str) -> &str {
+    match dll_function(symbol).unwrap_or(symbol) {
+        "WinMain" | "wWinMain" => "main",
+        name => name,
+    }
 }
 
 fn without_color(line: &str) -> String {
@@ -311,10 +354,12 @@ pub fn link(
         .filter_map(|line| {
             let line = without_color(line);
             if let Some((_, rest)) = line.split_once("undefined reference to `") {
-                return rest.rsplit_once('\'').map(|(name, _)| name.to_owned());
+                return rest
+                    .rsplit_once('\'')
+                    .map(|(name, _)| source_name(name).to_owned());
             }
             line.split_once("undefined symbol: ")
-                .map(|(_, name)| name.trim().to_owned())
+                .map(|(_, name)| source_name(name.trim()).to_owned())
         })
         .collect();
     let duplicates = duplicate_symbols(output);
@@ -363,6 +408,16 @@ pub fn link(
     }
     if !without_library.is_empty() {
         hints.push(format!("Headers found without an inferred library: {}. These may be header-only or supplied by the compiler runtime.", summary(without_library)));
+    }
+    if ["`__imp_", "symbol: __imp_", "symbol: __declspec(dllimport)"]
+        .iter()
+        .any(|text| output.contains(text))
+    {
+        hints.push(
+            "A function of a Windows library is missing. Include the header that declares it \
+             directly, such as <wingdi.h>: <windows.h> stands for many libraries."
+                .into(),
+        );
     }
     if !build.libs.is_empty() {
         hints.push(format!(
@@ -869,6 +924,29 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn reads_the_names_of_windows_symbols() {
+        for (symbol, name) in [
+            ("WinMain", "main"),
+            ("__imp_TextOutA", "TextOutA"),
+            ("__declspec(dllimport) TextOutA", "TextOutA"),
+            ("util(int)", "util(int)"),
+        ] {
+            assert_eq!(source_name(symbol), name);
+        }
+    }
+
+    #[test]
+    fn names_a_source_saved_as_utf16() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(BIN_DIR)).unwrap();
+        fs::write(root.path().join("src/bin/ok.c"), "int main(void) {}\n").unwrap();
+        assert_eq!(utf16_file(root.path()), None);
+        fs::write(root.path().join("src/bin/wide.c"), b"\xff\xfei\0n\0t\0").unwrap();
+        let help = utf16_file(root.path()).unwrap();
+        assert!(help.contains("wide.c is saved as UTF-16"), "{help}");
     }
 
     #[test]

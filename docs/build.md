@@ -392,10 +392,15 @@ package looks up pkg-config dependencies when configuring the client.
   4. For a header that nothing above provides, the target of an installed
      [CMake package](#libraries-that-only-ship-a-cmake-package) whose own include
      folder holds it: `<qmobipocket/mobipocket.h>` → `QMobipocket6`.
-  5. `<math.h>` → `-lm`. On systems with glibc older than 2.34, `<dlfcn.h>`,
+  5. A header that comes with a MinGW-w64 compiler: the import library that
+     exports most of the functions in the header, unless the compiler links it
+     anyway: `<winsock2.h>` → `-lws2_32`, `<wingdi.h>` → `-lgdi32`,
+     `<mmsystem.h>` → `-lwinmm`. `<windows.h>` includes the headers of many
+     libraries and adds none, so also include the header of the library you use.
+  6. `<math.h>` → `-lm`. On systems with glibc older than 2.34, `<dlfcn.h>`,
      thread headers such as `<pthread.h>`, and `<sys/mman.h>`, `<aio.h>` and
      `<mqueue.h>` also add `-ldl`, `-lpthread` or `-lrt`.
-  6. OpenMP: `<omp.h>` or any `#pragma omp` line adds `-fopenmp` to compiling
+  7. OpenMP: `<omp.h>` or any `#pragma omp` line adds `-fopenmp` to compiling
      and linking.
 
   Header-only libraries (`<nlohmann/json.hpp>`) link nothing. The flags come
@@ -691,7 +696,7 @@ flags = ["-DDOUBLE_PRECISION=1"]
 
 Patterns are project-relative and can use `*` within a path component or `**`
 for nested folders. A matching folder applies to its contents. Each flag is
-one compiler argument. Relative paths in flags such as `-Iinclude` start at
+one compiler argument, so write `["-DA", "-DB"]` and not `["-DA -DB"]`. Relative paths in flags such as `-Iinclude` start at
 the project root. Matching compile rules are applied in file order,
 after project-wide compiler flags. They also apply to the C and C++ files
 that Flex, Bison or `easypp/generate.py` make for that path. Compilation databases and CMake exports
@@ -837,8 +842,13 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   links where possible and copies otherwise. A concurrent build or clean
   can then proceed while the program runs. The executable path seen by the
   program or debugger includes the temporary directory.
-  Easypp removes the temporary directory on normal exit. If Easypp is
-  killed, leftover directories can be removed once all local runs have ended.
+  Easypp removes the temporary directory when the program ends, also after
+  Ctrl+C. If Easypp itself is killed, a later run on Linux removes the
+  leftover directory after a day, unless another run is using it.
+- Ctrl+C goes to the running program or debugger, and Easypp waits for it
+  to end. A program can save its work, and a debugger pauses. On Linux and
+  macOS, `SIGINT`, `SIGTERM` or `SIGHUP` sent only to Easypp is passed on to
+  the program once.
 - Before reusing a result, Easypp checks the recorded command and metadata
   for its outputs, including dependency files. If an input changes while
   a command runs, **run the build again**. The next build compares input
@@ -900,7 +910,8 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   older. Another cluster node, a recreated container or a restarted system can
   give the same system headers other numbers. There, Easypp compares the
   modification time and size of local inputs instead, so an unchanged project
-  is not rebuilt. On Windows, these checks use timestamps only.
+  is not rebuilt. On Windows, it compares the creation time, modification time
+  and size instead, so copying an older version over a file triggers a rebuild.
 - If you suspect a stale result after changing implicit toolchain search paths
   or replacing a sysroot, run `easypp clean`. This can also be necessary when
   an optional nested header has no matching path in the previous depfile and

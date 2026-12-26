@@ -868,6 +868,7 @@ mod tests {
             builtin_dirs: vec![],
             lib_dirs: vec!["/nonexistent/lib".into()],
             default_lib_dirs: vec!["/nonexistent/lib".into()],
+            default_libraries: Vec::new(),
             pc_dirs: vec!["/nonexistent/pc".into()],
             target_tools: vec!["/nonexistent/cross-pkg-config".into()],
             packages: vec![Package {

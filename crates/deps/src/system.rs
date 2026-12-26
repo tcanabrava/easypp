@@ -31,7 +31,7 @@ use easypp_core::{
     source::{Lang, OPENMP_PRAGMA},
     toolchain, ui,
 };
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -227,6 +227,7 @@ pub struct System {
     component_flags: RefCell<HashMap<String, Vec<String>>>,
     component_packages: RefCell<HashMap<(PathBuf, String), Option<String>>>,
     exports: RefCell<HashMap<PathBuf, exports::Names>>,
+    import_libraries: OnceCell<Vec<exports::ImportLibrary>>,
 }
 
 /// Conventional library directories next to an SDK's include directory,
@@ -367,6 +368,7 @@ impl System {
             pkg_flags: RefCell::new(pkg_flags),
             component_flags: RefCell::new(HashMap::new()),
             exports: RefCell::default(),
+            import_libraries: OnceCell::new(),
             component_packages: RefCell::default(),
         }
     }
@@ -869,6 +871,14 @@ impl System {
                         "no usable CMake target could be selected for this header",
                     ),
                 };
+            }
+            if provider.is_none()
+                && let Some(library) = self.windows_library(include, dir)
+            {
+                return (
+                    Some(library),
+                    "library of the Windows compiler exports the functions of this header",
+                );
             }
             let rule = if provider.is_some() {
                 "header is in compiler search paths; provider matches its name"

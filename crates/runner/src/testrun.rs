@@ -750,6 +750,8 @@ fn describe(code: Option<i32>, signal: Option<i32>) -> String {
     }
     match code {
         Some(0) | None => "check failed".into(),
+        // Windows reports a crash like this.
+        Some(code @ ..0) => format!("crashed with exit code {code:#x}"),
         Some(code) => format!("exit code {code}"),
     }
 }
@@ -785,7 +787,7 @@ mod tests {
             stage: crate::Stage {
                 build: PathBuf::new(),
                 gsettings: false,
-                dir: tempfile::tempdir_in(root).unwrap(),
+                dir: generated::runtime_stage(root).unwrap(),
             },
             tests: tests.into(),
         }
