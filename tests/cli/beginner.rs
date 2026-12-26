@@ -563,6 +563,14 @@ fn configuration_mistakes_are_explained() {
             "[[compile]]\npath = \"src/bni\"\nflags = [\"-DX\"]\n",
             "the [[compile]] flags for src/bni apply to nothing",
         ),
+        (
+            "[[compile]]\npath = \"src/bin\"\nflags = [\"-DA -DB=1\"]\n",
+            r#"easypp.conf: "-DA -DB=1" is a single compiler argument. Write each part in its own quotes: flags = ["-DA", "-DB=1"]"#,
+        ),
+        (
+            "[[compile]]\npath = \"src/bin\"\nflags = [\"-I include\"]\n",
+            r#"flags = ["-I", "include"]"#,
+        ),
     ] {
         let message = explain("config", &["run"], &[(main, MAIN), ("easypp.conf", config)]);
         assert_eq!(
@@ -571,7 +579,8 @@ fn configuration_mistakes_are_explained() {
             "{expected}\n{message}"
         );
     }
-    let valid = "[[compile]]\npath = \"src/bin\"\nflags = [\"-DX\"]\n\
+    let valid = "[[compile]]\npath = \"src/bin\"\n\
+                 flags = [\"-DX\", \"-Imy folder\", \"-DT=\\\"a -b\\\"\", \"-DN=3 - 1\"]\n\
                  [[compile]]\npath = \"src/*/none\"\nflags = []\n";
     let message = explain(
         "config-valid",
@@ -579,6 +588,19 @@ fn configuration_mistakes_are_explained() {
         &[(main, MAIN), ("easypp.conf", valid)],
     );
     assert!(!message.contains("apply to nothing"), "{message}");
+    assert!(!message.contains("single compiler argument"), "{message}");
+    assert!(!message.contains("is not used"), "{message}");
+
+    for name in ["easypp.toml", "easypp.conf.txt"] {
+        let files = [(main, MAIN), (name, "version = \"1.0\"\n")];
+        let message = explain("config-name", &["run"], &files);
+        let expected = format!("{name} is not used. Rename it to easypp.conf");
+        assert_eq!(message.matches(&expected).count(), 1, "{message}");
+        // Another tool may own a file beside the real settings.
+        let files = [(main, MAIN), (name, ""), ("easypp.conf", "")];
+        let message = explain("config-name-both", &["run"], &files);
+        assert!(!message.contains("is not used"), "{message}");
+    }
 
     let message = explain("no-version", &["deps", "add", "fmt"], &[(main, MAIN)]);
     assert!(message.contains("need a name and a version"), "{message}");

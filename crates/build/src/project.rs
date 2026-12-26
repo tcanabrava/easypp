@@ -491,6 +491,10 @@ fn discover(
                 "easypp.conf: the [[compile]] flags for {path} apply to nothing, because it does not exist"
             ));
         }
+        project_config::misnamed(root)
+            .into_iter()
+            .chain(project_config::joined_flags(&configuration.compile))
+            .for_each(|advice| ui::warn(&advice));
     }
     let mut libs = BTreeMap::<String, Library>::new();
     let mut inventory = HashMap::new();

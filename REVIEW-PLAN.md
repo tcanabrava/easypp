@@ -328,6 +328,16 @@ for stable behavior.
   accents in their *file* name fail there in GNU as, and an include in another case
   (`"Util/util.hpp"`) selects no library. Repeat both on real Windows. Paths of more than
   260 characters build, but the program cannot start and the message does not say why.
+- [x] **LOW · Settings without effect.** `easypp.toml` and `easypp.conf.txt` were ignored
+  silently, and `flags = ["-DA -DB"]` reached the compiler as one argument. Easypp now
+  warns and shows the correction. [Regression](tests/cli/beginner.rs).
+- [x] **INFO · Upgrading easypp.** Eleven examples and a mixed project built by `dc99ac7`
+  (23 December) were built and tested with the current version on the same folders and
+  caches, then built with the old version and the new one again. Each switch rebuilt
+  everything once, and a later build found nothing to do. With header units, one source
+  compiles a second time, as after any full rebuild there. The mixed project was also
+  edited between versions, in Debug, Release and with shared libraries, and always ran
+  the current code. The upgrade smoke test passed.
 - [x] **INFO · Interrupted builds.** Ctrl+C, a closed terminal, `SIGTERM` and `SIGKILL` at
   different moments never damaged a build. If only easypp is killed, running compilers
   finish first and keep the project lock, so the next build waits for them.

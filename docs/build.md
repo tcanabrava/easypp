@@ -696,7 +696,7 @@ flags = ["-DDOUBLE_PRECISION=1"]
 
 Patterns are project-relative and can use `*` within a path component or `**`
 for nested folders. A matching folder applies to its contents. Each flag is
-one compiler argument. Relative paths in flags such as `-Iinclude` start at
+one compiler argument, so write `["-DA", "-DB"]` and not `["-DA -DB"]`. Relative paths in flags such as `-Iinclude` start at
 the project root. Matching compile rules are applied in file order,
 after project-wide compiler flags. They also apply to the C and C++ files
 that Flex, Bison or `easypp/generate.py` make for that path. Compilation databases and CMake exports
