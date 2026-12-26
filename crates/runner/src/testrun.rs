@@ -785,7 +785,7 @@ mod tests {
             stage: crate::Stage {
                 build: PathBuf::new(),
                 gsettings: false,
-                dir: tempfile::tempdir_in(root).unwrap(),
+                dir: generated::runtime_stage(root).unwrap(),
             },
             tests: tests.into(),
         }

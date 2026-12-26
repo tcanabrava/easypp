@@ -8,10 +8,11 @@ use std::{ffi::OsStr, fs};
 
 pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 
+/// Windows reports a crash as a negative code. Never turn it into success.
 pub fn exit_code(status: ExitStatus) -> ExitCode {
     match status.code() {
-        Some(code) => ExitCode::from(code.clamp(0, 255) as u8),
-        None => ExitCode::FAILURE,
+        Some(code @ 0..) => ExitCode::from(code.min(255) as u8),
+        _ => ExitCode::FAILURE,
     }
 }
 

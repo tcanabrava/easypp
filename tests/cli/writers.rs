@@ -274,6 +274,97 @@ fn assert_no_runtime_stages(p: &Project) {
 }
 
 #[test]
+fn interrupted_programs_finish_before_easypp_cleans_up() {
+    use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+    use std::io::{BufRead, BufReader, Read};
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::Stdio;
+
+    let p = Project::temporary("run-interrupt");
+    p.write(
+        "src/bin/main.c",
+        r#"#define _POSIX_C_SOURCE 200809L
+#include <signal.h>
+#include <stdio.h>
+#include <unistd.h>
+static volatile sig_atomic_t stop;
+static void finish(int signal) { stop = signal; }
+int main(int argc, char **argv) {
+    (void)argv;
+    struct sigaction action = {.sa_handler = finish};
+    if (argc > 1) sigaction(SIGINT, &action, NULL);
+    puts("ready");
+    fflush(stdout);
+    for (int i = 0; i < 30 && !stop; i++) sleep(1);
+    sleep(1);
+    puts("saved");
+    return 0;
+}
+"#,
+    );
+    p.ok(&["build", "--release"]);
+    let start = |args: &[&str]| {
+        let mut run = Command::new(easypp())
+            .args(["run", "--release"])
+            .args(args)
+            .current_dir(&p.dir)
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(run.stdout.take().unwrap());
+        let mut ready = String::new();
+        out.read_line(&mut ready).unwrap();
+        assert_eq!(ready, "ready\n");
+        (run, out)
+    };
+
+    // Ctrl+C reaches both. The program saves its work and ends normally.
+    let (mut run, mut out) = start(&["--", "handle"]);
+    kill_process_group(Pid::from_child(&run), Signal::INT).unwrap();
+    let status = run.wait().unwrap();
+    assert!(status.success(), "{status}");
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "saved\n");
+    assert_no_runtime_stages(&p);
+
+    // A signal to easypp alone also stops the program, which holds the pipe.
+    let (mut run, mut out) = start(&[]);
+    kill_process(Pid::from_child(&run), Signal::TERM).unwrap();
+    assert_eq!(run.wait().unwrap().signal(), Some(Signal::TERM.as_raw()));
+    rest.clear();
+    out.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "");
+    assert_no_runtime_stages(&p);
+}
+
+#[test]
+fn stages_of_killed_runs_are_removed_after_a_day() {
+    use std::time::{Duration, SystemTime};
+
+    let p = Project::temporary("run-abandoned");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n");
+    let stage = |name: &str, days: u64| {
+        let path = format!(".easypp-runtime/{name}");
+        p.write(&format!("{path}/build/release/bin/main"), "copy");
+        let dir = fs::File::open(p.dir.join(path)).unwrap();
+        dir.set_modified(SystemTime::now() - Duration::from_secs(days * 86400))
+            .unwrap();
+        dir
+    };
+    stage(".tmpkilled", 2);
+    stage(".tmprecent", 0);
+    stage("mine", 2);
+    let running = stage(".tmpactive", 2);
+    running.lock_shared().unwrap();
+    p.ok(&["run", "--release"]);
+    let exists = |name: &str| p.exists(&format!(".easypp-runtime/{name}"));
+    assert!(!exists(".tmpkilled"));
+    assert!(exists(".tmprecent") && exists("mine") && exists(".tmpactive"));
+}
+
+#[test]
 fn running_program_can_restart_with_its_shared_library_after_clean() {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;

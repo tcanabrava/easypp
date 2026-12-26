@@ -297,6 +297,20 @@ for stable behavior.
   project, so a project with its own `include/util.hpp` used the header and linked
   draco. Relative folders in package files now count only below a relative search path.
   [Regression](tests/cli/libraries.rs).
+- [x] **HIGH · Ctrl+C while a program runs.** Easypp ended at once instead of waiting.
+  In `easypp debug`, Ctrl+C closed the session and left the debugged program running.
+  With `easypp run`, a program that saves its work was cut off from the terminal, and a
+  copy of the project's programs stayed in `.easypp-runtime` each time. Easypp now waits
+  for the program, passes on a signal sent only to easypp, and removes leftovers of
+  killed runs after a day. Checked in a real terminal, including LLDB.
+  [Regression](tests/cli/writers.rs).
+  Windows waits for the program too. [Native test](tests/native_host.rs), run under Wine.
+- [x] **HIGH · Crashes reported as success on Windows.** A crash there has a negative exit
+  code, which `easypp run` turned into 0 without a message. It now fails and names the
+  program and code. `easypp test` was not affected. [Native test](tests/native_host.rs).
+- [x] **INFO · Interrupted builds.** Ctrl+C, a closed terminal, `SIGTERM` and `SIGKILL` at
+  different moments never damaged a build. If only easypp is killed, running compilers
+  finish first and keep the project lock, so the next build waits for them.
 - [x] **MEDIUM · Full disk or quota.** Commands ran in a private 64 MB filesystem with
   different amounts of free space. Every build recovered once space was free, also after
   source changes. When Clang ran out of space it asked for a bug report, and easypp only

@@ -48,11 +48,57 @@ pub fn ensure_ignored_directory(path: &Path) -> io::Result<()> {
 
 /// Keep staged programs and firmware outside the build tree so a concurrent
 /// clean cannot remove the inputs of a running command.
-pub fn runtime_stage(root: &Path) -> Result<tempfile::TempDir, String> {
+pub fn runtime_stage(root: &Path) -> Result<RuntimeStage, String> {
     let base = root.join(crate::layout::RUNTIME_DIR);
     ensure_ignored_directory(&base)
-        .and_then(|()| tempfile::tempdir_in(base))
+        .and_then(|()| {
+            #[cfg(target_os = "linux")]
+            remove_abandoned_stages(&base);
+            let dir = tempfile::tempdir_in(base)?;
+            Ok(RuntimeStage {
+                #[cfg(target_os = "linux")]
+                _lock: FileLock::directory(dir.path())
+                    .and_then(|lock| lock.lock_shared().map(|()| lock))
+                    .ok(),
+                dir,
+            })
+        })
         .map_err(|error| format!("cannot prepare runtime directory: {error}"))
+}
+
+pub struct RuntimeStage {
+    /// Tells other easypp processes that this stage is in use.
+    #[cfg(target_os = "linux")]
+    _lock: Option<FileLock>,
+    dir: tempfile::TempDir,
+}
+
+impl RuntimeStage {
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+/// A killed easypp cannot remove its stage. Wait a day, because the program
+/// may still be running and some filesystems do not support locks.
+#[cfg(target_os = "linux")]
+fn remove_abandoned_stages(base: &Path) {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(86400);
+    for entry in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let old = entry.metadata().is_ok_and(|meta| {
+            meta.is_dir()
+                && meta
+                    .modified()
+                    .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > DAY))
+        });
+        if old
+            && entry.file_name().to_string_lossy().starts_with(".tmp")
+            && let Ok(lock) = FileLock::directory(&entry.path())
+            && lock.try_lock().is_ok()
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Read build metadata without blocking on a substituted FIFO.

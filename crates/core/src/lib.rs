@@ -4,6 +4,7 @@ pub mod compiler_cache;
 pub mod cond;
 pub mod cross;
 pub mod depfile;
+pub mod foreground;
 pub mod generated;
 pub mod inactive;
 pub mod layout;

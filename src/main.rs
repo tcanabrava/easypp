@@ -20,7 +20,7 @@ use easypp_build::{
 };
 use easypp_core::{
     cond::Platform,
-    cross,
+    cross, foreground,
     layout::{self, BIN_DIR, ExecutableSelection, LIBS_DIR, NameFilter, TESTS_DIR},
     options::Options,
     process, project_config, source, toolchain, ui,
@@ -55,13 +55,12 @@ fn interrupt_handler(operation: &str) -> Result<impl Fn() -> bool, String> {
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(code) => code,
-        Err(e) => {
-            ui::error(&e);
-            ExitCode::FAILURE
-        }
+    let result = run();
+    if let Err(e) = &result {
+        ui::error(e);
     }
+    foreground::repeat_signal();
+    result.unwrap_or(ExitCode::FAILURE)
 }
 
 fn run() -> Result<ExitCode, String> {
@@ -1038,7 +1037,7 @@ fn launch_program(
     let status = if qml {
         qt::run_qml(&mut command)
     } else {
-        command.status()
+        foreground::status(&mut command)
     }
     .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
     #[cfg(unix)]
@@ -1051,6 +1050,14 @@ fn launch_program(
         }
         let name = exe.file_name().unwrap_or(exe.as_os_str());
         return Err(format!("{} was stopped by {status}", name.display()));
+    }
+    #[cfg(windows)]
+    if let Some(code @ ..0) = status.code() {
+        const CONTROL_C_EXIT: i32 = 0xC000_013A_u32 as i32;
+        if code != CONTROL_C_EXIT {
+            let name = exe.file_name().unwrap_or(exe.as_os_str());
+            return Err(format!("{} crashed ({status})", name.display()));
+        }
     }
     Ok(process::exit_code(status))
 }

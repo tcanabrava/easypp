@@ -6,7 +6,7 @@ use easypp_build::{
     builder,
     project::{Project, Target},
 };
-use easypp_core::{cross, generated, layout, options::Options, process, ui};
+use easypp_core::{cross, foreground, generated, layout, options::Options, process, ui};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -14,7 +14,7 @@ pub struct Stage {
     build: PathBuf,
     /// The project has GSettings schemas.
     gsettings: bool,
-    dir: tempfile::TempDir,
+    dir: generated::RuntimeStage,
 }
 
 impl Stage {
@@ -115,16 +115,16 @@ pub fn debug(
     ui::status("Debugging", &exe.display().to_string());
     let exe = root.join(exe);
     runtime_data(&mut command, root, &exe);
-    let status = command
+    command
         .arg(exe)
         .args(args)
         .current_dir(invoked_from)
         // LeakSanitizer cannot run under a debugger (ptrace); abort on errors
         // so the debugger stops at them.
         .env("ASAN_OPTIONS", "abort_on_error=1:detect_leaks=0")
-        .env("UBSAN_OPTIONS", "abort_on_error=1:print_stacktrace=1")
-        .status()
-        .map_err(|e| format!("cannot start the debugger: {e}"))?;
+        .env("UBSAN_OPTIONS", "abort_on_error=1:print_stacktrace=1");
+    let status =
+        foreground::status(&mut command).map_err(|e| format!("cannot start the debugger: {e}"))?;
     Ok(process::exit_code(status))
 }
 

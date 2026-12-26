@@ -642,3 +642,53 @@ fn libraries_included_for_the_host_platform_are_linked() {
     let (stdout, _) = run(root, &["run", "--release"], true);
     assert!(stdout.contains("plat 42"), "{stdout}");
 }
+
+#[cfg(windows)]
+#[test]
+fn crashes_fail_and_ctrl_c_waits_for_the_program() {
+    use std::os::windows::process::CommandExt;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir_all(root.join("src/bin")).unwrap();
+    // The exit code of an access violation, without an error reporting window.
+    fs::write(
+        root.join("src/bin/crash.c"),
+        "#include <stdlib.h>\nint main(void) { exit((int)0xC0000005); }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/bin/save.c"),
+        r#"#include <stdio.h>
+#include <windows.h>
+static volatile LONG stop;
+static BOOL WINAPI finish(DWORD event) { stop = event == CTRL_C_EVENT; return TRUE; }
+int main(void) {
+    SetConsoleCtrlHandler(NULL, FALSE);
+    SetConsoleCtrlHandler(finish, TRUE);
+    if (!GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0)) return 2;
+    for (int i = 0; i < 100 && !stop; i++) Sleep(100);
+    Sleep(500);
+    puts(stop ? "saved" : "no event");
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let (_, stderr) = run(root, &["run", "crash", "--release"], false);
+    assert!(stderr.contains("crash.exe crashed"), "{stderr}");
+    assert!(stderr.contains("0xc0000005"), "{stderr}");
+
+    // The event reaches every process of the console, so use a separate one.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = Command::new(env!("CARGO_BIN_EXE_easypp"))
+        .current_dir(root)
+        .args(["run", "save", "--release"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "saved");
+    let stages = fs::read_dir(root.join(".easypp-runtime")).unwrap().count();
+    assert_eq!(stages, 1, "only .gitignore remains");
+}

@@ -837,8 +837,13 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   links where possible and copies otherwise. A concurrent build or clean
   can then proceed while the program runs. The executable path seen by the
   program or debugger includes the temporary directory.
-  Easypp removes the temporary directory on normal exit. If Easypp is
-  killed, leftover directories can be removed once all local runs have ended.
+  Easypp removes the temporary directory when the program ends, also after
+  Ctrl+C. If Easypp itself is killed, a later run on Linux removes the
+  leftover directory after a day, unless another run is using it.
+- Ctrl+C goes to the running program or debugger, and Easypp waits for it
+  to end. A program can save its work, and a debugger pauses. On Linux and
+  macOS, `SIGINT`, `SIGTERM` or `SIGHUP` sent only to Easypp is passed on to
+  the program once.
 - Before reusing a result, Easypp checks the recorded command and metadata
   for its outputs, including dependency files. If an input changes while
   a command runs, **run the build again**. The next build compares input

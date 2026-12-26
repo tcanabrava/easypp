@@ -17,6 +17,7 @@ use crate::codegen::{Context, Plan, Role, Stage, Step, Tool, find_tool};
 use crate::system::SysDep;
 use easypp_core::{
     cond::Platform,
+    foreground::Foreground,
     layout,
     source::{Lang, has_header_extension, include_target, include_tokens},
     ui,
@@ -408,6 +409,7 @@ pub fn run_qml(command: &mut Command) -> io::Result<ExitStatus> {
     if std::env::var_os("QT_FORCE_STDERR_LOGGING").is_none() {
         command.env("QT_FORCE_STDERR_LOGGING", "1");
     }
+    let foreground = Foreground::start()?;
     let mut child = command.stderr(Stdio::piped()).spawn()?;
     let mut stderr = child.stderr.take().expect("piped stderr");
     let (send, receive) = mpsc::channel();
@@ -440,7 +442,7 @@ pub fn run_qml(command: &mut Command) -> io::Result<ExitStatus> {
         }
         let _ = send.send(missing);
     });
-    let status = child.wait()?;
+    let status = foreground.wait(child)?;
     // A subprocess can inherit stderr and keep the pipe open after Qt exits.
     if let Ok(missing) = receive.recv_timeout(Duration::from_millis(100))
         && !status.success()
