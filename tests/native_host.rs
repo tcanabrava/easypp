@@ -123,6 +123,41 @@ fn header_edit_rebuilds_only_its_users() {
 }
 
 #[test]
+fn copying_an_older_file_over_an_input_rebuilds_its_users() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir_all(root.join("src/bin")).unwrap();
+    fs::create_dir_all(root.join("src/libs/value")).unwrap();
+    let source = root.join("src/bin/app.c");
+    let header = root.join("src/libs/value/value.h");
+    let program = |text: &str| {
+        format!(
+            "#include \"value/value.h\"\n#include <stdio.h>\n\
+             int main(void) {{ printf(\"{text} %d\\n\", VALUE); return 0; }}\n"
+        )
+    };
+    fs::write(&source, program("one")).unwrap();
+    fs::write(&header, "#define VALUE 1\n").unwrap();
+    // Copies keep the time of the original on Windows.
+    let older = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let replace = |path: &Path, text: &str| {
+        fs::write(path, text).unwrap();
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(older).unwrap();
+    };
+    let (out, _) = run(root, &["run", "--release"], true);
+    assert!(out.contains("one 1"), "{out}");
+    replace(&header, "#define VALUE 2\n");
+    let (out, _) = run(root, &["run", "--release"], true);
+    assert!(out.contains("one 2"), "{out}");
+    replace(&source, &program("two"));
+    let (out, _) = run(root, &["run", "--release"], true);
+    assert!(out.contains("two 2"), "{out}");
+    let (_, log) = run(root, &["build", "--release", "--explain"], true);
+    assert!(!log.contains("Compiling"), "{log}");
+}
+
+#[test]
 fn creates_builds_runs_tests_and_cleans_a_native_project() {
     let workspace = tempfile::tempdir().unwrap();
     run(workspace.path(), &["new", "native project"], true);
@@ -641,6 +676,40 @@ fn libraries_included_for_the_host_platform_are_linked() {
     );
     let (stdout, _) = run(root, &["run", "--release"], true);
     assert!(stdout.contains("plat 42"), "{stdout}");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_headers_link_the_library_with_their_functions() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir_all(root.join("src/bin")).unwrap();
+    for (name, source) in [
+        (
+            "net.c",
+            "#include <winsock2.h>\n#include <windows.h>\n#include <stdio.h>\n\
+             int main(void) {\n    WSADATA data;\n\
+             if (WSAStartup(MAKEWORD(2, 2), &data)) return 1;\n\
+             puts(\"ready\");\n    return WSACleanup();\n}\n",
+        ),
+        (
+            "draw.c",
+            "#include <windows.h>\n#include <wingdi.h>\n#include <mmsystem.h>\n\
+             int main(void) { return GetStockObject(BLACK_PEN) && timeGetTime() ? 0 : 1; }\n",
+        ),
+    ] {
+        fs::write(root.join("src/bin").join(name), source).unwrap();
+    }
+    assert!(
+        run(root, &["run", "net", "--release"], true)
+            .0
+            .contains("ready")
+    );
+    run(root, &["run", "draw", "--release"], true);
+    let (info, _) = run(root, &["info", "--release"], true);
+    for library in ["ws2_32", "gdi32", "winmm"] {
+        assert!(info.contains(library), "{info}");
+    }
 }
 
 #[cfg(windows)]

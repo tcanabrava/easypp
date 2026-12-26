@@ -1229,7 +1229,8 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     observe(p).map(|(time, _)| time)
 }
 
-/// Which file or directory a path selects.
+/// Which file or directory a path selects. Windows has other numbers than
+/// `device` and `inode` for this, see [`file_id`].
 #[derive(Clone, Copy)]
 struct FileId {
     device: u64,
@@ -1253,10 +1254,24 @@ fn file_id(path: &Path, meta: &fs::Metadata) -> Option<FileId> {
             size: meta.len(),
         })
     }
-    #[cfg(not(unix))]
+    // Copying a file over another keeps its older time, as Explorer and `copy`
+    // do. A folder's time changes with its contents, so it cannot tell folders
+    // apart. Reading the file index would need to open every input.
+    #[cfg(windows)]
     {
-        let _ = (path, meta);
-        None
+        use std::os::windows::fs::MetadataExt;
+        let _ = path;
+        let mut contents = DefaultHasher::new();
+        if !meta.is_dir() {
+            (meta.last_write_time(), meta.file_size()).hash(&mut contents);
+        }
+        Some(FileId {
+            device: meta.creation_time(),
+            inode: contents.finish(),
+            shared: false,
+            modified: meta.modified().ok(),
+            size: meta.len(),
+        })
     }
 }
 

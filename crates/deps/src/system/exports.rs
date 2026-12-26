@@ -14,6 +14,12 @@ use std::rc::Rc;
 /// Headers such as <gst/gl/gl.h> only include others, up to this many levels.
 const MAX_FORWARDS: usize = 4;
 
+/// Fewer functions than this may be common names, such as DllRegisterServer.
+const MIN_FUNCTIONS: usize = 3;
+
+/// A library that exports a function has this prefix before its name.
+const IMPORT: &[u8] = b"__imp_";
+
 pub(super) type Names = Rc<HashSet<String>>;
 
 impl System {
@@ -25,7 +31,7 @@ impl System {
         found: &Package,
         dir: &Path,
     ) -> Option<SysDep> {
-        let mut names = self.names_of(include, dir);
+        let mut names = self.names_of(include, dir, names_in);
         if names.is_empty() {
             return None;
         }
@@ -82,6 +88,46 @@ impl System {
             .map(|name| SysDep::Pkg(name.clone()))
     }
 
+    /// The import library with the functions of a header that comes with a
+    /// Windows compiler: <winsock2.h> needs ws2_32. Neither the header nor a
+    /// package says so, but the import libraries list what each DLL exports.
+    pub(super) fn windows_library(&self, include: &str, dir: &Path) -> Option<SysDep> {
+        if self.snapshot.default_libraries.is_empty() {
+            return None;
+        }
+        let names = self.names_of(include, dir, functions_in);
+        let linked = self.exported(&names, &self.snapshot.default_libraries, &[]);
+        // <stdio.h> and <windows.h> work without another library. Their other
+        // functions are macros, or belong to the libraries of several headers.
+        if names.len() - linked.len() < MIN_FUNCTIONS || linked.len() * 20 > names.len() {
+            return None;
+        }
+        let names: HashSet<&[u8]> = names.difference(&linked).map(String::as_bytes).collect();
+        let mut found: Vec<_> = self
+            .import_libraries
+            .get_or_init(|| import_libraries(&self.snapshot.default_lib_dirs))
+            .iter()
+            .filter_map(|library| {
+                let mut size = 0;
+                let mut count = 0;
+                for symbol in library.symbols.split(|&byte| byte == 0) {
+                    size += 1;
+                    let function = symbol.strip_prefix(IMPORT);
+                    count += usize::from(function.is_some_and(|name| names.contains(name)));
+                }
+                (count >= MIN_FUNCTIONS).then_some((count, size, library))
+            })
+            .collect();
+        // Some libraries, such as mincore, collect the functions of many others.
+        let most = found.iter().map(|(count, ..)| *count).max()?;
+        found.retain(|(count, ..)| count * 2 >= most);
+        found.sort_by(|a, b| (a.1, &a.2.name).cmp(&(b.1, &b.2.name)));
+        let (.., library) = found
+            .iter()
+            .find(|(.., library)| imports_dll(&library.path))?;
+        Some(self.library(&library.name, library.path.parent()?, dir))
+    }
+
     /// Packages that require `name`, directly or through others.
     fn dependents<'a>(&'a self, name: &'a str) -> BTreeSet<&'a str> {
         let mut found = BTreeSet::from([name]);
@@ -99,7 +145,12 @@ impl System {
     }
 
     /// The names in a header, or in the headers it forwards to.
-    fn names_of(&self, include: &str, dir: &Path) -> BTreeSet<String> {
+    fn names_of(
+        &self,
+        include: &str,
+        dir: &Path,
+        names_in: fn(&str) -> Option<BTreeSet<String>>,
+    ) -> BTreeSet<String> {
         let mut level = vec![dir.join(include)];
         let mut seen: HashSet<_> = level.iter().cloned().collect();
         for _ in 0..MAX_FORWARDS {
@@ -195,23 +246,83 @@ fn library_exports(path: &Path) -> Option<HashSet<String>> {
     )
 }
 
+/// A static archive in a library folder of a Windows compiler.
+pub(super) struct ImportLibrary {
+    name: String,
+    path: PathBuf,
+    /// The null-terminated names in its index.
+    symbols: Vec<u8>,
+}
+
+fn import_libraries(dirs: &[PathBuf]) -> Vec<ImportLibrary> {
+    dirs.iter()
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter_map(|entry| {
+            let file = entry.file_name();
+            let name = file.to_str()?.strip_prefix("lib")?.strip_suffix(".a")?;
+            let path = entry.path();
+            Some(ImportLibrary {
+                name: name.strip_suffix(".dll").unwrap_or(name).to_owned(),
+                symbols: archive_symbols(&path)?,
+                path,
+            })
+        })
+        .collect()
+}
+
+/// Whether programs linked to this import library need a DLL. Those of drivers
+/// need the kernel itself, ntoskrnl.exe, and no program can start with it.
+fn imports_dll(path: &Path) -> bool {
+    fs::read(path).is_ok_and(|data| {
+        data.windows(4)
+            .any(|bytes| bytes.eq_ignore_ascii_case(b".dll"))
+    })
+}
+
+/// The lines of code in a header, or None if it only includes others. The
+/// definition of a macro tends to use functions of other libraries.
+fn code_in(text: &str) -> Option<Vec<String>> {
+    let code = mask_comments_and_literals(text).replace("\\\n", " ");
+    let lines: Vec<_> = code
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        // extern "C" {, whose literal is masked.
+        .filter(|line| !line.split_whitespace().eq(["extern", "@", "{"]))
+        .map(str::to_owned)
+        .collect();
+    let declares = lines.iter().any(|line| line.contains([';', '{']));
+    declares.then_some(lines)
+}
+
+fn is_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
 /// Every name in the code of a header, or None if it only includes others.
 /// Reading names instead of declarations also finds functions inside macros,
-/// as in `PNG_EXPORT (1, int, png_foo, (void));`. The definition of a macro
-/// tends to use functions of other libraries.
+/// as in `PNG_EXPORT (1, int, png_foo, (void));`.
 fn names_in(text: &str) -> Option<BTreeSet<String>> {
-    let code = mask_comments_and_literals(text).replace("\\\n", " ");
-    let lines = || {
-        code.lines()
-            .filter(|line| !line.trim_start().starts_with('#'))
-    };
-    lines().any(|line| line.contains([';', '{'])).then(|| {
-        lines()
-            .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_'))
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect()
-    })
+    let lines = code_in(text)?;
+    let names = lines
+        .iter()
+        .flat_map(|line| line.split(|c| !is_name(c)))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    Some(names.collect())
+}
+
+/// The names before a parenthesis, or None if the header only includes others.
+fn functions_in(text: &str) -> Option<BTreeSet<String>> {
+    let lines = code_in(text)?;
+    let names = lines
+        .iter()
+        .flat_map(|line| line.match_indices('(').map(|(at, _)| line[..at].trim_end()))
+        .filter_map(|before| before.rsplit(|c| !is_name(c)).next())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    Some(names.collect())
 }
 
 #[cfg(test)]
@@ -232,5 +343,100 @@ int CALL thing_new (const char *name);
         assert!(names.contains("thing_size") && names.contains("thing_new"));
         assert!(!names.contains("commented") && !names.contains("base_unref"));
         assert_eq!(names_in("#include <thing/a.h>\nG_BEGIN_DECLS\n"), None);
+        let forwards = "#ifdef __cplusplus\nextern \"C\" {\n#endif\n#include <a.h>\n}\n";
+        assert_eq!(names_in(forwards), None);
+        assert_eq!(
+            functions_in(header).unwrap(),
+            ["EXPORT", "thing_new"].map(str::to_owned).into()
+        );
+    }
+
+    /// An archive with only an index, and the name of the file it imports.
+    fn import_library(path: PathBuf, names: &[&str], file: &str) {
+        let count = u32::try_from(names.len()).unwrap();
+        let mut index = count.to_be_bytes().to_vec();
+        index.resize(4 + names.len() * 4, 0);
+        for name in names {
+            index.extend_from_slice(name.as_bytes());
+            index.push(0);
+        }
+        let mut data = format!("!<arch>\n{:<48}{:<10}`\n", "/", index.len()).into_bytes();
+        data.extend(index);
+        data.extend_from_slice(file.as_bytes());
+        fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn windows_headers_select_the_library_that_exports_their_functions() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let sockets = [
+            "__imp_WSAStartup",
+            "__imp_socket",
+            "__imp_connect",
+            "__imp_send",
+        ];
+        let library = |name: &str, names: &[&str], file: &str| {
+            import_library(root.join(format!("lib{name}.a")), names, file);
+        };
+        library("msvcrt", &["puts", "__imp_puts"], "msvcrt.dll");
+        library("ws2_32", &sockets, "WS2_32.dll");
+        library("old_socket", &sockets[..1], "OLD.dll");
+        let many: Vec<_> = sockets
+            .into_iter()
+            .chain(["__imp_NtOpen", "__imp_NtRead", "__imp_NtClose"])
+            .collect();
+        library("collection", &many, "collection.dll");
+        library("kernel", &many[4..], "ntoskrnl.exe");
+        let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+        write(
+            "sock.h",
+            "extern int CALL WSAStartup(int);\nint socket (void);\nint connect(int);\nint send(int);\n",
+        );
+        write(
+            "all.h",
+            "#ifdef __cplusplus\nextern \"C\" {\n#endif\n#include <sock.h>\n}\n",
+        );
+        write(
+            "io.h",
+            "int puts(int);\nint a(int);\nint b(int);\nint c(int);\n",
+        );
+        write(
+            "native.h",
+            "int NtOpen(int);\nint NtRead(int);\nint NtClose(int);\n",
+        );
+        write("com.h", "int WSAStartup(int);\nint x(int);\nint y(int);\n");
+        write(
+            "types.h",
+            "typedef int socket;\ntypedef int send;\ntypedef int connect;\n",
+        );
+
+        let mut snapshot = super::super::Snapshot {
+            include_dirs: vec![root.to_owned()],
+            lib_dirs: vec![root.to_owned()],
+            default_lib_dirs: vec![root.to_owned()],
+            default_libraries: vec!["msvcrt".into()],
+            ..Default::default()
+        };
+        let system = System::new(snapshot.clone(), Default::default(), Default::default());
+        let found = |include: &str| match system.resolve(include) {
+            Some(SysDep::Lib { name, dir, .. }) => {
+                assert_eq!(dir, None);
+                Some(name)
+            }
+            None => None,
+            other => panic!("{include}: {other:?}"),
+        };
+        assert_eq!(found("sock.h").as_deref(), Some("ws2_32"));
+        assert_eq!(found("all.h").as_deref(), Some("ws2_32"));
+        assert_eq!(found("native.h").as_deref(), Some("collection"));
+        for include in ["io.h", "com.h", "types.h"] {
+            assert_eq!(found(include), None, "{include}");
+        }
+
+        // Other systems do not split their C library like this.
+        snapshot.default_libraries.clear();
+        let system = System::new(snapshot, Default::default(), Default::default());
+        assert_eq!(system.resolve("sock.h"), None);
     }
 }

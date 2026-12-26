@@ -2,7 +2,7 @@
 
 use super::{Flags, LinkInput, declared_library_names, flag_dirs, linker_arguments};
 use crate::{cmake, dependency::pc_paths};
-use easypp_core::{cross, generated, process, source::Lang, toolchain};
+use easypp_core::{cond::Platform, cross, generated, process, source::Lang, toolchain};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 26; // Relative folders in installed .pc files are ignored.
+const RULES_VERSION: u32 = 27; // Windows headers select the library with their functions.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -55,6 +55,10 @@ pub struct Snapshot {
     pub lib_dirs: Vec<PathBuf>,
     /// Folders the linker searches without any additional flags from Easypp.
     pub default_lib_dirs: Vec<PathBuf>,
+    /// Libraries that a Windows compiler links into every program. Empty for
+    /// other systems.
+    #[serde(default)]
+    pub default_libraries: Vec<String>,
     /// Folders searched for `.pc` files, existing or not.
     pub pc_dirs: Vec<PathBuf>,
     pub packages: Vec<Package>,
@@ -137,6 +141,9 @@ impl Snapshot {
         let mut snapshot = Self::compiler_paths(includes, libs, |dir| {
             resource.as_ref().is_some_and(|root| dir.starts_with(root))
         });
+        if toolchain::host_platform() == Platform::Windows {
+            snapshot.default_libraries = default_libraries(&mut toolchain::host(Lang::C).command());
+        }
         // GCC reports the folders of LIBRARY_PATH. Clang does not, and searches
         // them after /usr/lib, so its libraries need an explicit folder.
         if let Some(paths) = std::env::var_os("LIBRARY_PATH") {
@@ -182,6 +189,10 @@ impl Snapshot {
             }
         }
         let mut snapshot = Self::compiler_paths(includes, libs, |dir| !in_sdk(dir));
+        if Platform::named_in(&target.triple) == Some(Platform::Windows) {
+            let mut command = target.driver(Lang::C).command();
+            snapshot.default_libraries = default_libraries(command.args(target.flags(Lang::C)));
+        }
         snapshot.pc_dirs = target.pkg_config_dirs();
         // Keep pkg_config false so resolution uses only the flags captured for this sysroot.
         if let Some(mxe) = &target.mxe {
@@ -484,6 +495,25 @@ fn compiler_lib_dirs(driver: &toolchain::Compiler, flags: &[String]) -> Vec<Path
         .find_map(|line| line.strip_prefix("libraries: ="))
         .map(|dirs| existing(std::env::split_paths(dirs)))
         .unwrap_or_default()
+}
+
+/// The libraries that this compiler adds to every link.
+fn default_libraries(compiler: &mut Command) -> Vec<String> {
+    let Ok(out) = compiler
+        .args(["-###", "-x", "c", "-"])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    let commands = String::from_utf8_lossy(&out.stderr);
+    let libraries: BTreeSet<_> = commands
+        .split_whitespace()
+        // Clang quotes each argument.
+        .filter_map(|arg| arg.trim_matches('"').strip_prefix("-l"))
+        .map(str::to_owned)
+        .collect();
+    libraries.into_iter().collect()
 }
 
 fn pkg_config_paths() -> Vec<PathBuf> {

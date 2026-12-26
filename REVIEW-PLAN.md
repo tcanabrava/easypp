@@ -308,6 +308,26 @@ for stable behavior.
 - [x] **HIGH · Crashes reported as success on Windows.** A crash there has a negative exit
   code, which `easypp run` turned into 0 without a message. It now fails and names the
   program and code. `easypp test` was not affected. [Native test](tests/native_host.rs).
+- [x] **HIGH · Older copies ignored on Windows.** Copying an older version over a source or
+  header keeps the older time there, as Explorer and `copy` do. Easypp compared only times,
+  reported success and ran the old program. It now also compares the creation time and
+  size. [Native test](tests/native_host.rs).
+- [x] **MEDIUM · Windows libraries.** A program with `<winsock2.h>`, `<wingdi.h>`,
+  `<mmsystem.h>` or many other MinGW headers did not link, and nothing in `easypp.conf`
+  could add the library. Easypp now selects the import library that exports the functions
+  of the header, without a table. The rule was tried on all 1601 headers of WinLibs
+  GCC 16.2. A program that includes only `<windows.h>` still needs the header of the
+  library, and the error says so. [Unit tests](crates/deps/src/system/exports.rs),
+  [native test](tests/native_host.rs).
+- [x] **LOW · Help for Windows mistakes.** A program without `main()` was explained as a
+  missing `WinMain`, sources that PowerShell saved as UTF-16 got a page of errors, and
+  `easypp test` printed crashes as negative numbers.
+- [ ] **INFO · Windows beginner sweep, Wine only.** About 55 small projects with typical
+  mistakes, spaces and accents in folders, CRLF, BOM, read-only files, several builds at
+  once and a rebuild while the program runs. Open, because Wine cannot tell: sources with
+  accents in their *file* name fail there in GNU as, and an include in another case
+  (`"Util/util.hpp"`) selects no library. Repeat both on real Windows. Paths of more than
+  260 characters build, but the program cannot start and the message does not say why.
 - [x] **INFO · Interrupted builds.** Ctrl+C, a closed terminal, `SIGTERM` and `SIGKILL` at
   different moments never damaged a build. If only easypp is killed, running compilers
   finish first and keep the project lock, so the next build waits for them.
