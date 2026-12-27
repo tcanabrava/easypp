@@ -233,7 +233,9 @@ from the frozen inputs. Ordinary `easypp clean` leaves experiments alone.
 On submission, easypp also checks for unused frozen files and build caches idle
 for about 30 days. It runs this cleanup at most once per day per user and
 project. Both cleanup modes can reclaim marked, unfinished build directories
-as soon as the history is idle, even if a worker was killed during setup.
+and partial copies in the private file store as soon as the history is idle.
+If a worker is cancelled while copying an executable, the next task can
+stage it again without encountering the partial copy in its launch directory.
 If a restore is interrupted, cleanup also removes its marked temporary
 copy once the history is idle. The archive itself stays intact. Directories
 without an easypp marker are left alone.

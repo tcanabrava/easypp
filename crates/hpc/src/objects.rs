@@ -32,6 +32,14 @@ pub fn open(history: &Path) -> io::Result<PathBuf> {
 }
 
 const LARGE: u64 = 1024 * 1024;
+const PENDING: &str = ".freeze-";
+const NONCE_LEN: usize = 8;
+
+/// Only reclaim these private names under the exclusive history lock.
+pub fn is_pending(name: &str) -> bool {
+    name.strip_prefix(PENDING)
+        .is_some_and(|id| id.len() == NONCE_LEN && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
 
 pub fn freeze(store: &Path, from: &Path, to: &Path) -> io::Result<(String, bool)> {
     freeze_input(store, from, to, &mut Verified::default())
@@ -84,7 +92,12 @@ fn freeze_open(
         Ok(saved) => saved,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             file.rewind()?;
-            let mut temp = tempfile::NamedTempFile::new_in(to.parent().unwrap())?;
+            // A cancelled worker can leave this file behind. Keep it outside
+            // the launch tree, where every file must be in the published plan.
+            let mut temp = tempfile::Builder::new()
+                .prefix(PENDING)
+                .rand_bytes(NONCE_LEN)
+                .tempfile_in(store)?;
             io::copy(&mut file, &mut temp)?;
             temp.as_file()
                 .set_permissions(fs::Permissions::from_mode(mode))?;
@@ -220,6 +233,27 @@ impl<'a> Verified<'a> {
             return Ok((hash, meta));
         }
     }
+}
+
+#[test]
+fn launch_directories_only_receive_the_finished_file() {
+    use rustix::fs::inotify;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).unwrap();
+    let input = dir.path().join("input");
+    fs::write(&input, "program").unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    // SIGKILL can leave any intermediate name in the launch directory.
+    // Observe every creation without relying on cancellation timing.
+    let events = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&events, &bin, inotify::WatchFlags::CREATE).unwrap();
+    freeze(&store, &input, &bin.join("run")).unwrap();
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 512];
+    let mut reader = inotify::Reader::new(events, &mut buffer);
+    assert_eq!(reader.next().unwrap().file_name(), Some(c"run"));
+    assert!(matches!(reader.next(), Err(rustix::io::Errno::WOULDBLOCK)));
 }
 
 #[test]

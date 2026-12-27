@@ -176,6 +176,33 @@ fn interrupted_builds_release_their_links_only_after_workers_exit() {
 }
 
 #[test]
+fn cleanup_reclaims_interrupted_copies_only_when_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = dir.path();
+    let store = objects::open(history).unwrap();
+    let copy = store.join(".freeze-Ab123456");
+    let published = store.join(".freeze-Cd123456");
+    let executable = dir.path().join("run");
+    let other = store.join(".freeze-not-ours");
+    let link = store.join(".freeze-12345678");
+    fs::write(&copy, "partial").unwrap();
+    fs::write(&published, "complete").unwrap();
+    fs::hard_link(&published, &executable).unwrap();
+    fs::write(&other, "keep").unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let guard = lease(history).unwrap();
+    remove_unused(history, false, false).unwrap();
+    assert!(copy.exists() && published.exists());
+    drop(guard);
+    remove_unused(history, true, false).unwrap();
+    assert!(copy.exists() && published.exists());
+    remove_unused(history, false, true).unwrap();
+    assert!(!copy.exists() && !published.exists());
+    assert_eq!(fs::read(&executable).unwrap(), b"complete");
+    assert!(other.exists() && link.is_symlink());
+}
+
+#[test]
 fn cleanup_reclaims_only_abandoned_restore_copies() {
     let dir = tempfile::tempdir().unwrap();
     let history = dir.path();
@@ -375,15 +402,20 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
                 }
                 continue;
             }
-            let Some((hash, "400" | "500")) = name.split_once('.') else {
+            let temporary = objects::is_pending(name);
+            if !temporary
+                && !matches!(name.split_once('.'), Some((hash, "400" | "500")) if hex_key(hash))
+            {
                 continue;
-            };
+            }
             let meta = entry.metadata()?;
             let links = pending
                 .get(&(meta.dev(), meta.ino()))
                 .copied()
                 .unwrap_or_default();
-            if !hex_key(hash) || !meta.is_file() || meta.nlink() != 1 + links {
+            // A worker can die after linking the copy into the store. Only
+            // the temporary name is disposable regardless of link count.
+            if !meta.is_file() || (!temporary && meta.nlink() != 1 + links) {
                 continue;
             }
             if !dry_run {

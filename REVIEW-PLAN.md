@@ -387,12 +387,21 @@ for stable behavior. Track architecture findings and measurements in the
 - [x] **MEDIUM · Module libraries with Clang.** Clang does not report the folders of
   `LIBRARY_PATH`, so easypp missed libraries there that have no pkg-config file.
   The MPI regression covers both compilers.
-- [ ] **LOW · Intermittent local array test.** `local_array_cancellation_and_backend_override`
-  failed once in CI (run 51756033063): the log of task 2 lacked its output. The same
-  commit passed in the pull request run, and about 350 local attempts passed. The
-  test now prints the task's log and state; inspect them if it fails again.
-  On December 26, 1,000 cancellations at different moments, 303 of them during the
-  build and 400 with a shared `ccache`, did not reproduce it either.
+- [x] **MEDIUM · Cancellation during local array staging.** At `51daaae`, cancelling
+  task 0 while it copied a 192 MiB executable left a temporary file in `bin/`.
+  Task 2 failed launch verification and produced no program output. The same
+  symptom occurred in CI run 51756033063, but the log there did not include
+  enough information to establish the cause. Earlier runs, including
+  1,000 cancellations on December 26, did not reproduce the failure.
+  [Object staging](crates/hpc/src/objects.rs) now keeps partial copies in the
+  private store. [Cleanup](crates/experiments/src/storage.rs) reclaims them
+  under the exclusive history lock. On December 27, task 2 completed and
+  `jobs clean` removed the partial copy in four consecutive Linux runs with
+  cancellation during staging. The [CLI regression](tests/cli/experiments.rs)
+  limits file size for the first worker so it dies during the executable copy,
+  then verifies that a second worker launches from the same directory.
+  The unit tests check file creation in the launch directory and cleanup
+  while the history is busy or idle.
 - [x] **LOW · Tampering test changed inputs too early.**
   `queued_tasks_use_frozen_inputs_and_detect_tampering` failed once locally: the job's
   supervisor was gone right after a task was seen running. A task is `RUNNING` while

@@ -145,6 +145,57 @@ int main(void){
 }
 
 #[test]
+fn next_local_task_can_launch_after_an_interrupted_executable_copy() {
+    use rustix::process::Signal;
+    use std::os::unix::process::ExitStatusExt;
+
+    let p = Project::temporary("interrupted-launch");
+    let history = p.dir.join(".easypp-experiments");
+    let build = history.join("builds/check");
+    let job = history.join("local-test");
+    p.write(
+        ".easypp-experiments/builds/check/src/bin/check.c",
+        "#include <stdio.h>\nvolatile char data[524288]={1};\nint main(void){if(data[0]) puts(\"recovered\");}",
+    );
+    // Warm the build so the first oversized write is the launch copy.
+    let built = Command::new(easypp())
+        .current_dir(&build)
+        .args(["build", "--release"])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", text(&built));
+    let task = |cmd: &mut Command, work: &str| {
+        let work = job.join(work);
+        fs::create_dir_all(&work).unwrap();
+        cmd.current_dir(&build)
+            .env_remove("SLURM_JOB_ID")
+            .env("EASYPP_EXPERIMENT_ROOT", work)
+            .args(["run", "--release"])
+            .output()
+            .unwrap()
+    };
+    // SIGXFSZ stops the worker without running destructors, just like cancellation.
+    let mut limited = Command::new("sh");
+    limited
+        .args(["-c", r#"ulimit -c 0 && ulimit -f 128 && exec "$0" "$@""#])
+        .arg(easypp());
+    let first = task(&mut limited, "0.work");
+    assert_eq!(
+        first.status.signal(),
+        Some(Signal::XFSZ.as_raw()),
+        "{}",
+        text(&first)
+    );
+    assert!(job.join("launches/check/bin").is_dir());
+    let next = task(&mut Command::new(easypp()), "1.work");
+    assert!(
+        next.status.success() && text(&next).contains("recovered"),
+        "{}",
+        text(&next)
+    );
+}
+
+#[test]
 fn slurm_errors_never_fall_back_to_local_execution() {
     let p = Project::temporary("backend");
     p.write("src/bin/check.c", "int main(void){return 0;}\n");
