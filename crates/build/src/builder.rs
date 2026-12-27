@@ -1225,10 +1225,6 @@ fn output_state(output: &Path, additional: &[PathBuf]) -> Result<u64, String> {
     Ok(hash.finish())
 }
 
-fn mtime(p: &Path) -> Option<SystemTime> {
-    observe(p).map(|(time, _)| time)
-}
-
 /// Which file or directory a path selects. Windows has other numbers than
 /// `device` and `inode` for this, see [`file_id`].
 #[derive(Clone, Copy)]

@@ -139,6 +139,19 @@ for stable behavior. Track architecture findings and measurements in the
   afterward. The same two projects now report the service schema that
   needs `grpc++` and select `GIO-2.0`, respectively. The Linux generator
   and packaging tests passed with gSOAP coverage limited by missing `wsdl2h`.
+- [x] **HIGH · Stale generated resources in native builds.** At `51e66f5`,
+  redirecting a GLib asset directory to an older file left `easypp run`
+  printing `old` instead of `new`. The [build plan](crates/build/src/builder/plan.rs)
+  now checks the identities of inputs listed by generators in their dependency
+  files. The [Linux regression](tests/cli/desktop.rs) failed before the fix,
+  then printed `new` and skipped generation on the next unchanged build.
+- [x] **MEDIUM · Older GLib resources in CMake exports.** In the same fixture,
+  Ninja reported no work after the symlink changed. The [export helper](crates/packaging/src/export/resource_depfile.cmake)
+  adds directories containing links to GLib's dependency file. The
+  [regression](tests/cli/desktop.rs) caught both a direct and an indirect
+  link change. On Linux, Ninja and Unix Makefiles picked up older assets
+  through file links, chained links and paths with spaces. The next
+  unchanged build skipped generation in all six cases.
 - [x] **LOW · Unclear run errors.** `easypp run` for a Windows or macOS target handed the
   program to QEMU, which cannot run it, or asked for QEMU to be installed. When `exclude`
   left out every program, the error said that there were none. Both now

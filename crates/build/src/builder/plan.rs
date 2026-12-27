@@ -5,7 +5,7 @@ use super::compile::{
     source_flags,
 };
 use super::jobs::{Job, auxiliary_outputs, run_jobs};
-use super::{mtime, object_path, path_str};
+use super::{object_path, path_str};
 use crate::project::{BuildInputs, Kind, Project, Target};
 use easypp_core::{
     generated,
@@ -17,6 +17,7 @@ use easypp_deps::{
     codegen::{self, Stage, Step as CodegenStep},
     grammar, protobuf, qt,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -504,30 +505,56 @@ pub(super) fn run_codegen(
     Ok(executed)
 }
 
-fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
-    if let Some(cutoff) = super::check_freshness(
-        opts,
-        &s.output,
-        &s.additional_outputs,
-        &s.cmd,
-        &s.inputs,
-        &[],
-        None,
-    ) {
-        if s.depfile
-            .as_ref()
-            .is_some_and(|path| depfile_stale(path, cutoff, s.tool))
-            || (s.track_auxiliary
-                && auxiliary_outputs(&s.output)
-                    .is_none_or(|paths| paths.iter().any(|path| !path.is_file())))
-        {
-            opts.explain_rebuild(
-                &s.output,
-                "stale generator dependencies or missing auxiliary files",
-            );
-        } else {
-            return None;
+/// Read the previous depfile when planning, and the newly written one when
+/// recording the command. Both must include the same declared inputs.
+pub(super) struct GeneratorInputs {
+    pub(super) declared: Vec<PathBuf>,
+    pub(super) depfile: Option<(&'static str, PathBuf)>,
+}
+
+impl GeneratorInputs {
+    pub(super) fn paths(&self) -> Result<Cow<'_, [PathBuf]>, String> {
+        let Some((tool, path)) = &self.depfile else {
+            return Ok(Cow::Borrowed(&self.declared));
+        };
+        let contents = generated::read_text(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let invalid = || format!("invalid {tool} dependency file {}", path.display());
+        let mut inputs = self.declared.clone();
+        match *tool {
+            "protoc" => inputs.extend(
+                protobuf::depfile_paths(&contents)
+                    .ok_or_else(invalid)?
+                    .map(Path::to_owned),
+            ),
+            "qsb" => inputs.extend(
+                qt::shaders::depfile_paths(&contents)
+                    .ok_or_else(invalid)?
+                    .map(Path::to_owned),
+            ),
+            _ => inputs.extend(easypp_core::depfile::paths(&contents)),
         }
+        Ok(Cow::Owned(inputs))
+    }
+}
+
+fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
+    let inputs = GeneratorInputs {
+        declared: s.inputs.clone(),
+        depfile: s.depfile.clone().map(|path| (s.tool, path)),
+    };
+    match inputs.paths() {
+        Err(reason) => opts.explain_rebuild(&s.output, reason),
+        Ok(paths) if super::up_to_date(opts, &s.output, &s.additional_outputs, &s.cmd, &paths) => {
+            if !s.track_auxiliary
+                || auxiliary_outputs(&s.output)
+                    .is_some_and(|paths| paths.iter().all(|path| path.is_file()))
+            {
+                return None;
+            }
+            opts.explain_rebuild(&s.output, "missing auxiliary files");
+        }
+        Ok(_) => {}
     }
     Some(Job {
         verb: "Generating",
@@ -537,20 +564,6 @@ fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
         cmd: s.cmd.iter().map(Into::into).collect(),
         stdout: s.stdout,
         track_auxiliary: s.track_auxiliary,
-        inputs: Some(s.inputs.clone()),
+        inputs: Some(inputs),
     })
-}
-
-fn depfile_stale(path: &Path, cutoff: SystemTime, tool: &str) -> bool {
-    let Ok(contents) = generated::read_text(path) else {
-        return true;
-    };
-    let stale = |input: &Path| mtime(input).is_none_or(|modified| modified > cutoff);
-    match tool {
-        "protoc" => protobuf::depfile_paths(&contents).is_none_or(|mut inputs| inputs.any(stale)),
-        "qsb" => qt::shaders::depfile_paths(&contents).is_none_or(|mut inputs| inputs.any(stale)),
-        _ => easypp_core::depfile::paths(&contents)
-            .iter()
-            .any(|input| stale(input)),
-    }
 }

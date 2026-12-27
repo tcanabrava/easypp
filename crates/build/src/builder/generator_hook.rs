@@ -474,7 +474,10 @@ fn generation_job(
         cmd,
         stdout: false,
         track_auxiliary: false,
-        inputs: Some(inputs),
+        inputs: Some(super::plan::GeneratorInputs {
+            declared: inputs,
+            depfile: None,
+        }),
     }))
 }
 

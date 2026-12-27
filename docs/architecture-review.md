@@ -277,7 +277,7 @@ for Protobuf, and installed CMake targets as a fallback for SOAP.
 | --- | ---: | ---: |
 | Crate guides at `8fbeb3c` | 40,072 | 5,721 |
 | Generator refactor at `065aecc` | 39,963 | 5,774 |
-| With the lookup fix | 39,980 | 5,803 |
+| Lookup fix at `51e66f5` | 39,980 | 5,803 |
 
 On Linux, three new regressions failed before the fix and passed afterward.
 Formatting, release Clippy, 214 workspace unit tests, the beginner walkthrough,
@@ -285,3 +285,22 @@ seven native host tests and both installed smoke tests passed. The two
 targeted release CLI runs reported 106 passes. Missing `wsdl2h` limited
 gSOAP coverage. The full integration suite and native macOS and Windows
 checks remain outstanding.
+
+### Generated resource dependencies after `51e66f5`
+
+The [native build](../crates/build/src/builder/plan.rs) checks declared
+inputs and paths from generator dependency files together. It reads the
+new dependency file after generation so the next check uses the current
+asset list. The [CMake export](../crates/packaging/src/export.rs) uses one
+table to select and invoke dependency file helpers for GLib, Qt shaders
+and Protobuf.
+
+The [GLib test](../tests/cli/desktop.rs) checks the embedded bytes after
+changing direct and indirect symlinks to older assets. The
+[CMake helper](../crates/packaging/src/export/resource_depfile.cmake)
+tracks directories containing those links. Creating an unrelated file in
+one of those directories triggered one extra rebuild in a Linux Ninja
+fixture. Removing the asset from the manifest stopped tracking its link.
+
+The Rust counter measured **40,005 production lines**, up 25 from
+`51e66f5`. The new CMake helper adds 37 lines outside the Rust count.

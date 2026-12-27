@@ -904,6 +904,9 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   reached through other links. For example, if `sdk/stable` points to
   `current`, replacing `sdk/current` can trigger recompilation or relinking
   even when the new SDK files are older.
+- Native builds also track the files reported by code generators in their
+  dependency files. Redirecting a directory symlink to an older GLib asset
+  outside `build/` triggers resource generation even if the manifest is unchanged.
 - On Unix, Easypp also records which file each input outside `build/`
   selected (its device and inode), and which directory each explicit include
   search root selected. Moving a prepared tree into place, as in

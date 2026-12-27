@@ -98,7 +98,10 @@
   `easypp run` and `easypp debug` prepend the project's `data/` to `XDG_DATA_DIRS`.
   The [KMines example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/kf6/kmines/) uses these conventions.
 - **GLib resources** use `glib-compile-resources` for each `.gresource.xml`
-  manifest. Changes to listed files regenerate the C source. Static builds
+  manifest. Changes to listed files regenerate the C source. Native builds
+  and CMake exports also detect a symlink redirected to an older asset.
+  The export tracks the directory containing each link, so adding or
+  removing a sibling file there can also trigger regeneration. Static builds
   link that source directly into executables for startup registration.
   Shared libraries carry their own resources, including after installation.
   The [VTE example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/gtk/vte/) contains the

@@ -28,9 +28,25 @@ use std::path::{Path, PathBuf};
 const CMAKE_LISTS: &str = "CMakeLists.txt";
 const SANITIZERS: &str = "cmake/EasyppSanitizers.cmake";
 const INSTALL: &str = "cmake/EasyppInstall.cmake";
-const PROTOBUF_DEPFILE: &str = "cmake/EasyppProtobufDepfile.cmake";
-const SHADER_DEPFILE: &str = "cmake/EasyppShaderDepfile.cmake";
 const DEPFILE_PATHS: &str = include_str!("export/depfile_paths.cmake");
+// Use the same mapping to ship a helper and to invoke it after generation.
+const DEPFILE_HELPERS: &[(Tool, &str, &str)] = &[
+    (
+        Tool::GlibCompileResources,
+        "cmake/EasyppResourceDepfile.cmake",
+        include_str!("export/resource_depfile.cmake"),
+    ),
+    (
+        Tool::Qsb,
+        "cmake/EasyppShaderDepfile.cmake",
+        include_str!("export/shader_depfile.cmake"),
+    ),
+    (
+        Tool::Protoc,
+        "cmake/EasyppProtobufDepfile.cmake",
+        include_str!("export/protobuf_depfile.cmake"),
+    ),
+];
 const BISON_OUTPUTS: &str = "cmake/EasyppBisonOutputs.cmake";
 const WAYLAND: &str = "cmake/EasyppWayland.cmake";
 const CAPTURE_STDOUT: &str = "cmake/EasyppCaptureOutput.cmake";
@@ -507,7 +523,6 @@ endif()
     // Each helper is shipped only when its associated generator is active.
     let helper = |path: &str, body: &str| {
         let prelude = match path {
-            SHADER_DEPFILE | PROTOBUF_DEPFILE => DEPFILE_PATHS,
             RUN_GENERATOR => easypp_build::project::GENERATOR_RUNNER,
             _ => "",
         };
@@ -539,16 +554,11 @@ endif()
     }
     if uses(Tool::Qsb) {
         w.push_str("find_program(EASYPP_SPIRV_OPT spirv-opt PATHS ENV PATH NO_DEFAULT_PATH)\n\n");
-        files.push(helper(
-            SHADER_DEPFILE,
-            include_str!("export/shader_depfile.cmake"),
-        ));
     }
-    if uses(Tool::Protoc) {
-        files.push(helper(
-            PROTOBUF_DEPFILE,
-            include_str!("export/protobuf_depfile.cmake"),
-        ));
+    for &(tool, path, body) in DEPFILE_HELPERS {
+        if uses(tool) {
+            files.push((path.into(), format!("{GENERATED}{DEPFILE_PATHS}{body}")));
+        }
     }
     if uses(Tool::WaylandScanner) {
         let _ = writeln!(w, "include({WAYLAND})\n");
@@ -1126,10 +1136,11 @@ fn emit_command(w: &mut String, step: &codegen::Step) {
     if let Some(depfile) = &step.depfile {
         let path = depfile.display();
         let arg = format!("\"-Ddepfile={path}\"");
-        match step.tool {
-            "qsb" => script(w, SHADER_DEPFILE, &arg, ""),
-            "protoc" => script(w, PROTOBUF_DEPFILE, &arg, ""),
-            _ => {}
+        if let Some((_, helper, _)) = DEPFILE_HELPERS
+            .iter()
+            .find(|(tool, _, _)| tool.name() == step.tool)
+        {
+            script(w, helper, &arg, "");
         }
         let _ = writeln!(w, "  DEPFILE \"{path}\"");
     }

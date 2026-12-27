@@ -1945,6 +1945,83 @@ fn kde_kconfig_incremental_build() {
 }
 
 #[test]
+#[ignore = "requires GLib development tools, CMake and Ninja"]
+fn glib_resources_follow_a_redirected_asset_directory() {
+    use std::os::unix::fs::symlink;
+
+    let p = Project::temporary("glib-asset-link");
+    p.write("first/value.txt", "old")
+        .write("second/value.txt", "new")
+        .write("third/value.txt", "last")
+        .write(
+            "src/bin/check/data.gresource.xml",
+            r#"<gresources><gresource prefix="/demo"><file alias="value.txt">linked assets/value.txt</file></gresource></gresources>"#,
+        )
+        .write(
+            "src/bin/check/main.c",
+            r#"#include <gio/gio.h>
+#include <stdio.h>
+int main(void) {
+    GBytes *data = g_resources_lookup_data("/demo/value.txt", 0, NULL);
+    if (!data) return 1;
+    fwrite(g_bytes_get_data(data, NULL), 1, g_bytes_get_size(data), stdout);
+    g_bytes_unref(data);
+    return 0;
+}
+"#,
+        );
+    let link = p.dir.join("src/bin/check/linked assets");
+    let run = || {
+        let out = p.run(&["run", "--release"]);
+        assert!(out.status.success(), "{}", text(&out));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let current = p.dir.join("first/current");
+    symlink("../second", &current).unwrap();
+    symlink(p.dir.join("first"), &link).unwrap();
+    assert_eq!(run(), "old");
+    p.ok(&["export-cmake"]);
+    run_cmake(
+        &p,
+        &[
+            "-S",
+            ".",
+            "-B",
+            "build-cmake",
+            "-G",
+            "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+        ],
+    );
+    let build = || run_cmake(&p, &["--build", "build-cmake"]);
+    let exported = || {
+        let out = Command::new(p.dir.join("build-cmake/check"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    build();
+    assert_eq!(exported(), "old");
+    assert!(build().contains("no work to do"));
+    // All assets predate the first build. Only the directory links change.
+    fs::remove_file(&link).unwrap();
+    symlink(&current, &link).unwrap();
+    assert_eq!(run(), "new");
+    assert!(!p.ok(&["build", "--release"]).contains("Generating"));
+    build();
+    assert_eq!(exported(), "new");
+    assert!(build().contains("no work to do"));
+    // The dependency file now goes through a second, relative symlink.
+    fs::remove_file(&current).unwrap();
+    symlink("../third", &current).unwrap();
+    assert_eq!(run(), "last");
+    build();
+    assert_eq!(exported(), "last");
+    assert!(build().contains("no work to do"));
+}
+
+#[test]
 #[ignore = "requires GLib development tools"]
 fn glib_resources_build_and_regenerate() {
     let p = Project::new("glib-resources");
