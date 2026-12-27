@@ -36,15 +36,15 @@ flowchart TD
 
 | Crate | Start here |
 | --- | --- |
-| `easypp-core` | `layout` finds and locks the project root. `source` classifies files and scans source text. `options` selects build directories, and `toolchain` chooses compilers and flags. [Crate modules](crates/core/src/lib.rs) |
-| `easypp-provision` | `dependency` prepares Git and local sources alongside Conan, vcpkg, and Spack metadata. `git` fetches single revisions for source dependencies and the example catalog. [Crate modules](crates/provision/src/lib.rs) |
-| `easypp-deps` | `system` maps headers to libraries and flags, and `cmake` reads installed CMake targets. `qt` and `kde` recognize framework inputs and tools. [Crate modules](crates/deps/src/lib.rs) |
-| `easypp-build` | `project` discovers targets and dependencies. `builder` creates and executes the build plan. `cache` stores discovery results. [Crate modules](crates/build/src/lib.rs) |
-| `easypp-runner` | `Stage` keeps executables, libraries, and generated data available across rebuilds. `testrun` shares staging and reports between native tests and the [ReFrame adapter](crates/runner/src/testrun/reframe.rs). [Runtime and debugging](crates/runner/src/lib.rs) |
-| `easypp-packaging` | CMake export and native installation use the same library metadata and header selection. [Crate modules](crates/packaging/src/lib.rs) |
-| `easypp-platforms` | `firmware` builds board images. `kernel` delegates module builds to Kbuild and assembles the QEMU kernel-test guest. [Crate modules](crates/platforms/src/lib.rs) |
-| `easypp-experiments` | `submit` freezes inputs and schedules work. The worker, history, and archive modules handle the job lifecycle. [Crate modules](crates/experiments/src/lib.rs) |
-| `easypp-hpc` | `hpc` replays project environment settings and `easypp.lock`. `discovery` checks headers and tools against the active stack, then probes candidate modules. `slurm` manages allocations, builds on one task, and generates or reuses the project launcher. [Crate modules](crates/hpc/src/lib.rs) |
+| [`easypp-core`](crates/core/README.md) | `layout` finds and locks the project root. `source` classifies files and scans source text. `options` selects build directories, and `toolchain` chooses compilers and flags. [Crate modules](crates/core/src/lib.rs) |
+| [`easypp-provision`](crates/provision/README.md) | `dependency` prepares Git and local sources alongside Conan, vcpkg, and Spack metadata. `git` fetches single revisions for source dependencies and the example catalog. [Crate modules](crates/provision/src/lib.rs) |
+| [`easypp-deps`](crates/deps/README.md) | `system` maps headers to libraries and flags, and `cmake` reads installed CMake targets. `qt` and `kde` recognize framework inputs and tools. [Crate modules](crates/deps/src/lib.rs) |
+| [`easypp-build`](crates/build/README.md) | `project` discovers targets and dependencies. `builder` creates and executes the build plan. `cache` stores discovery results. [Crate modules](crates/build/src/lib.rs) |
+| [`easypp-runner`](crates/runner/README.md) | `Stage` keeps executables, libraries, and generated data available across rebuilds. `testrun` shares staging and reports between native tests and the [ReFrame adapter](crates/runner/src/testrun/reframe.rs). [Runtime and debugging](crates/runner/src/lib.rs) |
+| [`easypp-packaging`](crates/packaging/README.md) | CMake export and native installation use the same library metadata and header selection. [Crate modules](crates/packaging/src/lib.rs) |
+| [`easypp-platforms`](crates/platforms/README.md) | `firmware` builds board images. `kernel` delegates module builds to Kbuild and assembles the QEMU kernel-test guest. [Crate modules](crates/platforms/src/lib.rs) |
+| [`easypp-experiments`](crates/experiments/README.md) | `submit` freezes inputs and schedules work. The worker, history, and archive modules handle the job lifecycle. [Crate modules](crates/experiments/src/lib.rs) |
+| [`easypp-hpc`](crates/hpc/README.md) | `hpc` replays project environment settings and `easypp.lock`. `discovery` checks headers and tools against the active stack, then probes candidate modules. `slurm` manages allocations, builds on one task, and generates or reuses the project launcher. [Crate modules](crates/hpc/src/lib.rs) |
 
 ## From command to executable
 
