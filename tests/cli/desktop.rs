@@ -1305,7 +1305,10 @@ fn qt_qml_resources_build_and_regenerate() {
     );
     p.write(
         "src/bin/qml-counter/custom.qrc",
-        "<RCC><qresource prefix=\"/custom\"><file>Legacy.qml</file></qresource></RCC>\n",
+        r#"<RCC><qresource prefix="/custom">
+            <!-- <file>qml/Main.qml</file> -->
+            <file><![CDATA[Legacy.qml]]></file>
+        </qresource></RCC>"#,
     );
 
     let run = |command: &Path, args: &[&str]| {
@@ -1326,7 +1329,9 @@ fn qt_qml_resources_build_and_regenerate() {
     };
     let build_and_run = || run(Path::new(easypp()), &["run", "--release", "--", "--check"]);
     assert!(build_and_run().contains("rcc (QML)"));
-    assert!(!build_and_run().contains("rcc (QML)"));
+    let unchanged = build_and_run();
+    assert!(!unchanged.contains("rcc (QML)"));
+    assert!(!unchanged.contains("Generating rcc"), "{unchanged}");
     p.write(
         "src/bin/qml-counter/qml/labels.js",
         "function counterText(count) { return ['Count:', count].join(' ') }\n",

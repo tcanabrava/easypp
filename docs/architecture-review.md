@@ -316,3 +316,24 @@ native host tests and both installed smoke tests passed. Two targeted
 release CLI runs reported 121 passes. Missing `wsdl2h` limited gSOAP
 coverage. The full integration suite and native macOS and Windows checks
 remain outstanding.
+
+### Qt resource manifests after `ec1c253`
+
+[Qt discovery](../crates/deps/src/qt.rs) uses the existing XML reader to
+identify resource paths for automatic QML bundles and native rebuilds.
+In two Linux CMake exports, a commented-out entry removed `Main.qml`
+from the automatic bundle, and CDATA left `Legacy.qml` in both bundles.
+After the fix, only `Main.qml` was automatic in each export.
+
+The [Qt Quick test](../tests/cli/desktop.rs) and the resource path unit
+test failed before the fix and passed afterward. A native fixture used
+XML escapes for one asset path and CDATA for another. Editing either
+asset updated its embedded bytes. Editing a file mentioned only in a
+comment and repeating an unchanged build both skipped resource generation.
+Production Rust increased by seven lines to **40,012**.
+
+On Linux, formatting, release Clippy, all 215 workspace unit tests,
+63 targeted release CLI tests, the beginner walkthrough, seven native
+host tests and both installed smoke tests passed. The Conan smoke test
+reused its isolated cache. The full integration suite and native macOS
+and Windows checks remain outstanding.

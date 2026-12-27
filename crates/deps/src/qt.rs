@@ -803,21 +803,29 @@ fn resource_files(qrc: &Path) -> Vec<PathBuf> {
     };
     let base = qrc.parent().unwrap_or(Path::new("."));
     let mut out = Vec::new();
-    let mut rest = text.as_str();
-    while let Some(start) = rest.find("<file") {
-        rest = &rest[start..];
-        let Some(open_end) = rest.find('>') else {
-            break;
-        };
-        let Some(close) = rest.find("</file>") else {
-            break;
-        };
-        if open_end < close
-            && let Ok(path) = quick_xml::escape::unescape(rest[open_end + 1..close].trim())
-        {
-            out.push(base.join(path.as_ref()));
+    let mut reader = Reader::from_str(&text);
+    let mut path = None;
+    // Only active <file> elements claim QML files. Leave manifest diagnostics to rcc.
+    while let Ok(event) = reader.read_event() {
+        match (event, &mut path) {
+            (Event::Eof, _) => break,
+            (Event::Start(tag), _) if tag.name().as_ref() == "file" => path = Some(String::new()),
+            (Event::End(tag), Some(name)) if tag.name().as_ref() == "file" => {
+                out.push(base.join(name));
+                path = None;
+            }
+            (text @ (Event::Text(_) | Event::CData(_)), Some(name)) => name.push_str(&text),
+            (Event::GeneralRef(entity), Some(name)) => {
+                if let Some(value) = quick_xml::escape::resolve_xml_entity(&entity) {
+                    name.push_str(value);
+                } else if let Ok(Some(ch)) = entity.resolve_char_ref() {
+                    name.push(ch);
+                } else {
+                    path = None;
+                }
+            }
+            _ => {}
         }
-        rest = &rest[close + "</file>".len()..];
     }
     out
 }
@@ -825,6 +833,25 @@ fn resource_files(qrc: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resource_paths_follow_xml_text_and_ignore_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("assets.qrc");
+        fs::write(
+            &manifest,
+            r#"<RCC><qresource>
+                <!-- <file>unused.qml</file> -->
+                <file alias="a>b">A &amp; B&#46;qml</file>
+                <file><![CDATA[ data&more.txt ]]></file>
+            </qresource></RCC>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resource_files(&manifest),
+            ["A & B.qml", " data&more.txt "].map(|path| dir.path().join(path))
+        );
+    }
 
     #[test]
     fn reads_missing_qml_import_diagnostics() {

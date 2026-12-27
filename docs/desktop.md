@@ -49,8 +49,10 @@
     available at `qrc:/qml/Main.qml` to `QQmlApplicationEngine`. The bundle
     preserves relative paths and includes `.js`, `.mjs`, and `qmldir` files.
     Libraries use `qrc:/libs/<library>/` as their resource prefix. Use a
-    `.qrc` for additional assets or custom aliases. CMake exports use the
-    same resource URLs. See [the Qt QML example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/qt/qt-qml).
+    `.qrc` for additional assets or custom aliases. Easypp skips QML files
+    already listed in a `.qrc` when creating the automatic bundle. It ignores
+    commented-out entries. CMake exports use the same resource URLs.
+    See [the Qt QML example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/qt/qt-qml).
     For automatic C++ type registration, put a `module Your.Uri` declaration
     in the executable's or library's `qml/qmldir` and annotate C++ types in headers with
     `QML_ELEMENT` or `QML_NAMED_ELEMENT`. Easypp reads the version from
