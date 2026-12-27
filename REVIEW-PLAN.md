@@ -420,6 +420,16 @@ for stable behavior. Track architecture findings and measurements in the
   validates restart numbers for both logs and failure markers. Only
   directories count as markers. The [local array and submission tests](tests/cli/experiments.rs)
   and [Slurm log test](tests/cli/slurm.rs) reproduced the failures on Linux.
+- [x] **HIGH · Wrong-cluster cancellation of Slurm arrays.** At `ff2d5c0`,
+  when `sbatch` returned a bare ID, an allocation on Iris protected only its
+  own task. Cancelling the array or a queued sibling still reached the mock
+  `scancel` on Aion. [History](crates/experiments/src/history.rs) now checks
+  the recorded allocations when the submission lacks a cluster name.
+  The [regression](tests/cli/experiments.rs) covers previous attempts,
+  conflicting sites, grouped records, stale files and independent preparation
+  jobs. On December 27, a Linux fixture with 100,000 tasks and only the last
+  allocation recorded blocked all 15 wrong-cluster requests. Median times
+  for five queries each were 24–26 ms on tmpfs. No live scheduler was used.
 - [x] **LOW · Tampering test changed inputs too early.**
   `queued_tasks_use_frozen_inputs_and_detect_tampering` failed once locally: the job's
   supervisor was gone right after a task was seen running. A task is `RUNNING` while

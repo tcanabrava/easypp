@@ -263,6 +263,47 @@ pub(super) fn slurm_log(
     }
 }
 
+// A bare sbatch response can leave the cluster unknown until a worker starts.
+// A pending task shares the cluster of the other tasks in its array.
+fn cancellation_cluster(dir: &Path, job: Job, preparation: bool) -> io::Result<Option<String>> {
+    let submitted = if preparation {
+        job.build_cluster
+    } else {
+        job.cluster
+    };
+    if submitted.is_some() {
+        return Ok(submitted);
+    }
+    let mut expected = None;
+    let mut check = |task: &Task| {
+        let earlier = task.previous_attempts.iter().filter_map(|attempt| {
+            attempt["execution"]["allocation"]["SLURM_CLUSTER_NAME"].as_str()
+        });
+        for cluster in accounting::cluster_of(task).into_iter().chain(earlier) {
+            match &expected {
+                None => expected = Some(cluster.to_owned()),
+                Some(site) if site == cluster => {}
+                Some(site) => {
+                    return Err(io::Error::other(format!(
+                        "conflicting Slurm clusters in project history: {site} and {cluster}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    };
+    let base = if preparation || job.array.is_some() {
+        dir.join("prepare")
+    } else {
+        task_path(dir, None)
+    };
+    check(&Task::load(&base)?)?;
+    if !preparation && let Some(spec) = &job.array {
+        Records::visit_recorded(dir, spec, check)?;
+    }
+    Ok(expected)
+}
+
 pub(super) fn check_cancel_target(root: &Path, id: &str) -> io::Result<()> {
     let mut jobs = slurm_jobs(root, id)?.into_iter();
     let Some((dir, job, preparation)) = jobs.next() else {
@@ -276,22 +317,8 @@ pub(super) fn check_cancel_target(root: &Path, id: &str) -> io::Result<()> {
     if job.restored {
         return Err(io::Error::other("cannot cancel a restored experiment"));
     }
-    let index = job.slurm_task(id, preparation)?;
-    let mut expected = if preparation {
-        job.build_cluster
-    } else {
-        job.cluster
-    };
-    if expected.is_none() {
-        // Older records may only identify the cluster inside an allocation.
-        let base = if preparation || (index.is_none() && job.array.is_some()) {
-            dir.join("prepare")
-        } else {
-            task_path(&dir, index)
-        };
-        expected = accounting::cluster_of(&Records::load(&base, index)?).map(str::to_owned);
-    }
-    if let Some(expected) = expected {
+    job.slurm_task(id, preparation)?;
+    if let Some(expected) = cancellation_cluster(&dir, job, preparation)? {
         let current = slurm::cluster_name().ok_or_else(|| io::Error::other(format!(
             "cannot verify the active Slurm cluster for job {id} on {expected}. Check scontrol show config and SLURM_CLUSTERS."
         )))?;

@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use std::os::fd::AsFd;
 
 type Group = BTreeMap<u32, Task>;
+const GROUP_PREFIX: &str = "tasks-";
 
 fn group_path(dir: &Path, index: u32) -> PathBuf {
-    dir.join(format!("tasks-{}.json", Array::group(index)))
+    dir.join(format!("{GROUP_PREFIX}{}.json", Array::group(index)))
 }
 
 fn saved(path: &Path) -> io::Result<Option<Group>> {
@@ -88,6 +89,40 @@ pub(super) struct Records {
 }
 
 impl Records {
+    // A queued array can have 100,000 indices and only one allocation.
+    // Keep compaction from moving records during the directory scan.
+    pub(super) fn visit_recorded(
+        dir: &Path,
+        spec: &str,
+        mut visit: impl FnMut(&Task) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let lock = generated::FileLock::directory(dir)?;
+        lock.lock_shared()?;
+        let mut loose = std::collections::HashSet::new();
+        let mut groups = std::collections::HashSet::new();
+        for entry in fs::read_dir(dir)? {
+            let name = entry?.file_name();
+            let Some(stem) = name.to_str().and_then(|s| s.strip_suffix(".json")) else {
+                continue;
+            };
+            if let Some(group) = stem
+                .strip_prefix(GROUP_PREFIX)
+                .and_then(|s| s.parse::<u32>().ok())
+            {
+                groups.insert(group);
+            } else if let Ok(index) = stem.parse::<u32>() {
+                loose.insert(index);
+            }
+        }
+        let mut records = Self::default();
+        for index in Array::parse(Some(spec))?.tasks.into_iter().flatten() {
+            if loose.contains(&index) || groups.contains(&Array::group(index)) {
+                visit(&records.next(dir, &[Some(index)], false)?)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn load(base: &Path, index: Option<u32>) -> io::Result<Task> {
         match index {
             Some(_) => Self::default().next(base.parent().unwrap(), &[index], false),

@@ -517,14 +517,15 @@ echo '51_0.0|COMPLETED|0:0|10|0|11K|1|easypp|iris'
     assert_eq!(pending["preparation"]["execution"]["state"], "PENDING");
 }
 
-#[test]
-fn slurm_cancel_checks_the_project_cluster_before_invoking_scancel() {
+fn cancellation_fixture(p: &Project) -> impl Fn(&str, &[&str]) -> Output + '_ {
     use std::os::unix::fs::PermissionsExt;
-    let p = Project::temporary("cancel-cluster");
     p.write("src/bin/check.c", "int main(void){return 0;}\n");
     p.write(
         "tools/sbatch",
-        "#!/bin/sh\ncase $* in *--array=*) echo '89;iris';; *) echo '88;iris';; esac\n",
+        r#"#!/bin/sh
+case "$*" in *--array=*) id=89;; *) id=88;; esac
+if [ -n "$SLURM_CLUSTERS" ]; then echo "$id;iris"; else echo "$id"; fi
+"#,
     );
     p.write("tools/scancel", "#!/bin/sh\necho \"$*\" >> cancelled\n");
     for tool in ["sbatch", "scancel"] {
@@ -534,7 +535,7 @@ fn slurm_cancel_checks_the_project_cluster_before_invoking_scancel() {
         )
         .unwrap();
     }
-    let run = |cluster: &str, args: &[&str]| {
+    move |cluster, args| {
         Command::new(easypp())
             .current_dir(&p.dir)
             .env("PATH", p.dir.join("tools"))
@@ -543,7 +544,13 @@ fn slurm_cancel_checks_the_project_cluster_before_invoking_scancel() {
             .args(args)
             .output()
             .unwrap()
-    };
+    }
+}
+
+#[test]
+fn slurm_cancel_checks_the_project_cluster_before_invoking_scancel() {
+    let p = Project::temporary("cancel-cluster");
+    let run = cancellation_fixture(&p);
     let submit = || {
         assert!(
             run("iris", &["jobs", "submit", "--array", "0-2"])
@@ -573,6 +580,70 @@ fn slurm_cancel_checks_the_project_cluster_before_invoking_scancel() {
     assert_eq!(
         fs::read_to_string(p.dir.join("cancelled")).unwrap(),
         "--name=easypp 89_0\n"
+    );
+}
+
+#[test]
+fn slurm_cancel_checks_allocations_when_sbatch_only_returned_numbers() {
+    let p = Project::temporary("cancel-allocations");
+    let run = cancellation_fixture(&p);
+    let out = run("", &["jobs", "submit", "--array", "1,3,259"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let rows: serde_json::Value =
+        serde_json::from_slice(&run("", &["jobs", "89", "--json"]).stdout).unwrap();
+    let dir = Path::new(rows[0]["directory"].as_str().unwrap());
+    let allocation = |site| {
+        serde_json::json!({
+            "state": "COMPLETED", "finished": 1, "allocation": {"SLURM_CLUSTER_NAME": site}
+        })
+    };
+    let iris = allocation("iris");
+    let reject = |id| {
+        let out = run("aion", &["jobs", "cancel", id]);
+        assert!(!out.status.success(), "unexpected cancellation of {id}");
+        assert!(
+            text(&out).contains("iris") && text(&out).contains("aion"),
+            "{}",
+            text(&out)
+        );
+    };
+    fs::write(dir.join("prepare.json"), iris.to_string()).unwrap();
+    reject("89_1");
+    // Older submissions can identify the cluster only on one array task.
+    fs::rename(dir.join("prepare.json"), dir.join("3.json")).unwrap();
+    for id in ["89", "89_1", "89_3", "89_259"] {
+        reject(id);
+    }
+    // A restart may not have supplied its allocation yet.
+    let retry = serde_json::json!({
+        "state": "RUNNING", "restart_count": 1, "previous_attempts": [{"execution": iris}]
+    });
+    fs::write(dir.join("3.json"), retry.to_string()).unwrap();
+    reject("89");
+    // Unsubmitted indices must not influence cancellation.
+    fs::write(dir.join("260.json"), allocation("aion").to_string()).unwrap();
+    // A compacted group takes precedence over leftover loose files.
+    let group = serde_json::json!({"1": iris, "3": iris});
+    fs::write(dir.join("tasks-0.json"), group.to_string()).unwrap();
+    fs::write(dir.join("3.json"), allocation("aion").to_string()).unwrap();
+    reject("89_259");
+    assert!(!p.exists("cancelled"));
+    assert!(run("iris", &["jobs", "cancel", "89_259"]).status.success());
+    fs::write(dir.join("259.json"), allocation("aion").to_string()).unwrap();
+    for site in ["iris", "aion"] {
+        let out = run(site, &["jobs", "cancel", "89"]);
+        assert!(
+            !out.status.success() && text(&out).contains("conflicting"),
+            "{}",
+            text(&out)
+        );
+    }
+    // The independently submitted preparation job uses its own allocation.
+    fs::write(dir.join("prepare.json"), iris.to_string()).unwrap();
+    reject("88");
+    assert_eq!(
+        fs::read_to_string(p.dir.join("cancelled")).unwrap(),
+        "--name=easypp 89_259\n"
     );
 }
 

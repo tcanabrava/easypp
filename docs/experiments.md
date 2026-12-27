@@ -80,8 +80,14 @@ the first worker builds and subsequent workers reuse that executable.
 In a project, easypp refuses to cancel a Slurm ID that matches multiple
 submissions or an index outside the recorded array. When the submission
 or its allocation identifies a cluster, easypp also requires a matching
-active cluster. Check `scontrol show config` and `SLURM_CLUSTERS` if they
-disagree. Easypp refuses cancellation when `SLURM_CLUSTERS` selects
+active cluster. If the array submission has no cluster name, Easypp checks
+the recorded allocations for the preparation job and all submitted tasks,
+including earlier attempts. This also protects tasks that are still queued.
+Conflicting cluster names block cancellation. Cancelling the preparation
+job by its own ID checks only that job.
+
+Check `scontrol show config` and `SLURM_CLUSTERS` if the active cluster
+differs from the recorded one. Easypp refuses cancellation when `SLURM_CLUSTERS` selects
 multiple clusters, including `all`. For jobs outside project history
 and old records without a cluster, verify the site and ID yourself.
 
