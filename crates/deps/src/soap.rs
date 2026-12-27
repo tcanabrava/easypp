@@ -1,6 +1,7 @@
 //! Discover local SOAP client bindings from includes and WSDL files.
 
 use crate::codegen::{self, Host, Plan, Role, Stage, Step, Tool, by_stem};
+use crate::system::{SysDep, System};
 use easypp_core::project_config::{SoapBackend, SoapBinding, header_name};
 use easypp_core::source::Lang;
 use quick_xml::{Reader, events::Event};
@@ -319,6 +320,7 @@ fn schema_imports(wsdl: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 impl codegen::Input for Input {
+    const LOOKUP: fn(&System, &str) -> Option<SysDep> = System::named_provider;
     const PUBLIC_DIR: Option<&str> = Some(OUTPUT_DIR);
 
     fn path(&self) -> &Path {

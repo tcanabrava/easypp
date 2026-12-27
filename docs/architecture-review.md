@@ -264,3 +264,24 @@ Formatting, release Clippy, all 208 workspace unit tests, 58 targeted CLI
 tests, the beginner walkthrough, seven native host tests and both installed
 smoke tests passed on Linux. The full integration suite, live Slurm and
 native macOS and Windows checks remain outstanding.
+
+### Generator requirements after `065aecc`
+
+[Input and Host](../crates/deps/src/codegen/generator.rs) let each generator
+declare its requirements and share command planning between native builds
+and CMake exports. The [lookup fix](../crates/deps/src/system.rs) keeps
+normalized pkg-config names for desktop generators, exact package names
+for Protobuf, and installed CMake targets as a fallback for SOAP.
+
+| Revision | Production Rust | Embedded tests |
+| --- | ---: | ---: |
+| Crate guides at `8fbeb3c` | 40,072 | 5,721 |
+| Generator refactor at `065aecc` | 39,963 | 5,774 |
+| With the lookup fix | 39,980 | 5,803 |
+
+On Linux, three new regressions failed before the fix and passed afterward.
+Formatting, release Clippy, 214 workspace unit tests, the beginner walkthrough,
+seven native host tests and both installed smoke tests passed. The two
+targeted release CLI runs reported 106 passes. Missing `wsdl2h` limited
+gSOAP coverage. The full integration suite and native macOS and Windows
+checks remain outstanding.

@@ -15,6 +15,7 @@
 
 use crate::codegen::{
     Context, Generator, Host, Need, Plan, Role, Stage, Step, Tool, find_tool, has_extension,
+    missing_package,
 };
 use crate::system::{SysDep, System};
 use easypp_core::{
@@ -124,7 +125,11 @@ impl Generator for QtFiles {
         let qrc = self.qrc.first().map(|qrc| ("Qt6Core", qrc));
         qml.into_iter()
             .chain(qrc)
-            .map(|(name, file)| system.require(name, file))
+            .map(|(name, file)| {
+                system
+                    .package(name)
+                    .ok_or_else(|| missing_package(name, file))
+            })
             .collect()
     }
 

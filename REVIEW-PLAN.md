@@ -130,6 +130,15 @@ for stable behavior. Track architecture findings and measurements in the
   `/usr/include`.
   `<stacktrace>` links GCC's separate library. See the [regressions](tests/cli/libraries.rs).
   One of them links a real call from each of 39 common headers when it is installed.
+- [x] **HIGH · Generator dependency lookup.** At `065aecc`, Linux
+  `easypp info` panicked with missing `grpc++` metadata and with a
+  `GIO-2.0.pc` alias. Link flags alone could lead to indexing an absent
+  CMake target. The [resolver](crates/deps/src/system.rs) checks the target
+  first. Each [generator](crates/deps/src/codegen/generator.rs) selects
+  its lookup rules. Three regressions failed before the fix and passed
+  afterward. The same two projects now report the service schema that
+  needs `grpc++` and select `GIO-2.0`, respectively. The Linux generator
+  and packaging tests passed with gSOAP coverage limited by missing `wsdl2h`.
 - [x] **LOW · Unclear run errors.** `easypp run` for a Windows or macOS target handed the
   program to QEMU, which cannot run it, or asked for QEMU to be installed. When `exclude`
   left out every program, the error said that there were none. Both now

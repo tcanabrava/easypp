@@ -12,6 +12,9 @@ pub trait Input {
     const TOOLS: &[Tool] = &[];
     /// Libraries the generated code uses, even when no source includes them.
     const PACKAGES: &[&str] = &[];
+    /// Desktop generators accept normalized pkg-config names. Bindings
+    /// can require exact names or allow installed CMake targets.
+    const LOOKUP: fn(&System, &str) -> Option<SysDep> = System::package;
     /// What the build does with the output.
     const ROLE: Role = Role::Source;
     /// What `easypp info` counts. Without it, every file has its own line.
@@ -80,7 +83,9 @@ impl<T: Input> Generator for Vec<T> {
     fn packages(&self, system: &System) -> Result<Vec<SysDep>, String> {
         self.iter()
             .flat_map(|input| input.packages().into_iter().map(move |name| (input, name)))
-            .map(|(input, name)| system.require(name, input.path()))
+            .map(|(input, name)| {
+                (T::LOOKUP)(system, name).ok_or_else(|| super::missing_package(name, input.path()))
+            })
             .collect()
     }
 

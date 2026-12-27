@@ -1,6 +1,7 @@
 //! Protocol Buffer and gRPC bindings generated with protoc.
 
 use crate::codegen::{self, Host, Plan, Role, Tool, arg, has_extension};
+use crate::system::{SysDep, System};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -77,18 +78,22 @@ pub fn discover(base: &Path, files: &[PathBuf], unresolved: &mut BTreeSet<String
         .into_iter()
         .flat_map(|backend| {
             let grpc = &grpc;
-            let packages: &[_] = match backend {
-                Backend::C => &["libprotobuf-c"],
-                Backend::Cpp if grpc.is_empty() => &["protobuf"],
-                Backend::Cpp => &["grpc++", "protobuf"],
-            };
-            relative.iter().map(move |(path, name)| Input {
-                path: (*path).clone(),
-                root: root.to_path_buf(),
-                relative: name.to_path_buf(),
-                backend,
-                grpc: backend == Backend::Cpp && grpc.contains(name),
-                packages,
+            relative.iter().map(move |(path, name)| {
+                let service = backend == Backend::Cpp && grpc.contains(name);
+                Input {
+                    path: (*path).clone(),
+                    root: root.to_path_buf(),
+                    relative: name.to_path_buf(),
+                    backend,
+                    grpc: service,
+                    // When present, service schemas supply both runtimes in link order.
+                    packages: match backend {
+                        Backend::C => &["libprotobuf-c"],
+                        Backend::Cpp if service => &["grpc++", "protobuf"],
+                        Backend::Cpp if grpc.is_empty() => &["protobuf"],
+                        Backend::Cpp => &[],
+                    },
+                }
             })
         })
         .collect()
@@ -105,6 +110,7 @@ pub fn depfile_paths(contents: &str) -> Option<impl Iterator<Item = &Path>> {
 }
 
 impl codegen::Input for Input {
+    const LOOKUP: fn(&System, &str) -> Option<SysDep> = System::exact_package;
     const PUBLIC_DIR: Option<&str> = Some(OUTPUT_DIR);
 
     fn path(&self) -> &Path {

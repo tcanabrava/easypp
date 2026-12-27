@@ -18,6 +18,10 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+pub(crate) fn missing_package(name: &str, input: &Path) -> String {
+    format!("{} needs the {name} development package", input.display())
+}
+
 /// When a step runs. Every step of a stage may run in parallel, after all
 /// steps of the stages before it.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

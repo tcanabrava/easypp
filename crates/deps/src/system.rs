@@ -420,12 +420,6 @@ impl System {
             .map(|&i| SysDep::Pkg(self.snapshot.packages[i].name.clone()))
     }
 
-    /// A package that the code generated from `input` uses.
-    pub(crate) fn require(&self, name: &str, input: &Path) -> Result<SysDep, String> {
-        self.named_provider(name)
-            .ok_or_else(|| format!("{} needs the {name} development package", input.display()))
-    }
-
     /// The system library behind an `#include`, if any.
     pub fn resolve(&self, include: &str) -> Option<SysDep> {
         if let Some(hit) = self.resolved.borrow().get(include) {
@@ -1063,11 +1057,15 @@ impl System {
     }
 
     fn cmake_dep(&self, name: &str) -> Result<SysDep, String> {
-        self.cmake_flags(name)?;
+        // A link item can supply flags without being an installed target.
         let targets = &self.snapshot.cmake_targets;
+        let target = targets
+            .get(name)
+            .ok_or_else(|| format!("no installed CMake target named {name}"))?;
+        self.cmake_flags(name)?;
         Ok(SysDep::CMake {
             target: name.to_owned(),
-            package: targets[name].package.clone(),
+            package: target.package.clone(),
             qt: crate::cmake::closure(targets, name)
                 .iter()
                 .any(|link| link.starts_with("Qt6::")),
@@ -2188,6 +2186,38 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn link_items_are_not_installed_cmake_targets() {
+        let system = Snapshot::default().into_system();
+        assert_eq!(system.named_provider("Threads::Threads"), None);
+    }
+
+    #[test]
+    fn generator_packages_keep_normalized_desktop_names() {
+        use crate::codegen::Generator;
+        let snapshot = packages(Path::new("include"), ["gio2.0"]);
+        let manifests = crate::glib::manifests(&["app.gresource.xml".into()]);
+        assert_eq!(
+            manifests.packages(&snapshot.into_system()).unwrap(),
+            [SysDep::Pkg("gio2.0".into())]
+        );
+    }
+
+    #[test]
+    fn missing_grpc_package_names_the_service_schema() {
+        use crate::codegen::Generator;
+        let system = packages(Path::new("include"), ["protobuf", "grpcpp"]).into_system();
+        let inputs = crate::protobuf::discover(
+            Path::new("app"),
+            &["app/message.proto".into(), "app/service.proto".into()],
+            &mut BTreeSet::from(["service.grpc.pb.h".into()]),
+        );
+        assert_eq!(
+            inputs.packages(&system).unwrap_err(),
+            "app/service.proto needs the grpc++ development package"
+        );
     }
 
     #[test]
