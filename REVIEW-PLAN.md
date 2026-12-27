@@ -152,6 +152,14 @@ for stable behavior. Track architecture findings and measurements in the
   link change. On Linux, Ninja and Unix Makefiles picked up older assets
   through file links, chained links and paths with spaces. The next
   unchanged build skipped generation in all six cases.
+- [x] **HIGH · Stale shader packs and Protobuf bindings in CMake exports.**
+  At `66aff8f`, Ninja reused a shader pack after a nested include directory
+  was redirected. A program also reported Protobuf field number 1 after
+  the schema changed it to 2 through a directory link. The
+  [shared helper](crates/packaging/src/export/depfile_paths.cmake) tracks
+  the directories containing those links. The [shader](tests/cli/desktop.rs)
+  and [schema](tests/cli/schema.rs) regressions failed before the fix and
+  passed afterward, including a second build with no work.
 - [x] **LOW · Unclear run errors.** `easypp run` for a Windows or macOS target handed the
   program to QEMU, which cannot run it, or asked for QEMU to be installed. When `exclude`
   left out every program, the error said that there were none. Both now

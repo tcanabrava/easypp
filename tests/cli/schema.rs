@@ -94,6 +94,55 @@ int main() {
 }
 
 #[test]
+fn exported_protobuf_tracks_a_redirected_schema_directory() {
+    use std::os::unix::fs::symlink;
+
+    if !have("protoc") || !package("protobuf") || !have("cmake") || !have("ninja") {
+        return;
+    }
+    let p = Project::temporary("protobuf-link");
+    p.write("src/bin/demo/proto/shared/reading.proto", COMMON)
+        .write("src/bin/demo/proto/api/forecast.proto", FORECAST)
+        .write("second/reading.proto", &COMMON.replace("value = 1", "value = 2"))
+        .write(
+            "src/bin/demo/main.cpp",
+            "#include \"api/forecast.pb.h\"\n#include <cstdio>\nint main() { std::printf(\"%d\", weather::Reading::kValueFieldNumber); }\n",
+        );
+    p.ok(&["export-cmake"]);
+    // Both versions predate the first build of the exported project.
+    let shared = p.dir.join("src/bin/demo/proto/shared");
+    fs::rename(&shared, p.dir.join("first")).unwrap();
+    symlink(p.dir.join("first"), &shared).unwrap();
+    cmake(
+        &p,
+        &[
+            "-S",
+            ".",
+            "-B",
+            "out",
+            "-G",
+            "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+        ],
+    );
+    let build = || cmake(&p, &["--build", "out", "-j2"]);
+    let field_number = || {
+        let out = Command::new(p.dir.join("out/demo")).output().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        out.stdout
+    };
+    build();
+    assert_eq!(field_number(), b"1");
+    assert!(build().contains("no work to do"));
+    fs::remove_file(&shared).unwrap();
+    symlink(p.dir.join("second"), &shared).unwrap();
+    let output = build();
+    assert!(output.contains("forecast.pb.cc"), "{output}");
+    assert_eq!(field_number(), b"2");
+    assert!(build().contains("no work to do"));
+}
+
+#[test]
 fn protobuf_c_uses_the_c_plugin_and_runtime() {
     // The protoc plugins and gdbus-codegen reject --version. Let the
     // actual generation step report failures once the executable is present.

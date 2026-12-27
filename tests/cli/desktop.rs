@@ -1805,6 +1805,28 @@ void main() { color = tint(); }
         assert_ne!(updated, fs::read(&pack).unwrap());
         run();
         assert!(build().contains("no work to do"));
+
+        // The nested include goes through a link that qsb omits from its depfile.
+        let palette = project.dir.join("src/bin/check/shaders/palette");
+        project
+            .write(
+                "red/color.glsl",
+                "vec4 tint() { return vec4(1, 0, 0, 1); }\n",
+            )
+            .write(
+                "blue/color.glsl",
+                "vec4 tint() { return vec4(0, 0, 1, 1); }\n",
+            )
+            .write(include, "#include \"palette/color.glsl\"\n");
+        std::os::unix::fs::symlink(project.dir.join("red"), &palette).unwrap();
+        build();
+        let red = fs::read(&pack).unwrap();
+        assert!(build().contains("no work to do"));
+        fs::remove_file(&palette).unwrap();
+        std::os::unix::fs::symlink(project.dir.join("blue"), &palette).unwrap();
+        assert!(build().contains("sample.frag.qsb"));
+        assert_ne!(red, fs::read(&pack).unwrap());
+        assert!(build().contains("no work to do"));
     }
 }
 

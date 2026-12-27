@@ -297,10 +297,22 @@ and Protobuf.
 
 The [GLib test](../tests/cli/desktop.rs) checks the embedded bytes after
 changing direct and indirect symlinks to older assets. The
-[CMake helper](../crates/packaging/src/export/resource_depfile.cmake)
+[CMake helper](../crates/packaging/src/export/depfile_paths.cmake)
 tracks directories containing those links. Creating an unrelated file in
 one of those directories triggered one extra rebuild in a Linux Ninja
 fixture. Removing the asset from the manifest stopped tracking its link.
 
-The Rust counter measured **40,005 production lines**, up 25 from
-`51e66f5`. The new CMake helper adds 37 lines outside the Rust count.
+At `66aff8f` the Rust counter measured **40,005 production lines**, up 25
+from `51e66f5`. The GLib helper added 37 lines outside the Rust count.
+Sharing the link check with Protobuf and Qt shaders added nine CMake lines
+across the three helpers. The shader scanner keeps each include path for
+link tracking and scans each resolved file once.
+
+On Linux with Ninja, both new regressions failed at `66aff8f` and passed
+after the change. Unix Makefiles also rebuilt the shader pack and bindings
+after a redirect and skipped generation on the next build. Formatting,
+release Clippy, 214 workspace unit tests, the beginner walkthrough, seven
+native host tests and both installed smoke tests passed. Two targeted
+release CLI runs reported 121 passes. Missing `wsdl2h` limited gSOAP
+coverage. The full integration suite and native macOS and Windows checks
+remain outstanding.

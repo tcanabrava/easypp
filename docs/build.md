@@ -510,6 +510,10 @@ their targets from these files. It never runs CMake for this.
   `_program` and a library's in `_lib`. CTest and the installed files keep the
   original names.
   Use `--force` to replace existing files at the generated paths.
+  Exported projects track symlinks in GLib assets, Qt shader includes and
+  Protobuf schema paths. Redirecting a link can select an older file, so
+  the build also watches the directory containing the link. Adding or
+  removing a sibling file there can trigger an extra generation step.
   Build the export and run `cmake --install build-cmake --prefix /path/to/prefix`
   to install its programs, libraries, headers, and development metadata.
 - **Formatting and linting** cover `src/bin`, `src/libs`, `src/tests`,
