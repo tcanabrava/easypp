@@ -9,7 +9,7 @@ mod generator;
 mod inputs;
 mod tools;
 
-pub use generator::{Generator, Host, Input};
+pub use generator::{Generator, Host, Input, Package};
 pub use inputs::{Context, Inputs};
 pub(crate) use tools::find_tool;
 pub use tools::{Need, Tool, Tools};
@@ -17,10 +17,6 @@ pub use tools::{Need, Tool, Tools};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-
-pub(crate) fn missing_package(name: &str, input: &Path) -> String {
-    format!("{} needs the {name} development package", input.display())
-}
 
 /// When a step runs. Every step of a stage may run in parallel, after all
 /// steps of the stages before it.

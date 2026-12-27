@@ -1,7 +1,7 @@
 //! Discover local SOAP client bindings from includes and WSDL files.
 
+use crate::codegen::Package::{self, ExactOrCMake};
 use crate::codegen::{self, Host, Plan, Role, Stage, Step, Tool, by_stem};
-use crate::system::{SysDep, System};
 use easypp_core::project_config::{SoapBackend, SoapBinding, header_name};
 use easypp_core::source::Lang;
 use quick_xml::{Reader, events::Event};
@@ -320,7 +320,6 @@ fn schema_imports(wsdl: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 impl codegen::Input for Input {
-    const LOOKUP: fn(&System, &str) -> Option<SysDep> = System::named_provider;
     const PUBLIC_DIR: Option<&str> = Some(OUTPUT_DIR);
 
     fn path(&self) -> &Path {
@@ -339,12 +338,16 @@ impl codegen::Input for Input {
         .into_iter()
     }
 
-    fn packages(&self) -> Vec<&'static str> {
+    fn packages(&self) -> &'static [Package] {
         match self.backend {
-            Backend::Kdsoap { server: true, .. } => vec![KD_SERVER, KD_CLIENT, "Qt6Core"],
-            Backend::Kdsoap { .. } => vec![KD_CLIENT, "Qt6Core"],
-            Backend::Gsoap { c: true, .. } => vec![GSOAP_C],
-            Backend::Gsoap { .. } => vec!["gsoap++"],
+            Backend::Kdsoap { server: true, .. } => &[
+                ExactOrCMake(KD_SERVER),
+                ExactOrCMake(KD_CLIENT),
+                ExactOrCMake("Qt6Core"),
+            ],
+            Backend::Kdsoap { .. } => &[ExactOrCMake(KD_CLIENT), ExactOrCMake("Qt6Core")],
+            Backend::Gsoap { c: true, .. } => &[ExactOrCMake(GSOAP_C)],
+            Backend::Gsoap { .. } => &[ExactOrCMake("gsoap++")],
         }
     }
 
@@ -478,4 +481,38 @@ impl GsoapSupport {
             imports: find("import"),
         }
     }
+}
+
+#[test]
+fn qt_resource_alias_does_not_satisfy_kdsoap_package_lookup() {
+    use crate::system::{Package, Snapshot, SysDep, System};
+
+    let snapshot = Snapshot {
+        packages: ["qt6-core", KD_CLIENT]
+            .map(|name| Package {
+                name: name.into(),
+                ..Default::default()
+            })
+            .into(),
+        ..Default::default()
+    };
+    let system = System::new(snapshot, Default::default(), Default::default());
+    let mut inputs = codegen::Inputs::default();
+    inputs.qt.qrc.push("app.qrc".into());
+    assert_eq!(
+        inputs.packages(&system).unwrap(),
+        [SysDep::Pkg("qt6-core".into())]
+    );
+    inputs.soap.push(Input {
+        wsdl: "service.wsdl".into(),
+        imports: Vec::new(),
+        backend: Backend::Kdsoap {
+            header: "wsdl_service.h".into(),
+            server: false,
+        },
+    });
+    assert_eq!(
+        inputs.packages(&system).unwrap_err(),
+        "service.wsdl needs the Qt6Core development package"
+    );
 }

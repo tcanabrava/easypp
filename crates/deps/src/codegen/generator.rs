@@ -5,16 +5,33 @@ use crate::soap::GsoapSupport;
 use crate::system::{SysDep, System};
 use std::path::{Path, PathBuf};
 
+/// The lookup rule is part of the requirement. A normalized name cannot
+/// satisfy a generator that requires an exact pkg-config match.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Package {
+    Normalized(&'static str),
+    Exact(&'static str),
+    ExactOrCMake(&'static str),
+}
+
+impl Package {
+    pub(super) fn resolve(self, system: &System, path: &Path) -> Result<SysDep, String> {
+        let (name, found) = match self {
+            Self::Normalized(name) => (name, system.package(name)),
+            Self::Exact(name) => (name, system.exact_package(name)),
+            Self::ExactOrCMake(name) => (name, system.named_provider(name)),
+        };
+        found.ok_or_else(|| format!("{} needs the {name} development package", path.display()))
+    }
+}
+
 /// A project file with a generator of its own. The constants hold for every
 /// file of that kind; override the method when they depend on the file.
 pub trait Input {
     /// The generator, followed by other tools it needs.
     const TOOLS: &[Tool] = &[];
     /// Libraries the generated code uses, even when no source includes them.
-    const PACKAGES: &[&str] = &[];
-    /// Desktop generators accept normalized pkg-config names. Bindings
-    /// can require exact names or allow installed CMake targets.
-    const LOOKUP: fn(&System, &str) -> Option<SysDep> = System::package;
+    const PACKAGES: &[Package] = &[];
     /// What the build does with the output.
     const ROLE: Role = Role::Source;
     /// What `easypp info` counts. Without it, every file has its own line.
@@ -33,8 +50,8 @@ pub trait Input {
         Self::TOOLS.iter().copied()
     }
 
-    fn packages(&self) -> Vec<&'static str> {
-        Self::PACKAGES.to_vec()
+    fn packages(&self) -> &'static [Package] {
+        Self::PACKAGES
     }
 
     /// Published headers inside [`Input::PUBLIC_DIR`].
@@ -54,7 +71,7 @@ pub trait Generator {
     fn files(&self) -> Vec<&Path>;
     /// Each required tool and the input to name if it is missing.
     fn needs(&self) -> Box<dyn Iterator<Item = Need<'_>> + '_>;
-    fn packages(&self, system: &System) -> Result<Vec<SysDep>, String>;
+    fn packages(&self) -> Box<dyn Iterator<Item = (Package, &Path)> + '_>;
     fn produces(&self, role: Role) -> bool;
     fn summary(&self) -> Vec<String>;
 
@@ -85,13 +102,13 @@ impl<T: Input> Generator for Vec<T> {
         )
     }
 
-    fn packages(&self, system: &System) -> Result<Vec<SysDep>, String> {
-        self.iter()
-            .flat_map(|input| input.packages().into_iter().map(move |name| (input, name)))
-            .map(|(input, name)| {
-                (T::LOOKUP)(system, name).ok_or_else(|| super::missing_package(name, input.path()))
-            })
-            .collect()
+    fn packages(&self) -> Box<dyn Iterator<Item = (Package, &Path)> + '_> {
+        Box::new(self.iter().flat_map(|input| {
+            input
+                .packages()
+                .iter()
+                .map(move |&package| (package, input.path()))
+        }))
     }
 
     fn produces(&self, role: Role) -> bool {

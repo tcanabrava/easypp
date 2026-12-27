@@ -144,6 +144,14 @@ for stable behavior. Track architecture findings and measurements in the
   [queries](crates/deps/src/codegen/inputs.rs) now stop on the first match
   and preserve diagnostic order. [Linux checks](docs/architecture-review.md#generator-queries-after-a2d0cf1)
   compared allocations, missing-tool errors and CMake exports with the previous binary.
+- [x] **LOW · Repeated generator package lookups.** At `8e3010e`, two
+  gRPC services and two GLib generators returned six package entries
+  for three libraries. [Component discovery](crates/deps/src/codegen/inputs.rs)
+  now resolves each name and lookup rule once, in first-use order.
+  The [regression](crates/deps/src/system.rs) failed before the change
+  and passed afterward. A [mixed Qt and KD SOAP test](crates/deps/src/soap.rs)
+  checks that the two generators can still require different lookups for
+  `Qt6Core`.
 - [x] **HIGH · Stale generated resources in native builds.** At `51e66f5`,
   redirecting a GLib asset directory to an older file left `easypp run`
   printing `old` instead of `new`. The [build plan](crates/build/src/builder/plan.rs)

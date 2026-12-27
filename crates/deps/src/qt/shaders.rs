@@ -1,7 +1,7 @@
 //! Bake the shader sources owned by a component and embed their Qt shader packs.
 
 use super::Manifest;
-use crate::codegen::{self, Context, Host, Inputs, Plan, Role, Step, Tool};
+use crate::codegen::{self, Context, Host, Inputs, Package, Plan, Role, Step, Tool};
 use easypp_core::cond::Platform;
 use easypp_core::process;
 use easypp_core::source::{include_target, include_tokens};
@@ -42,7 +42,7 @@ impl Input {
 
 impl codegen::Input for Input {
     const TOOLS: &[Tool] = &[Tool::Qsb, Tool::Rcc];
-    const PACKAGES: &[&str] = &["Qt6Core"];
+    const PACKAGES: &[Package] = &[Package::Normalized("Qt6Core")];
     const ROLE: Role = Role::Resource;
     const COUNTED: Option<&str> = Some("shaders");
 

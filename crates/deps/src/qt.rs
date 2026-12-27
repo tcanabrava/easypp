@@ -14,10 +14,10 @@
 //! include path of that component and of everything that uses it.
 
 use crate::codegen::{
-    Context, Generator, Host, Need, Plan, Role, Stage, Step, Tool, find_tool, has_extension,
-    missing_package,
+    Context, Generator, Host, Need, Package, Plan, Role, Stage, Step, Tool, find_tool,
+    has_extension,
 };
-use crate::system::{SysDep, System};
+use crate::system::SysDep;
 use easypp_core::{
     cond::Platform,
     foreground::Foreground,
@@ -119,17 +119,16 @@ impl Generator for QtFiles {
         )
     }
 
-    fn packages(&self, system: &System) -> Result<Vec<SysDep>, String> {
-        let qml = self.qml.as_ref().map(|qml| ("Qt6Qml", &qml.files[0]));
-        let qrc = self.qrc.first().map(|qrc| ("Qt6Core", qrc));
-        qml.into_iter()
-            .chain(qrc)
-            .map(|(name, file)| {
-                system
-                    .package(name)
-                    .ok_or_else(|| missing_package(name, file))
-            })
-            .collect()
+    fn packages(&self) -> Box<dyn Iterator<Item = (Package, &Path)> + '_> {
+        let qml = self
+            .qml
+            .as_ref()
+            .map(|qml| (Package::Normalized("Qt6Qml"), qml.files[0].as_path()));
+        let qrc = self
+            .qrc
+            .first()
+            .map(|qrc| (Package::Normalized("Qt6Core"), qrc.as_path()));
+        Box::new(qml.into_iter().chain(qrc))
     }
 
     /// A Designer form produces only a header, and sources can include moc output.

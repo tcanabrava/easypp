@@ -366,3 +366,34 @@ beginner walkthrough, seven native host tests and both installed smoke
 tests passed. The targeted release CLI run reported 74 passes. Missing
 `wsdl2h` limited gSOAP coverage. The full integration suite and native
 macOS and Windows checks remain outstanding.
+
+### Generator package resolution after `8e3010e`
+
+Each [generator](../crates/deps/src/codegen/generator.rs) declares package
+names with the lookup rule each one needs. [Component discovery](../crates/deps/src/codegen/inputs.rs)
+resolves the first occurrence of each pair. The first input still supplies
+the path for missing-package errors. A normalized Qt match cannot satisfy
+KD SOAP's requirement for an exact name or an installed CMake target.
+The [build](../crates/build/src/project.rs) still merges the results with
+dependencies from headers and libraries.
+
+A Linux release fixture counted allocations and reallocations during one
+call to `Inputs::packages`. Every schema requested gRPC. The count excludes
+schema discovery and linking.
+
+| Schemas | Calls before | Calls after | Entries before | Entries after |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 8 | 5 | 2 | 2 |
+| 10 | 56 | 5 | 20 | 2 |
+| 1,000 | 5,012 | 5 | 2,000 | 2 |
+
+Production Rust increased by 21 lines to **40,040**. Clean CMake exports
+matched byte for byte and `easypp info` listed the same system dependencies
+in four projects. Two combined Qt resources with TS or PO catalogs. The
+others used two gRPC services and a GLib resource with GDBus, respectively.
+
+Formatting, release Clippy, all 218 workspace unit tests, the beginner
+walkthrough, seven native host tests and both installed smoke tests passed
+on Linux. The targeted release CLI run reported 74 passes. Missing
+`wsdl2h` limited gSOAP coverage. The full integration suite and native
+macOS and Windows checks remain outstanding.

@@ -1,6 +1,6 @@
 //! GLib resource and GDBus binding generation.
 
-use crate::codegen::{Context, Host, Input, Plan, Role, Stage, Step, Tool};
+use crate::codegen::{Context, Host, Input, Package, Plan, Role, Stage, Step, Tool};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -50,7 +50,7 @@ pub fn discover_dbus(
 
 impl Input for DbusInput {
     const TOOLS: &[Tool] = &[Tool::GdbusCodegen];
-    const PACKAGES: &[&str] = &["gio-2.0"];
+    const PACKAGES: &[Package] = &[Package::Normalized("gio-2.0")];
     const PUBLIC_DIR: Option<&str> = Some(DBUS_OUTPUT_DIR);
 
     fn path(&self) -> &Path {
@@ -130,7 +130,7 @@ pub(crate) fn manifests(files: &[PathBuf]) -> Vec<Manifest> {
 /// GLib resources, like Qt resources, register themselves at program startup.
 impl Input for Manifest {
     const TOOLS: &[Tool] = &[Tool::GlibCompileResources];
-    const PACKAGES: &[&str] = &["gio-2.0"];
+    const PACKAGES: &[Package] = &[Package::Normalized("gio-2.0")];
     const ROLE: Role = Role::Resource;
 
     fn path(&self) -> &Path {

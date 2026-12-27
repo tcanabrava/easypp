@@ -1,7 +1,7 @@
 //! Protocol Buffer and gRPC bindings generated with protoc.
 
+use crate::codegen::Package::{self, Exact};
 use crate::codegen::{self, Host, Plan, Role, Tool, arg, has_extension};
-use crate::system::{SysDep, System};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -36,7 +36,7 @@ pub struct Input {
     relative: PathBuf,
     backend: Backend,
     grpc: bool,
-    packages: &'static [&'static str],
+    packages: &'static [Package],
 }
 
 pub fn discover(base: &Path, files: &[PathBuf], unresolved: &mut BTreeSet<String>) -> Vec<Input> {
@@ -88,9 +88,9 @@ pub fn discover(base: &Path, files: &[PathBuf], unresolved: &mut BTreeSet<String
                     grpc: service,
                     // When present, service schemas supply both runtimes in link order.
                     packages: match backend {
-                        Backend::C => &["libprotobuf-c"],
-                        Backend::Cpp if service => &["grpc++", "protobuf"],
-                        Backend::Cpp if grpc.is_empty() => &["protobuf"],
+                        Backend::C => &[Exact("libprotobuf-c")],
+                        Backend::Cpp if service => &[Exact("grpc++"), Exact("protobuf")],
+                        Backend::Cpp if grpc.is_empty() => &[Exact("protobuf")],
                         Backend::Cpp => &[],
                     },
                 }
@@ -110,7 +110,6 @@ pub fn depfile_paths(contents: &str) -> Option<impl Iterator<Item = &Path>> {
 }
 
 impl codegen::Input for Input {
-    const LOOKUP: fn(&System, &str) -> Option<SysDep> = System::exact_package;
     const PUBLIC_DIR: Option<&str> = Some(OUTPUT_DIR);
 
     fn path(&self) -> &Path {
@@ -125,8 +124,8 @@ impl codegen::Input for Input {
         std::iter::once(Tool::Protoc).chain(plugin)
     }
 
-    fn packages(&self) -> Vec<&'static str> {
-        self.packages.to_vec()
+    fn packages(&self) -> &'static [Package] {
+        self.packages
     }
 
     fn headers(&self) -> Vec<PathBuf> {

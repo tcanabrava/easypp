@@ -150,8 +150,13 @@ impl Inputs {
 
     /// Libraries the generated code uses, even when no source includes them.
     pub fn packages(&self, system: &System) -> Result<Vec<SysDep>, String> {
-        let found: Result<Vec<_>, _> = self.generators().map(|g| g.packages(system)).collect();
-        let mut packages = found?.concat();
+        let mut seen = BTreeSet::new();
+        let mut packages = Vec::new();
+        for (package, path) in self.generators().flat_map(Generator::packages) {
+            if seen.insert(package) {
+                packages.push(package.resolve(system, path)?);
+            }
+        }
         if !self.kconfig.is_empty() {
             packages.extend(system.resolve("KConfigSkeleton"));
         }

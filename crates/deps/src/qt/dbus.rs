@@ -1,6 +1,6 @@
 //! Qt D-Bus generation from introspection XML owned by a component.
 
-use crate::codegen::{self, Host, Plan, Role, Tool, by_stem};
+use crate::codegen::{self, Host, Package, Plan, Role, Tool, by_stem};
 use easypp_core::cond::Platform;
 use easypp_core::source::{Lang, has_header_extension, include_target, include_tokens, is_header};
 use std::collections::BTreeMap;
@@ -133,7 +133,7 @@ pub(super) fn cpp_identifier(name: &str) -> bool {
 
 impl codegen::Input for Input {
     const TOOLS: &[Tool] = &[Tool::QDBusXml2Cpp, Tool::Moc];
-    const PACKAGES: &[&str] = &["Qt6DBus"];
+    const PACKAGES: &[Package] = &[Package::Normalized("Qt6DBus")];
     const COUNTED: Option<&str> = Some("outputs");
 
     fn path(&self) -> &Path {

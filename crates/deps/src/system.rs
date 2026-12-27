@@ -2196,24 +2196,48 @@ mod tests {
 
     #[test]
     fn generator_packages_keep_normalized_desktop_names() {
-        use crate::codegen::Generator;
         let snapshot = packages(Path::new("include"), ["gio2.0"]);
-        let manifests = crate::glib::manifests(&["app.gresource.xml".into()]);
+        let inputs = crate::codegen::Inputs {
+            gresource: crate::glib::manifests(&["app.gresource.xml".into()]),
+            ..Default::default()
+        };
         assert_eq!(
-            manifests.packages(&snapshot.into_system()).unwrap(),
+            inputs.packages(&snapshot.into_system()).unwrap(),
             [SysDep::Pkg("gio2.0".into())]
         );
     }
 
     #[test]
+    fn generator_packages_keep_first_use_order_across_inputs() {
+        let system =
+            packages(Path::new("include"), ["protobuf", "grpc++", "gio-2.0"]).into_system();
+        let files = ["app/message.proto", "app/a.proto", "app/b.proto"].map(PathBuf::from);
+        let mut includes = BTreeSet::from(["a.grpc.pb.h".into(), "b.grpc.pb.h".into()]);
+        let inputs = crate::codegen::Inputs {
+            protobuf: crate::protobuf::discover(Path::new("app"), &files, &mut includes),
+            gresource: crate::glib::manifests(&["app.gresource.xml".into()]),
+            gdbus: crate::glib::discover_dbus(&["service.gdbus.xml".into()], &mut includes)
+                .unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(
+            inputs.packages(&system).unwrap(),
+            ["gio-2.0", "grpc++", "protobuf"].map(|name| SysDep::Pkg(name.into()))
+        );
+    }
+
+    #[test]
     fn missing_grpc_package_names_the_service_schema() {
-        use crate::codegen::Generator;
         let system = packages(Path::new("include"), ["protobuf", "grpcpp"]).into_system();
-        let inputs = crate::protobuf::discover(
+        let protobuf = crate::protobuf::discover(
             Path::new("app"),
             &["app/message.proto".into(), "app/service.proto".into()],
             &mut BTreeSet::from(["service.grpc.pb.h".into()]),
         );
+        let inputs = crate::codegen::Inputs {
+            protobuf,
+            ..Default::default()
+        };
         assert_eq!(
             inputs.packages(&system).unwrap_err(),
             "app/service.proto needs the grpc++ development package"

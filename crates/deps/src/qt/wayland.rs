@@ -1,6 +1,6 @@
 //! Generate client bindings for the qwayland-<protocol>.h includes in a component.
 
-use crate::codegen::{self, Host, Plan, Role, Tool, by_stem, has_extension};
+use crate::codegen::{self, Host, Package, Plan, Role, Tool, by_stem, has_extension};
 use crate::system::System;
 use easypp_core::layout;
 use quick_xml::{Reader, events::Event};
@@ -254,7 +254,10 @@ fn installed_protocols() -> BTreeMap<String, PathBuf> {
 
 impl codegen::Input for Input {
     const TOOLS: &[Tool] = &[Tool::QtWaylandScanner, Tool::WaylandScanner];
-    const PACKAGES: &[&str] = &["Qt6Core", "wayland-client"];
+    const PACKAGES: &[Package] = &[
+        Package::Normalized("Qt6Core"),
+        Package::Normalized("wayland-client"),
+    ];
     const COUNTED: Option<&str> = Some("protocols");
 
     fn path(&self) -> &Path {
