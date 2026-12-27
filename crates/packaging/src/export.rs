@@ -15,7 +15,7 @@ use easypp_core::{
     source::Lang,
     toolchain,
 };
-use easypp_deps::codegen::Tool;
+use easypp_deps::codegen::{Host, Input, Step, Tool};
 use easypp_deps::{
     codegen, dependency, gettext, glib, grammar, gsettings, qt, soap, system::SysDep,
 };
@@ -140,42 +140,12 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
         {
             check_literal(flag)?;
         }
-        let files = &inputs.qt;
-        for source in sources
-            .iter()
-            .chain(&files.moc)
-            .chain(&files.ui)
-            .chain(&files.qrc)
-            .chain(&inputs.kconfig)
-            .chain(&inputs.gresource)
-            .chain(inputs.grammar.iter().map(|input| &input.path))
-            .chain(inputs.gdbus.iter().map(|input| &input.path))
-            .chain(inputs.protobuf.iter().map(|input| &input.path))
-            .map(PathBuf::as_path)
-            .chain(inputs.dbus.iter().flat_map(qt::dbus::Input::inputs))
-            .chain(inputs.wayland.iter().map(qt::wayland::Input::xml))
-            .chain(inputs.shaders.iter().map(qt::shaders::Input::source))
-            .chain(
-                inputs
-                    .translations
-                    .iter()
-                    .map(qt::translations::Input::source),
-            )
-        {
+        for source in sources.iter().map(PathBuf::as_path).chain(inputs.files()) {
             check_path(source)?;
         }
-        for binding in &inputs.soap {
-            check_path(binding.path())?;
-            for path in binding.imports() {
-                check_path(path)?;
-            }
-        }
-        if let Some(qml) = &files.qml {
+        if let Some(qml) = &inputs.qt.qml {
             check_literal(&qml.prefix)?;
             check_path(&qml.base)?;
-            for file in &qml.files {
-                check_path(file)?;
-            }
         }
     }
     Ok(())
@@ -192,6 +162,35 @@ fn project_path_body(p: &Path) -> String {
         body
     } else {
         format!("${{PROJECT_SOURCE_DIR}}/{body}")
+    }
+}
+
+/// Plans the same generator commands as a native build, with CMake variables.
+struct CMake<'a>(&'a Project);
+
+impl Host for CMake<'_> {
+    fn tool(&self, tool: Tool) -> PathBuf {
+        program_reference(tool).into()
+    }
+
+    /// AUTOMOC runs moc on the headers among a target's sources.
+    fn moc(&self, _header: &Path, _output: PathBuf) -> Option<Step> {
+        None
+    }
+
+    fn source(&self, path: &Path) -> PathBuf {
+        build_source_body(self.0, path).into()
+    }
+
+    fn literal(&self, text: &str) -> String {
+        quoted_body(text)
+    }
+
+    fn gsoap_support(&self, _wsdl2h: &Path) -> soap::GsoapSupport {
+        soap::GsoapSupport {
+            typemap: Some("${EASYPP_GSOAP_TYPEMAP}".into()),
+            imports: Some("${EASYPP_GSOAP_IMPORTS}".into()),
+        }
     }
 }
 
@@ -1008,7 +1007,8 @@ fn component_sources(
     let files = &mut sources.files;
     if !inputs.kconfig.is_empty() {
         let var = format!("EASYPP_KCONFIG_{target}");
-        let configs = list(inputs.kconfig.iter().map(|p| source_path(project, dir, p)));
+        let paths = inputs.kconfig.iter().map(|config| &config.path);
+        let configs = list(paths.map(|p| source_path(project, dir, p)));
         let _ = writeln!(
             w,
             "find_package(KF6Config REQUIRED)\nkconfig_add_kcfg_files({var} {configs})"
@@ -1039,12 +1039,9 @@ fn component_sources(
     for (i, manifest) in manifests.enumerate() {
         let name = glib::symbol(target, i);
         let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.c");
-        let step = glib::resource(
-            Path::new(&program_reference(Tool::GlibCompileResources)),
-            Path::new(&build_source_body(project, manifest)),
-            Path::new(&output),
-            &name,
-        );
+        let host = CMake(project);
+        let input = host.source(&manifest.path);
+        let step = glib::resource(&host, &input, Path::new(&output), &name);
         emit_command(w, &step);
         generated_options(w, &step.output, builder::generated_c_flags(&step.output));
         files.push(format!("\"{output}\""));
@@ -1053,7 +1050,7 @@ fn component_sources(
         .then_some(inputs)
         .into_iter()
         .chain(inherited.filter(|i| i.qt.qml_module().is_none()));
-    for (index, inputs) in qt_inputs.filter(|i| i.uses_rcc()).enumerate() {
+    for (index, inputs) in qt_inputs.filter(|i| i.uses(Tool::Rcc)).enumerate() {
         let id = format!("{}_{index}", qt::component_identifier(Path::new(target)));
         qt_resource_sources(w, project, inputs, target, index, &id, files);
         files.extend(inputs.qt.qrc.iter().map(|p| source_path(project, dir, p)));
@@ -1171,7 +1168,8 @@ fn qt_resource_sources(
     sources: &mut Vec<String>,
 ) {
     let mut plan = codegen::Plan::default();
-    if inputs.uses_translations() {
+    let host = CMake(project);
+    if !inputs.translations.is_empty() {
         let dir = binding_directory("qt-translations", target);
         let output = Path::new(&dir).join(format!("{index}/qrc_easypp_translations.cpp"));
         qt::translations::plan(
@@ -1179,11 +1177,10 @@ fn qt_resource_sources(
             &inputs.translations,
             &output,
             format!("easypp_translations_{id}"),
-            program_reference,
-            |path| PathBuf::from(build_source_body(project, path)),
+            &host,
         );
     }
-    if inputs.uses_shaders() {
+    if !inputs.shaders.is_empty() {
         let dir = binding_directory("qt-shaders", target);
         let dir = Path::new(&dir).join(format!("$<CONFIG>/{index}"));
         let flags = [
@@ -1196,12 +1193,9 @@ fn qt_resource_sources(
             &dir,
             id,
             &flags,
-            program_reference,
-            |path| {
-                // CMake tracks transitive includes through the generated depfile.
-                let source = PathBuf::from(build_source_body(project, path));
-                (source.clone(), vec![source])
-            },
+            &host,
+            // CMake tracks transitive includes through the generated depfile.
+            |path| vec![host.source(path)],
         );
     }
     emit_plan(w, &plan);
@@ -1220,41 +1214,35 @@ fn binding_sources(
     dirs.extend(inputs.binding_dirs().map(directory));
     let files = &mut sources.files;
     let mut plan = codegen::Plan::default();
-    let headers = inputs.plan_bindings(
-        &mut plan,
-        |name| directory(name).into(),
-        |tool| program_reference(tool).into(),
-        |path| build_source_body(project, path).into(),
-        |_| soap::GsoapSupport {
-            typemap: Some("${EASYPP_GSOAP_TYPEMAP}".into()),
-            imports: Some("${EASYPP_GSOAP_IMPORTS}".into()),
-        },
+    let host = CMake(project);
+    inputs.plan_bindings(&mut plan, |name| directory(name).into(), &host);
+    // The classes of KD SOAP need moc.
+    let kdsoap = |step: &&Step| step.tool == Tool::KdWsdl2Cpp.name();
+    let headers = plan.steps.iter().filter(kdsoap);
+    files.extend(
+        headers
+            .flat_map(|step| &step.additional_outputs)
+            .map(|p| format!("\"{}\"", p.display())),
     );
-    files.extend(headers.iter().map(|p| format!("\"{}\"", p.display())));
     emit_plan(w, &plan);
     for source in plan.sources() {
         generated_options(w, source, &["-w"]);
         files.push(format!("\"{}\"", source.display()));
     }
-    if inputs.uses_dbus() {
+    if !inputs.dbus.is_empty() {
         let dir = directory("qt-dbus");
+        let mut plan = codegen::Plan::default();
         for input in &inputs.dbus {
-            let step = input.bindings(
-                &Path::new(&dir).join("dbus"),
-                Path::new(&program_reference(Tool::QDBusXml2Cpp)),
-                |path| PathBuf::from(build_source_body(project, path)),
-                |path| build_source_body(project, path),
-            );
-            emit_command(w, &step);
-            let outputs = step.outputs();
-            files.extend(outputs.map(|p| format!("\"{}\"", p.display())));
+            input.plan(&mut plan, &Path::new(&dir).join("dbus"), &host);
         }
+        emit_plan(w, &plan);
+        files.extend(plan.written_files().map(|p| format!("\"{}\"", p.display())));
         dirs.push(dir);
     }
-    if inputs.uses_wayland() {
+    if !inputs.wayland.is_empty() {
         let dir = directory("qt-wayland");
         for input in &inputs.wayland {
-            let xml = input.xml();
+            let xml = input.path();
             let xml = if xml.is_absolute() && !xml.starts_with(&project.root) {
                 let filename = quoted_body(&xml.file_name().unwrap().to_string_lossy());
                 let _ = writeln!(
@@ -1266,12 +1254,7 @@ fn binding_sources(
                 build_source_body(project, xml.strip_prefix(&project.root).unwrap_or(xml))
             };
             let mut plan = codegen::Plan::default();
-            input.plan(
-                &mut plan,
-                Path::new(&dir),
-                Path::new(&xml),
-                program_reference,
-            );
+            input.plan(&mut plan, Path::new(&dir), Path::new(&xml), &host);
             emit_plan(w, &plan);
             for step in &plan.steps {
                 files.push(format!("\"{}\"", step.output.display()));
@@ -1297,20 +1280,15 @@ fn grammar_sources(
     let dir = binding_directory("grammar", target);
     sources.include_dirs.push(dir.clone());
     for (index, input) in inputs.grammar.iter().enumerate() {
-        let program = program_reference(input.generator.code_generator());
-        let input_path = build_source_body(project, &input.path);
-        let step = input.step(
-            Path::new(&dir),
-            &program,
-            Path::new(&input_path),
-            quoted_body,
-        );
+        let step = input.step(Path::new(&dir), &CMake(project));
+        let input_path = step.input.display();
         let outputs = || step.outputs().map(|path| format!("\"{}\"", path.display()));
         if step.track_auxiliary {
             let output_dir = step.output.parent().unwrap().display().to_string();
             let _ = writeln!(
                 w,
-                "add_custom_target({bison_prefix}{target}.{index}\n  COMMAND \"${{CMAKE_COMMAND}}\" \"-Dparser_dir={output_dir}\" \"-Dgrammar={input_path}\" \"-Dbison={program}\" \"-Darguments={}\" -P \"${{PROJECT_SOURCE_DIR}}/{BISON_OUTPUTS}\"\n  BYPRODUCTS {}\n  COMMENT \"Checking Bison outputs for {input_path}\"\n  VERBATIM)",
+                "add_custom_target({bison_prefix}{target}.{index}\n  COMMAND \"${{CMAKE_COMMAND}}\" \"-Dparser_dir={output_dir}\" \"-Dgrammar={input_path}\" \"-Dbison={}\" \"-Darguments={}\" -P \"${{PROJECT_SOURCE_DIR}}/{BISON_OUTPUTS}\"\n  BYPRODUCTS {}\n  COMMENT \"Checking Bison outputs for {input_path}\"\n  VERBATIM)",
+                step.cmd[0],
                 step.cmd[1..].join(";"),
                 list(outputs()),
             );

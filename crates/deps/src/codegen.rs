@@ -5,13 +5,16 @@
 //! into files. The build engine runs, tracks and prunes every step the same
 //! way, using the [`Stage`] and [`Role`] recorded here.
 
+mod generator;
 mod inputs;
 mod tools;
 
+pub use generator::{Generator, Host, Input};
 pub use inputs::{Context, Inputs};
 pub(crate) use tools::find_tool;
 pub use tools::{Need, Tool, Tools};
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -84,6 +87,24 @@ pub struct Step {
     pub depfile: Option<PathBuf>,
 }
 
+pub(crate) fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension().is_some_and(|ext| ext == extension)
+}
+
+/// Files that generated headers select by name, such as `echo.xml` for `echo_proxy.h`.
+pub(crate) fn by_stem<'a>(
+    files: impl IntoIterator<Item = &'a PathBuf>,
+    extension: &str,
+) -> BTreeMap<&'a str, Vec<&'a PathBuf>> {
+    let mut stems = BTreeMap::<_, Vec<_>>::new();
+    for file in files.into_iter().filter(|f| has_extension(f, extension)) {
+        if let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) {
+            stems.entry(stem).or_default().push(file);
+        }
+    }
+    stems
+}
+
 /// Command-line text for a path or argument.
 pub fn arg(value: impl AsRef<OsStr>) -> String {
     value.as_ref().to_string_lossy().into_owned()
@@ -119,6 +140,12 @@ impl Step {
         std::iter::once(&self.output).chain(&self.additional_outputs)
     }
 
+    /// Show another name than the tool's while generating.
+    pub fn label(mut self, label: &'static str) -> Self {
+        self.tool = label;
+        self
+    }
+
     pub fn stage(mut self, stage: Stage) -> Self {
         self.stage = stage;
         self
@@ -140,6 +167,18 @@ impl Step {
         I::Item: AsRef<OsStr>,
     {
         self.cmd.extend(values.into_iter().map(arg));
+        self
+    }
+
+    /// Pass the input as the next argument.
+    pub fn arg_input(mut self) -> Self {
+        self.cmd.push(arg(&self.input));
+        self
+    }
+
+    /// Pass the output after `option`.
+    pub fn arg_output(mut self, option: &str) -> Self {
+        self.cmd.extend([option.to_owned(), arg(&self.output)]);
         self
     }
 

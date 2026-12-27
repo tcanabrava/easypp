@@ -1,10 +1,29 @@
 //! KConfig code generation.
-use crate::codegen::{Context, Plan, Role, Step, Tool};
+use crate::codegen::{Context, Host, Input, Plan, Role, Tool, has_extension};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// A `.kcfgc` file and the schema it names.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub path: PathBuf,
+    schema: PathBuf,
+}
+
+pub(crate) fn discover(files: &[PathBuf]) -> Result<Vec<Config>, String> {
+    files
+        .iter()
+        .filter(|file| has_extension(file, "kcfgc"))
+        .map(|path| {
+            let schema = kconfig_schema(path)?;
+            let path = path.clone();
+            Ok(Config { path, schema })
+        })
+        .collect()
+}
+
 /// Resolve File= relative to the .kcfgc, as KConfig's build integration does.
-pub fn kconfig_schema(config: &Path) -> Result<PathBuf, String> {
+fn kconfig_schema(config: &Path) -> Result<PathBuf, String> {
     let text = fs::read_to_string(config).map_err(|e| format!("{}: {e}", config.display()))?;
     let file = text
         .lines()
@@ -22,30 +41,40 @@ pub fn kconfig_schema(config: &Path) -> Result<PathBuf, String> {
     Ok(schema)
 }
 
-/// `name.kcfgc` gives `name.cpp` and `name.h`, and moc for the header, which
-/// KConfig includes itself when it generates a Q_OBJECT class.
-pub(crate) fn plan_kconfig(plan: &mut Plan, configs: &[PathBuf], ctx: &Context) {
-    for config in configs {
-        let schema = kconfig_schema(config).expect("validated KConfig input");
-        let base = config.file_stem().unwrap().to_string_lossy();
-        let header = ctx.gen_dir.join(format!("{base}.h"));
-        let compiler = ctx.tools.path(Tool::KConfigCompiler);
+impl Input for Config {
+    const TOOLS: &[Tool] = &[Tool::KConfigCompiler, Tool::Moc];
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn label(&self) -> String {
+        let name = self.path.file_name().unwrap().to_string_lossy();
+        format!("kconfig {name}")
+    }
+}
+
+impl Config {
+    /// `name.kcfgc` gives `name.cpp` and `name.h`, and moc for the header, which
+    /// KConfig includes itself when it generates a Q_OBJECT class. CMake exports
+    /// use KConfig's own CMake function instead.
+    pub(crate) fn plan(&self, plan: &mut Plan, ctx: &Context) {
+        let dir = ctx.gen_dir;
+        let base = self.path.file_stem().unwrap().to_string_lossy();
+        let header = dir.join(format!("{base}.h"));
+        let source = dir.join(format!("{base}.cpp"));
         plan.push(
-            Step::new(
-                "kconfig",
-                compiler,
-                config,
-                ctx.gen_dir.join(format!("{base}.cpp")),
-            )
-            .role(Role::Source)
-            .depends_on(&schema)
-            .also_writes(&header)
-            .arg(&schema)
-            .arg(config)
-            .arg("-d")
-            .arg(ctx.gen_dir),
+            ctx.step(Tool::KConfigCompiler, &self.path, &source)
+                .label("kconfig")
+                .role(Role::Source)
+                .depends_on(&self.schema)
+                .also_writes(&header)
+                .arg(&self.schema)
+                .arg_input()
+                .arg("-d")
+                .arg(dir),
         );
-        let moc = ctx.gen_dir.join(format!("moc_{base}.cpp"));
-        plan.push(crate::qt::moc_step(ctx, &header, moc));
+        plan.steps
+            .extend(ctx.moc(&header, dir.join(format!("moc_{base}.cpp"))));
     }
 }

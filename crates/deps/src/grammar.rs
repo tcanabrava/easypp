@@ -1,6 +1,6 @@
 //! Flex and Bison sources discovered inside a library or executable folder.
 
-use crate::codegen::{Plan, Role, Step, Tool, arg};
+use crate::codegen::{self, Host, Role, Step, Tool, arg};
 use easypp_core::source::Lang;
 use std::collections::BTreeSet;
 use std::fs;
@@ -19,12 +19,12 @@ pub fn flags(lang: Lang) -> &'static [&'static str] {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Generator {
+pub enum Kind {
     Flex,
     Bison,
 }
 
-impl Generator {
+impl Kind {
     pub fn from_path(path: &Path) -> Option<Self> {
         match path.extension()?.to_str()? {
             "l" | "ll" | "lpp" => Some(Self::Flex),
@@ -33,11 +33,7 @@ impl Generator {
         }
     }
 
-    pub fn tool(self) -> &'static str {
-        self.code_generator().name()
-    }
-
-    pub fn code_generator(self) -> Tool {
+    fn tool(self) -> Tool {
         match self {
             Self::Flex => Tool::Flex,
             Self::Bison => Tool::Bison,
@@ -48,7 +44,7 @@ impl Generator {
 #[derive(Clone, Debug)]
 pub struct Input {
     pub path: PathBuf,
-    pub generator: Generator,
+    kind: Kind,
     pub lang: Lang,
     stem: String,
     cpp_skeleton: bool,
@@ -61,50 +57,43 @@ impl Input {
     }
 
     pub fn tracks_auxiliary(&self) -> bool {
-        self.generator == Generator::Bison && self.cpp_skeleton
+        self.kind == Kind::Bison && self.cpp_skeleton
     }
 
-    /// Only the stem is literal text. The directory and input may contain CMake variables.
-    pub fn step(
-        &self,
-        directory: &Path,
-        program: &str,
-        input: &Path,
-        literal: impl Fn(&str) -> String,
-    ) -> Step {
-        let stem = literal(&self.stem);
+    pub fn step(&self, directory: &Path, host: &dyn Host) -> Step {
+        let stem = host.literal(&self.stem);
         let private = self.private_output_dir(directory, &stem);
         let dir = private.as_deref().unwrap_or(directory);
-        let kind = match self.generator {
-            Generator::Flex => "lex",
-            Generator::Bison => "tab",
+        let suffix = match self.kind {
+            Kind::Flex => "lex",
+            Kind::Bison => "tab",
         };
-        let base = dir.join(format!("{stem}.{kind}"));
+        let base = dir.join(format!("{stem}.{suffix}"));
         let cpp = self.lang == Lang::Cpp;
         let output = base.with_added_extension(if cpp { "cpp" } else { "c" });
-        let mut step = Step::new(self.generator.tool(), program, input, &output)
+        let mut step = host
+            .step(self.kind.tool(), &host.source(&self.path), &output)
             .role(Role::Source)
             .track_auxiliary(private.is_some())
-            .arg("-o")
-            .arg(output);
+            .arg_output("-o");
         if self.cpp_skeleton {
-            step = step.arg(match self.generator {
-                Generator::Flex => "--c++",
-                Generator::Bison => "--language=c++",
+            step = step.arg(match self.kind {
+                Kind::Flex => "--c++",
+                Kind::Bison => "--language=c++",
             });
         }
         let header = base.with_added_extension(if cpp { "hpp" } else { "h" });
-        let option = match self.generator {
-            Generator::Bison => Some("--defines"),
-            Generator::Flex if !self.cpp_skeleton => Some("--header-file"),
-            Generator::Flex => None,
+        let option = match self.kind {
+            Kind::Bison => Some("--defines"),
+            Kind::Flex if !self.cpp_skeleton => Some("--header-file"),
+            Kind::Flex => None,
         };
         if let Some(option) = option {
             step = step
                 .arg(format!("{option}={}", arg(&header)))
                 .also_writes(header);
         }
-        step.arg("--").arg(input)
+        step.arg("--").arg_input()
     }
 }
 
@@ -112,7 +101,7 @@ pub fn discover(files: &[PathBuf]) -> Result<Vec<Input>, String> {
     let mut names = BTreeSet::new();
     let mut inputs = Vec::new();
     for path in files {
-        let Some(generator) = Generator::from_path(path) else {
+        let Some(kind) = Kind::from_path(path) else {
             continue;
         };
         let stem = path
@@ -132,11 +121,11 @@ pub fn discover(files: &[PathBuf]) -> Result<Vec<Input>, String> {
                 .lines()
                 .map(str::trim_start)
                 .take_while(|line| !line.starts_with("%%"))
-                .any(|line| match generator {
-                    Generator::Bison => line
+                .any(|line| match kind {
+                    Kind::Bison => line
                         .strip_prefix("%language")
                         .is_some_and(|lang| lang.trim_start().starts_with("\"c\"")),
-                    Generator::Flex => line.strip_prefix("%option").is_some_and(|options| {
+                    Kind::Flex => line.strip_prefix("%option").is_some_and(|options| {
                         options
                             .split_whitespace()
                             .any(|option| matches!(option, "reentrant" | "bison-bridge"))
@@ -145,16 +134,16 @@ pub fn discover(files: &[PathBuf]) -> Result<Vec<Input>, String> {
         } else {
             false
         };
-        if !names.insert((generator, stem, lang == Lang::Cpp)) {
+        if !names.insert((kind, stem, lang == Lang::Cpp)) {
             return Err(format!(
                 "{} would generate a duplicate {} source for '{stem}'",
                 path.display(),
-                generator.tool()
+                kind.tool().name()
             ));
         }
         inputs.push(Input {
             path: path.clone(),
-            generator,
+            kind,
             lang,
             stem: stem.to_owned(),
             cpp_skeleton,
@@ -176,13 +165,12 @@ pub fn include_dirs(inputs: &[Input], directory: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn plan(plan: &mut Plan, inputs: &[Input], directory: &Path) {
-    for input in inputs {
-        plan.push(input.step(
-            directory,
-            input.generator.tool(),
-            &input.path,
-            str::to_owned,
-        ));
+impl codegen::Input for Input {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn tools(&self) -> Vec<Tool> {
+        vec![self.kind.tool()]
     }
 }

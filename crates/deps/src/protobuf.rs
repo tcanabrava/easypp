@@ -1,7 +1,6 @@
 //! Protocol Buffer and gRPC bindings generated with protoc.
 
-use crate::codegen::{Plan, Role, Step, Tool, arg};
-use crate::system::{SysDep, System};
+use crate::codegen::{self, Host, Plan, Role, Tool, arg, has_extension};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -27,13 +26,6 @@ impl Backend {
             Self::Cpp => "pb.cc",
         }
     }
-
-    fn package(self) -> &'static str {
-        match self {
-            Self::C => "libprotobuf-c",
-            Self::Cpp => "protobuf",
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -43,16 +35,13 @@ pub struct Input {
     relative: PathBuf,
     backend: Backend,
     grpc: bool,
-}
-
-pub fn is_schema(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext == "proto")
+    packages: &'static [&'static str],
 }
 
 pub fn discover(base: &Path, files: &[PathBuf], unresolved: &mut BTreeSet<String>) -> Vec<Input> {
     let schemas: Vec<_> = files
         .iter()
-        .filter(|path| path.starts_with(base) && is_schema(path))
+        .filter(|path| path.starts_with(base) && has_extension(path, "proto"))
         .collect();
     if schemas.is_empty() {
         return Vec::new();
@@ -88,12 +77,18 @@ pub fn discover(base: &Path, files: &[PathBuf], unresolved: &mut BTreeSet<String
         .into_iter()
         .flat_map(|backend| {
             let grpc = &grpc;
+            let packages: &[_] = match backend {
+                Backend::C => &["libprotobuf-c"],
+                Backend::Cpp if grpc.is_empty() => &["protobuf"],
+                Backend::Cpp => &["grpc++", "protobuf"],
+            };
             relative.iter().map(move |(path, name)| Input {
                 path: (*path).clone(),
                 root: root.to_path_buf(),
                 relative: name.to_path_buf(),
                 backend,
                 grpc: backend == Backend::Cpp && grpc.contains(name),
+                packages,
             })
         })
         .collect()
@@ -109,80 +104,66 @@ pub fn depfile_paths(contents: &str) -> Option<impl Iterator<Item = &Path>> {
     Some(prerequisites.split("\\\n ").map(Path::new))
 }
 
-impl Input {
-    pub fn headers(&self) -> impl Iterator<Item = PathBuf> {
-        std::iter::once(self.relative.with_extension(self.backend.header()))
-            .chain(self.grpc.then(|| self.relative.with_extension("grpc.pb.h")))
+impl codegen::Input for Input {
+    const PUBLIC_DIR: Option<&str> = Some(OUTPUT_DIR);
+
+    fn path(&self) -> &Path {
+        &self.path
     }
 
-    pub fn uses_c_plugin(&self) -> bool {
-        self.backend == Backend::C
+    fn tools(&self) -> Vec<Tool> {
+        let plugin = match self.backend {
+            Backend::C => Some(Tool::ProtocGenC),
+            Backend::Cpp => self.grpc.then_some(Tool::GrpcCppPlugin),
+        };
+        std::iter::once(Tool::Protoc).chain(plugin).collect()
     }
 
-    pub fn uses_grpc(&self) -> bool {
-        self.grpc
+    fn packages(&self) -> Vec<&'static str> {
+        self.packages.to_vec()
     }
 
-    pub(crate) fn packages(inputs: &[Self], system: &System) -> Result<Vec<SysDep>, String> {
-        let packages: BTreeSet<_> = inputs
-            .iter()
-            .flat_map(|input| {
-                std::iter::once(input.backend.package()).chain(input.grpc.then_some("grpc++"))
-            })
-            .collect();
-        packages
-            .into_iter()
-            .map(|name| {
-                system.exact_package(name).ok_or_else(|| {
-                    format!(
-                        "Protocol Buffer generation needs {name} development files (via pkg-config)"
-                    )
-                })
-            })
+    fn headers(&self) -> Vec<PathBuf> {
+        std::iter::once(self.backend.header())
+            .chain(self.grpc.then_some("grpc.pb.h"))
+            .map(|extension| self.relative.with_extension(extension))
             .collect()
     }
+}
 
-    pub fn plan(
-        &self,
-        plan: &mut Plan,
-        dir: &Path,
-        tool_path: impl Fn(Tool) -> PathBuf,
-        source_path: impl Fn(&Path) -> PathBuf,
-    ) {
-        let tool = Tool::Protoc.name();
-        let input = source_path(&self.path);
-        let root = source_path(&self.root);
+impl Input {
+    pub(crate) fn plan(&self, plan: &mut Plan, dir: &Path, host: &dyn Host) {
         let source = dir.join(self.relative.with_extension(self.backend.source()));
         let depfile = source.with_added_extension("d");
-        let output = if self.uses_c_plugin() {
-            "--c_out"
-        } else {
-            "--cpp_out"
+        let output = match self.backend {
+            Backend::C => "--c_out",
+            Backend::Cpp => "--cpp_out",
         };
-        let mut step = Step::new(tool, tool_path(Tool::Protoc), input.clone(), source)
+        let mut step = host
+            .step(Tool::Protoc, &host.source(&self.path), &source)
             .role(Role::Source)
             .args([
-                format!("--proto_path={}", arg(root)),
+                format!("--proto_path={}", arg(host.source(&self.root))),
                 format!("{output}={}", arg(dir)),
                 format!("--dependency_out={}", arg(&depfile)),
             ]);
-        if self.uses_c_plugin() {
-            let plugin = tool_path(Tool::ProtocGenC);
+        if self.backend == Backend::C {
+            let plugin = host.tool(Tool::ProtocGenC);
             step = step
                 .arg(format!("--plugin=protoc-gen-c={}", arg(&plugin)))
                 .depends_on(plugin);
         }
         if self.grpc {
-            let plugin = tool_path(Tool::GrpcCppPlugin);
+            let plugin = host.tool(Tool::GrpcCppPlugin);
             step = step
                 .arg(format!("--grpc_out={}", arg(dir)))
                 .arg(format!("--plugin=protoc-gen-grpc={}", arg(&plugin)))
                 .depends_on(plugin)
                 .also_compiles(dir.join(self.relative.with_extension("grpc.pb.cc")));
         }
-        for header in self.headers() {
+        for header in codegen::Input::headers(self) {
             step = step.also_writes(dir.join(header));
         }
-        plan.push(step.arg(input).writes_depfile(depfile));
+        plan.push(step.arg_input().writes_depfile(depfile));
     }
 }

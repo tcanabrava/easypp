@@ -1,7 +1,6 @@
 //! Discover local SOAP client bindings from includes and WSDL files.
 
-use crate::codegen::{Need, Plan, Role, Stage, Step, Tool};
-use crate::system::{SysDep, System};
+use crate::codegen::{self, Host, Plan, Role, Stage, Step, Tool, by_stem};
 use easypp_core::project_config::{SoapBackend, SoapBinding, header_name};
 use easypp_core::source::Lang;
 use quick_xml::{Reader, events::Event};
@@ -21,11 +20,11 @@ pub const GSOAP_C_FLAGS: [&str; 2] = ["-D_GNU_SOURCE", "-Wno-pedantic"];
 pub struct Input {
     wsdl: PathBuf,
     imports: Vec<PathBuf>,
-    generator: Generator,
+    backend: Backend,
 }
 
 #[derive(Clone, Debug)]
-enum Generator {
+enum Backend {
     Kdsoap {
         header: String,
         server: bool,
@@ -38,7 +37,7 @@ enum Generator {
     },
 }
 
-impl Generator {
+impl Backend {
     fn headers(&self) -> Vec<&str> {
         match self {
             Self::Kdsoap { header, .. } => vec![header],
@@ -61,18 +60,7 @@ pub(crate) fn discover(
     includes: &mut BTreeSet<String>,
     settings: &[SoapBinding],
 ) -> Result<Vec<Input>, String> {
-    let mut schemas: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for file in files
-        .iter()
-        .filter(|p| p.extension().is_some_and(|ext| ext == "wsdl"))
-    {
-        if let Some(stem) = file.file_stem().and_then(|s| s.to_str()) {
-            schemas
-                .entry(stem.to_owned())
-                .or_default()
-                .push(file.clone());
-        }
-    }
+    let schemas = by_stem(files, "wsdl");
     let bindings: Vec<_> = settings
         .iter()
         .filter(|entry| {
@@ -97,7 +85,7 @@ pub(crate) fn discover(
     let mut selected = BTreeMap::new();
     for binding in bindings {
         let kind = match binding.backend {
-            SoapBackend::Kdsoap => Generator::Kdsoap {
+            SoapBackend::Kdsoap => Backend::Kdsoap {
                 header: binding.header.clone().unwrap_or_else(|| {
                     format!(
                         "wsdl_{}.h",
@@ -127,21 +115,23 @@ pub(crate) fn discover(
         let Some(paths) = schemas.get(stem) else {
             continue;
         };
-        if selected.values().any(|generator| matches!(generator, Generator::Kdsoap { header: name, .. } if name == header)) {
+        if selected.values().any(
+            |backend| matches!(backend, Backend::Kdsoap { header: name, .. } if name == header),
+        ) {
             continue;
         }
         let [path] = paths.as_slice() else {
             return Err(format!("multiple WSDLs match {header}. {}", context()));
         };
-        if selected.contains_key(path) {
+        if selected.contains_key(*path) {
             return Err(format!(
                 "{header} conflicts with the configured output for {}",
                 path.display()
             ));
         }
         selected.insert(
-            path.clone(),
-            Generator::Kdsoap {
+            path.to_path_buf(),
+            Backend::Kdsoap {
                 header: header.clone(),
                 server: kd_server,
             },
@@ -149,12 +139,12 @@ pub(crate) fn discover(
     }
     let has_gsoap = selected
         .values()
-        .any(|generator| matches!(generator, Generator::Gsoap { .. }));
+        .any(|backend| matches!(backend, Backend::Gsoap { .. }));
     if !has_gsoap && includes.iter().any(|h| is_gsoap_header(h)) {
         let candidates: Vec<_> = schemas
             .values()
             .flatten()
-            .filter(|p| !selected.contains_key(*p))
+            .filter(|p| !selected.contains_key(**p))
             .collect();
         let [wsdl] = candidates.as_slice() else {
             return Err(format!(
@@ -162,7 +152,7 @@ pub(crate) fn discover(
                 context()
             ));
         };
-        selected.insert((*wsdl).clone(), gsoap(files, includes, None)?);
+        selected.insert(wsdl.to_path_buf(), gsoap(files, includes, None)?);
     }
     if !explicit
         && selected.is_empty()
@@ -174,7 +164,7 @@ pub(crate) fn discover(
     }
     if selected
         .values()
-        .filter(|g| matches!(g, Generator::Gsoap { .. }))
+        .filter(|g| matches!(g, Backend::Gsoap { .. }))
         .count()
         > 1
     {
@@ -185,8 +175,8 @@ pub(crate) fn discover(
     }
     let mut headers = BTreeSet::new();
     let mut inputs = Vec::new();
-    for (wsdl, generator) in selected {
-        for header in generator.headers() {
+    for (wsdl, backend) in selected {
+        for header in backend.headers() {
             if !header_name(header) && !namespace_map(header) {
                 return Err(format!(
                     "{}: invalid SOAP output filename {header:?}",
@@ -210,7 +200,7 @@ pub(crate) fn discover(
             }
             includes.remove(header);
         }
-        if let Generator::Gsoap { .. } = generator {
+        if let Backend::Gsoap { .. } = backend {
             includes.remove("stdsoap2.h");
             includes.remove("gsoap/stdsoap2.h");
         }
@@ -218,7 +208,7 @@ pub(crate) fn discover(
         inputs.push(Input {
             wsdl,
             imports,
-            generator,
+            backend,
         });
     }
     Ok(inputs)
@@ -242,7 +232,7 @@ fn gsoap(
     files: &[PathBuf],
     includes: &BTreeSet<String>,
     header: Option<String>,
-) -> Result<Generator, String> {
+) -> Result<Backend, String> {
     let c = files.iter().any(|p| Lang::of(p) == Some(Lang::C))
         && !files.iter().any(|p| Lang::of(p) == Some(Lang::Cpp));
     let proxies: Vec<_> = includes
@@ -262,7 +252,7 @@ fn gsoap(
         .cloned()
         .collect();
     let alias = header.filter(|header| !is_gsoap_header(header));
-    Ok(Generator::Gsoap {
+    Ok(Backend::Gsoap {
         c,
         proxies,
         maps,
@@ -328,114 +318,103 @@ fn schema_imports(wsdl: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(seen.into_iter().collect())
 }
 
-impl Input {
-    pub fn path(&self) -> &Path {
+impl codegen::Input for Input {
+    const PUBLIC_DIR: Option<&str> = Some(OUTPUT_DIR);
+
+    fn path(&self) -> &Path {
         &self.wsdl
     }
-    pub fn imports(&self) -> &[PathBuf] {
-        &self.imports
+
+    fn imports(&self) -> Vec<&Path> {
+        self.imports.iter().map(PathBuf::as_path).collect()
     }
 
-    pub fn headers(&self) -> Vec<&str> {
-        self.generator.headers()
-    }
-    pub fn uses_qt(&self) -> bool {
-        matches!(self.generator, Generator::Kdsoap { .. })
+    fn tools(&self) -> Vec<Tool> {
+        match self.backend {
+            Backend::Kdsoap { .. } => vec![Tool::KdWsdl2Cpp, Tool::Moc],
+            Backend::Gsoap { .. } => vec![Tool::Wsdl2h, Tool::SoapCpp2],
+        }
     }
 
-    pub fn needs(&self) -> Vec<Need> {
-        let tools: &[_] = if self.uses_qt() {
-            &[Tool::KdWsdl2Cpp]
-        } else {
-            &[Tool::Wsdl2h, Tool::SoapCpp2]
-        };
-        tools
-            .iter()
-            .map(|&tool| Need::new(tool, self.wsdl.display().to_string()))
+    fn packages(&self) -> Vec<&'static str> {
+        match self.backend {
+            Backend::Kdsoap { server: true, .. } => vec![KD_SERVER, KD_CLIENT, "Qt6Core"],
+            Backend::Kdsoap { .. } => vec![KD_CLIENT, "Qt6Core"],
+            Backend::Gsoap { c: true, .. } => vec![GSOAP_C],
+            Backend::Gsoap { .. } => vec!["gsoap++"],
+        }
+    }
+
+    fn headers(&self) -> Vec<PathBuf> {
+        self.backend
+            .headers()
+            .into_iter()
+            .map(PathBuf::from)
             .collect()
     }
 
-    pub fn packages(&self, system: &System) -> Result<Vec<SysDep>, String> {
-        let names: &[&str] = match self.generator {
-            Generator::Kdsoap { server: true, .. } => &[KD_SERVER, KD_CLIENT, "Qt6Core"],
-            Generator::Kdsoap { .. } => &[KD_CLIENT, "Qt6Core"],
-            Generator::Gsoap { c: true, .. } => &[GSOAP_C],
-            Generator::Gsoap { .. } => &["gsoap++"],
+    fn label(&self) -> String {
+        let tools = match self.backend {
+            Backend::Kdsoap { .. } => "kdwsdl2cpp",
+            Backend::Gsoap { .. } => "wsdl2h / soapcpp2",
         };
-        names
-            .iter()
-            .map(|name| {
-                system.named_provider(name).ok_or_else(|| {
-                    format!(
-                        "{} needs the {name} development package",
-                        self.wsdl.display()
-                    )
-                })
-            })
-            .collect()
+        format!("{tools} {}", self.wsdl.display())
     }
+}
 
-    /// Plan schema generation with caller-provided tool names and source paths.
-    /// Returns the header that needs Qt moc when using KD SOAP.
-    pub fn build(
-        &self,
-        plan: &mut Plan,
-        out: &Path,
-        tool: impl Fn(Tool) -> PathBuf,
-        source: impl Fn(&Path) -> PathBuf,
-        support: impl Fn(&Path) -> GsoapSupport,
-    ) -> Option<PathBuf> {
-        let wsdl = source(&self.wsdl);
+impl Input {
+    pub(crate) fn plan(&self, plan: &mut Plan, out: &Path, host: &dyn Host) {
+        let wsdl = host.source(&self.wsdl);
         let with_imports = |step: Step| {
             self.imports
                 .iter()
-                .fold(step, |step, path| step.depends_on(source(path)))
+                .fold(step, |step, path| step.depends_on(host.source(path)))
         };
-        match &self.generator {
-            Generator::Kdsoap { header, server } => {
+        match &self.backend {
+            Backend::Kdsoap { header, server } => {
                 let header = out.join(header);
                 let cpp = header.with_extension("cpp");
                 let base = header.with_extension("");
-                let mut step = Step::new("kdwsdl2cpp", tool(Tool::KdWsdl2Cpp), &wsdl, cpp)
+                let mut step = host
+                    .step(Tool::KdWsdl2Cpp, &wsdl, &cpp)
                     .role(Role::Source)
                     .also_writes(&header)
                     .arg("--use-local-files-only");
                 if *server {
                     step = step.arg("--server");
                 }
-                plan.push(with_imports(step.arg("--both").arg(base).arg(&wsdl)));
-                Some(header)
+                plan.push(with_imports(step.arg("--both").arg(&base).arg_input()));
+                let stem = base.file_name().unwrap().to_string_lossy();
+                let moc = host.moc(&header, out.join(format!("moc_{stem}.cpp")));
+                plan.steps.extend(moc.map(|step| step.role(Role::Source)));
             }
-            Generator::Gsoap {
+            Backend::Gsoap {
                 c,
                 proxies,
                 maps,
                 alias,
             } => {
                 let interface = out.join("wsdl-interface.h");
-                let wsdl2h = tool(Tool::Wsdl2h);
-                let gs = support(&wsdl2h);
-                let mut wsdl_step =
-                    Step::new("wsdl2h", wsdl2h, &wsdl, &interface).stage(Stage::Input);
+                let gs = host.gsoap_support(&host.tool(Tool::Wsdl2h));
+                let mut wsdl_step = host
+                    .step(Tool::Wsdl2h, &wsdl, &interface)
+                    .stage(Stage::Input);
                 if *c {
                     wsdl_step = wsdl_step.arg("-c");
                 }
                 if let Some(typemap) = &gs.typemap {
                     wsdl_step = wsdl_step.arg("-t").arg(typemap).depends_on(typemap);
                 }
-                plan.push(with_imports(wsdl_step.arg("-o").arg(&interface).arg(&wsdl)));
+                plan.push(with_imports(wsdl_step.arg_output("-o").arg_input()));
                 let ext = if *c { "c" } else { "cpp" };
-                let mut step = Step::new(
-                    "soapcpp2",
-                    tool(Tool::SoapCpp2),
-                    &interface,
-                    out.join(format!("soapC.{ext}")),
-                )
-                .role(Role::Source)
-                .also_writes(out.join("soapH.h"))
-                .also_writes(out.join("soapStub.h"))
-                .args(["-C", "-L", "-x", "-d"])
-                .arg(out);
+                let source = out.join(format!("soapC.{ext}"));
+                let mut step = host
+                    .step(Tool::SoapCpp2, &interface, &source)
+                    .role(Role::Source)
+                    .also_writes(out.join("soapH.h"))
+                    .also_writes(out.join("soapStub.h"))
+                    .args(["-C", "-L", "-x", "-d"])
+                    .arg(out);
                 if *c {
                     step = step.arg("-c");
                 }
@@ -456,7 +435,7 @@ impl Input {
                 for map in maps {
                     step = step.also_writes(out.join(map));
                 }
-                plan.push(step.arg(&interface));
+                plan.push(step.arg_input());
                 if let Some(alias) = alias {
                     plan.write(
                         out.join(alias),
@@ -464,7 +443,6 @@ impl Input {
                         Role::Other,
                     );
                 }
-                None
             }
         }
     }

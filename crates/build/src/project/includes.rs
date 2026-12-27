@@ -11,7 +11,7 @@ use easypp_core::{
     },
     toolchain, ui,
 };
-use easypp_deps::{grammar::Generator, system::SysDep};
+use easypp_deps::{grammar::Kind, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -388,7 +388,7 @@ impl Discovery<'_> {
                 };
                 // The file generated from this one is in another folder.
                 if (source.extension() == Some(OsStr::new("ui"))
-                    || Generator::from_path(source).is_some())
+                    || Kind::from_path(source).is_some())
                     && search_here
                     && let Some(dir) = source.parent()
                     && dir.join(include).is_file()

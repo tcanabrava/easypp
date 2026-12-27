@@ -1,4 +1,4 @@
-use crate::codegen::{Plan, Role, Stage, Step, Tool};
+use crate::codegen::{self, Host, Plan, Role, Stage, Tool, has_extension};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -10,12 +10,26 @@ pub struct Input {
 }
 
 impl Input {
-    pub(crate) fn needs_conversion(&self) -> bool {
-        self.source.extension().is_some_and(|ext| ext == "po")
+    fn needs_conversion(&self) -> bool {
+        has_extension(&self.source, "po")
+    }
+}
+
+impl codegen::Input for Input {
+    const TOOLS: &[Tool] = &[Tool::LRelease, Tool::Rcc, Tool::LConvert];
+    const PACKAGES: &[&str] = &["Qt6Core"];
+    const ROLE: Role = Role::Resource;
+    const COUNTED: Option<&str> = Some("catalogs");
+
+    fn path(&self) -> &Path {
+        &self.source
     }
 
-    pub fn source(&self) -> &Path {
-        &self.source
+    fn tools(&self) -> Vec<Tool> {
+        let convert = self.needs_conversion();
+        let mut tools = Self::TOOLS.to_vec();
+        tools.retain(|tool| convert || *tool != Tool::LConvert);
+        tools
     }
 }
 
@@ -71,29 +85,21 @@ pub(crate) fn discover(base: &Path, files: &[PathBuf]) -> Result<Vec<Input>, Str
 
 /// Compile catalogs, and write the resource manifest that embeds them and the
 /// startup code that loads them.
-pub fn plan<P: AsRef<Path>>(
-    plan: &mut Plan,
-    inputs: &[Input],
-    output: &Path,
-    name: String,
-    tool_path: impl Fn(Tool) -> P,
-    source_path: impl Fn(&Path) -> PathBuf,
-) {
+pub fn plan(plan: &mut Plan, inputs: &[Input], output: &Path, name: String, host: &dyn Host) {
     let gen_dir = output.parent().unwrap();
     let mut domains = BTreeSet::new();
     let mut manifest = super::Manifest::new(gen_dir.join("easypp_translations.qrc"), "/i18n");
     for input in inputs {
-        let source = source_path(&input.source);
+        let source = host.source(&input.source);
         let relative = format!("{}/{}.qm", input.locale, input.catalog);
         let qm = gen_dir.join("translations").join(&relative);
         let ts = if input.needs_conversion() {
             let ts = qm.with_extension("ts");
             plan.push(
-                Step::new("lconvert", tool_path(Tool::LConvert).as_ref(), &source, &ts)
+                host.step(Tool::LConvert, &source, &ts)
                     .arg("-i")
-                    .arg(&source)
-                    .arg("-o")
-                    .arg(&ts)
+                    .arg_input()
+                    .arg_output("-o")
                     .arg("-target-language")
                     .arg(&input.locale),
             );
@@ -102,13 +108,12 @@ pub fn plan<P: AsRef<Path>>(
             source.clone()
         };
         plan.push(
-            Step::new("lrelease", tool_path(Tool::LRelease).as_ref(), &source, &qm)
+            host.step(Tool::LRelease, &source, &qm)
                 .stage(Stage::Generate)
                 .dependencies([ts.clone()])
                 .args(["-silent", "-nounfinished", "-removeidentical"])
                 .arg(&ts)
-                .arg("-qm")
-                .arg(&qm),
+                .arg_output("-qm"),
         );
         manifest.add(&relative, &format!("translations/{relative}"), qm);
         domains.insert(&input.catalog);
@@ -124,11 +129,5 @@ pub fn plan<P: AsRef<Path>>(
     // Startup functions in static archives are otherwise discarded when they
     // do not supply a referenced symbol, just like rcc registration objects.
     plan.write(loader, source, Role::Resource);
-    manifest.compile(
-        plan,
-        tool_path(Tool::Rcc).as_ref(),
-        "rcc (translations)",
-        name,
-        output,
-    );
+    manifest.compile(plan, host, "rcc (translations)", name, output);
 }

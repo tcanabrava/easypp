@@ -1,7 +1,7 @@
 //! Bake the shader sources owned by a component and embed their Qt shader packs.
 
 use super::Manifest;
-use crate::codegen::{Context, Inputs, Plan, Step, Tool};
+use crate::codegen::{self, Context, Host, Inputs, Plan, Role, Step, Tool};
 use easypp_core::cond::Platform;
 use easypp_core::process;
 use easypp_core::source::{include_target, include_tokens};
@@ -16,11 +16,7 @@ pub struct Input {
 }
 
 impl Input {
-    pub fn source(&self) -> &Path {
-        &self.source
-    }
-
-    fn bake(&self, tool: &Path, source: &Path, gen_dir: &Path, flags: &[&str]) -> Step {
+    fn bake(&self, host: &dyn Host, gen_dir: &Path, flags: &[&str]) -> Step {
         let output = gen_dir.join("shaders").join(&self.relative);
         let depfile = output.with_added_extension("d");
         let extension = self.source.extension().and_then(|ext| ext.to_str());
@@ -29,7 +25,8 @@ impl Input {
         } else {
             "100es,120,150"
         };
-        let mut step = Step::new(Tool::Qsb.name(), tool, source, &output)
+        let mut step = host
+            .step(Tool::Qsb, &host.source(&self.source), &output)
             .args(["--glsl", glsl, "--hlsl", "50", "--msl", "12"]);
         if extension == Some("vert") {
             step = step.arg("-b");
@@ -37,10 +34,20 @@ impl Input {
         step.args(flags)
             .arg("--depfile")
             .arg(&depfile)
-            .arg("-o")
-            .arg(&output)
-            .arg(source)
+            .arg_output("-o")
+            .arg_input()
             .writes_depfile(depfile)
+    }
+}
+
+impl codegen::Input for Input {
+    const TOOLS: &[Tool] = &[Tool::Qsb, Tool::Rcc];
+    const PACKAGES: &[&str] = &["Qt6Core"];
+    const ROLE: Role = Role::Resource;
+    const COUNTED: Option<&str> = Some("shaders");
+
+    fn path(&self) -> &Path {
+        &self.source
     }
 }
 
@@ -84,20 +91,20 @@ pub(crate) fn plan(plan: &mut Plan, inputs: &Inputs, ctx: &Context) {
         ctx.gen_dir,
         &super::component_identifier(ctx.gen_dir),
         flags,
-        |tool| ctx.tools.path(tool),
-        |path| (path.to_owned(), shader_dependencies(path)),
+        ctx,
+        shader_dependencies,
     );
 }
 
 /// Plan the shader packs and the resource that embeds them as a single unit.
-pub fn bundle<P: AsRef<Path>>(
+pub fn bundle(
     plan: &mut Plan,
     component: &Inputs,
     gen_dir: &Path,
     id: &str,
     flags: &[&str],
-    tool: impl Fn(Tool) -> P,
-    source: impl Fn(&Path) -> (PathBuf, Vec<PathBuf>),
+    host: &dyn Host,
+    dependencies: impl Fn(&Path) -> Vec<PathBuf>,
 ) {
     let output = gen_dir.join("qrc_easypp_shaders.cpp");
     let name = format!("easypp_shaders_{id}");
@@ -107,16 +114,14 @@ pub fn bundle<P: AsRef<Path>>(
         |module| format!("/qt/qml/{}/shaders", module.uri.replace('.', "/")),
     );
     let mut manifest = Manifest::new(gen_dir.join("easypp_shaders.qrc"), &prefix);
-    let qsb = tool(Tool::Qsb);
-    let rcc = tool(Tool::Rcc);
     for input in &component.shaders {
-        let (source, dependencies) = source(input.source());
-        let step = input.bake(qsb.as_ref(), &source, gen_dir, flags);
-        let pack = &plan.push(step.dependencies(dependencies)).output;
+        let step = input.bake(host, gen_dir, flags);
+        let step = step.dependencies(dependencies(&input.source));
+        let pack = &plan.push(step).output;
         let relative = input.relative.to_string_lossy();
         manifest.add(&relative, &format!("shaders/{relative}"), pack.clone());
     }
-    manifest.compile(plan, rcc.as_ref(), "rcc (shaders)", name, &output);
+    manifest.compile(plan, host, "rcc (shaders)", name, &output);
 }
 
 fn shader_dependencies(source: &Path) -> Vec<PathBuf> {

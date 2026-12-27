@@ -63,7 +63,7 @@ pub fn command(program: &Path, directory: &Path, output: &Path) -> Step {
         .arg("--strict")
         .arg("--targetdir")
         .arg(output.parent().unwrap())
-        .arg(directory)
+        .arg_input()
 }
 
 pub fn discover() -> Result<Option<Schemas>, String> {

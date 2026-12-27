@@ -1,16 +1,21 @@
 //! GLib resource and GDBus binding generation.
 
-use crate::codegen::{Context, Plan, Role, Stage, Step, Tool};
+use crate::codegen::{Context, Host, Input, Plan, Role, Stage, Step, Tool};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-pub const TOOL: &str = "glib-compile-resources";
 pub const DBUS_OUTPUT_DIR: &str = "gdbus";
 
 #[derive(Clone, Debug)]
 pub struct DbusInput {
     pub path: PathBuf,
     stem: String,
+}
+
+/// A `.gresource.xml` manifest.
+#[derive(Clone, Debug)]
+pub struct Manifest {
+    pub path: PathBuf,
 }
 
 pub fn discover_dbus(
@@ -43,28 +48,38 @@ pub fn discover_dbus(
     Ok(inputs)
 }
 
+impl Input for DbusInput {
+    const TOOLS: &[Tool] = &[Tool::GdbusCodegen];
+    const PACKAGES: &[&str] = &["gio-2.0"];
+    const PUBLIC_DIR: Option<&str> = Some(DBUS_OUTPUT_DIR);
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn headers(&self) -> Vec<PathBuf> {
+        vec![self.header().into()]
+    }
+}
+
 impl DbusInput {
-    pub fn header(&self) -> String {
+    fn header(&self) -> String {
         format!("{}.gdbus.h", self.stem)
     }
 
-    pub fn plan(&self, plan: &mut Plan, dir: &Path, program: &Path, input: PathBuf) {
+    pub(crate) fn plan(&self, plan: &mut Plan, dir: &Path, host: &dyn Host) {
         // gdbus-codegen also uses this name in the C source's #include.
         // Keep the output directory out of the header name.
         let basename = format!("{}.gdbus", self.stem);
+        let output = dir.join(format!("{basename}.c"));
         plan.push(
-            Step::new(
-                Tool::GdbusCodegen.name(),
-                program,
-                &input,
-                dir.join(format!("{basename}.c")),
-            )
-            .role(Role::Source)
-            .arg(format!("--generate-c-code={basename}"))
-            .arg("--output-directory")
-            .arg(dir)
-            .arg(input)
-            .also_writes(dir.join(self.header())),
+            host.step(Tool::GdbusCodegen, &host.source(&self.path), &output)
+                .role(Role::Source)
+                .arg(format!("--generate-c-code={basename}"))
+                .arg("--output-directory")
+                .arg(dir)
+                .arg_input()
+                .also_writes(dir.join(self.header())),
         );
     }
 }
@@ -90,40 +105,48 @@ pub fn symbol(component: &str, index: usize) -> String {
     format!("easypp_{component}_gresource_{index}")
 }
 
-pub fn resource(program: &Path, manifest: &Path, output: &Path, symbol: &str) -> Step {
+pub fn resource(host: &dyn Host, manifest: &Path, output: &Path, symbol: &str) -> Step {
     let depfile = output.with_extension("d");
-    Step::new(TOOL, program, manifest, output)
+    host.step(Tool::GlibCompileResources, manifest, output)
         .stage(Stage::Generate)
         .role(Role::Resource)
         .args(["--generate-source", "--c-name", symbol, "--sourcedir"])
         .arg(manifest.parent().unwrap())
-        .arg("--target")
-        .arg(output)
+        .arg_output("--target")
         .arg("--dependency-file")
         .arg(&depfile)
-        .arg(manifest)
+        .arg_input()
         .writes_depfile(depfile)
 }
 
-pub fn manifests(files: &[PathBuf]) -> Vec<PathBuf> {
+pub(crate) fn manifests(files: &[PathBuf]) -> Vec<Manifest> {
     files
         .iter()
         .filter(|path| path.to_string_lossy().ends_with(".gresource.xml"))
-        .cloned()
+        .map(|path| Manifest { path: path.clone() })
         .collect()
 }
 
 /// GLib resources, like Qt resources, register themselves at program startup.
-pub fn plan(plan: &mut Plan, manifests: &[PathBuf], ctx: &Context) {
+impl Input for Manifest {
+    const TOOLS: &[Tool] = &[Tool::GlibCompileResources];
+    const PACKAGES: &[&str] = &["gio-2.0"];
+    const ROLE: Role = Role::Resource;
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn label(&self) -> String {
+        format!("GResource {}", self.path.display())
+    }
+}
+
+pub(crate) fn plan(plan: &mut Plan, manifests: &[Manifest], ctx: &Context) {
     let dir = ctx.gen_dir;
     for (i, manifest) in manifests.iter().enumerate() {
         let output = dir.join(format!("gresource_{i}.c"));
         let symbol = symbol(&dir.to_string_lossy(), i);
-        plan.push(resource(
-            ctx.tools.path(Tool::GlibCompileResources),
-            manifest,
-            &output,
-            &symbol,
-        ));
+        plan.push(resource(ctx, &manifest.path, &output, &symbol));
     }
 }

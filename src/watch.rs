@@ -12,6 +12,7 @@
 
 use easypp_build::{builder, project};
 use easypp_core::{layout::walk_all, options::Options, process, project_config, ui};
+use easypp_deps::codegen::Generator;
 use easypp_deps::dependency::{self, sources};
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -137,11 +138,10 @@ fn regenerate(
         project::Generation::Watch(inputs),
     )?;
     inputs.extend(project.response_files(opts, project.targets()).into_keys());
-    for binding in project.codegen_inputs().flat_map(|inputs| &inputs.soap) {
-        let files =
-            std::iter::once(binding.path()).chain(binding.imports().iter().map(PathBuf::as_path));
+    for schemas in project.codegen_inputs().map(|inputs| &inputs.soap) {
         inputs.extend(
-            files
+            Generator::files(schemas)
+                .into_iter()
                 .filter(|path| !path.starts_with("src"))
                 .map(Path::to_owned),
         );

@@ -1,6 +1,6 @@
 //! Generate client bindings for the qwayland-<protocol>.h includes in a component.
 
-use crate::codegen::{Context, Plan, Role, Step, Tool};
+use crate::codegen::{self, Host, Plan, Role, Tool, by_stem, has_extension};
 use crate::system::System;
 use easypp_core::layout;
 use quick_xml::{Reader, events::Event};
@@ -36,12 +36,7 @@ pub(crate) fn discover(
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    let mut local = BTreeMap::<_, Vec<_>>::new();
-    for file in files.iter().filter(|file| is_xml(file)) {
-        if let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) {
-            local.entry(stem).or_default().push(file);
-        }
-    }
+    let local = by_stem(files, "xml");
     let mut installed = None;
     let mut inputs = Vec::new();
     let mut defines = BTreeSet::new();
@@ -158,10 +153,6 @@ fn valid_protocol_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
-fn is_xml(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext == "xml")
-}
-
 fn read_protocol(file: &Path) -> Result<Option<Protocol>, String> {
     let mut reader =
         Reader::from_file(file).map_err(|error| format!("{}: {error}", file.display()))?;
@@ -249,7 +240,10 @@ fn installed_protocols() -> BTreeMap<String, PathBuf> {
     }
     let mut protocols = BTreeMap::new();
     for dir in protocol_dirs {
-        for xml in layout::walk(&dir).into_iter().filter(|file| is_xml(file)) {
+        for xml in layout::walk(&dir) {
+            if !has_extension(&xml, "xml") {
+                continue;
+            }
             if let Some(stem) = xml.file_stem().and_then(|stem| stem.to_str()) {
                 protocols.entry(stem.to_owned()).or_insert(xml);
             }
@@ -258,28 +252,22 @@ fn installed_protocols() -> BTreeMap<String, PathBuf> {
     protocols
 }
 
-pub(crate) fn plan(plan: &mut Plan, inputs: &[Input], ctx: &Context) {
-    for input in inputs {
-        input.plan(plan, ctx.gen_dir, input.xml(), |tool| ctx.tools.path(tool));
+impl codegen::Input for Input {
+    const TOOLS: &[Tool] = &[Tool::QtWaylandScanner, Tool::WaylandScanner];
+    const PACKAGES: &[&str] = &["Qt6Core", "wayland-client"];
+    const COUNTED: Option<&str> = Some("protocols");
+
+    fn path(&self) -> &Path {
+        &self.xml
     }
 }
 
 impl Input {
-    pub fn xml(&self) -> &Path {
-        &self.xml
-    }
-
-    pub fn plan<P: AsRef<Path>>(
-        &self,
-        plan: &mut Plan,
-        gen_dir: &Path,
-        xml: &Path,
-        tool_path: impl Fn(Tool) -> P,
-    ) {
+    /// `xml` is the protocol as the host finds it, which can be an installed file.
+    pub fn plan(&self, plan: &mut Plan, dir: &Path, xml: &Path, host: &dyn Host) {
         let name = &self.name;
-        let scanner = tool_path(Tool::WaylandScanner);
-        let header = gen_dir.join(format!("wayland-{name}-client-protocol.h"));
-        let code = gen_dir
+        let header = dir.join(format!("wayland-{name}-client-protocol.h"));
+        let code = dir
             .join("wayland-protocols")
             .join(format!("wayland-{name}-protocol.c"));
         for (mode, output, role) in [
@@ -287,10 +275,10 @@ impl Input {
             ("private-code", code, Role::Source),
         ] {
             plan.push(
-                Step::new("wayland-scanner", scanner.as_ref(), xml, &output)
+                host.step(Tool::WaylandScanner, xml, &output)
                     .role(role)
                     .args(["--include-core-only", mode])
-                    .arg(xml)
+                    .arg_input()
                     .arg(&output),
             );
         }
@@ -301,19 +289,14 @@ impl Input {
             ("client-header", "h", Role::Other),
             ("client-code", "cpp", Role::Source),
         ] {
-            let output = gen_dir.join(format!("qwayland-{name}.{extension}"));
+            let output = dir.join(format!("qwayland-{name}.{extension}"));
             plan.push(
-                Step::new(
-                    "qtwaylandscanner",
-                    tool_path(Tool::QtWaylandScanner).as_ref(),
-                    xml,
-                    output,
-                )
-                .role(role)
-                .arg(mode)
-                .arg(xml)
-                .arg("--header-path=")
-                .capture_stdout(),
+                host.step(Tool::QtWaylandScanner, xml, &output)
+                    .role(role)
+                    .arg(mode)
+                    .arg_input()
+                    .arg("--header-path=")
+                    .capture_stdout(),
             );
         }
     }

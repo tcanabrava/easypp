@@ -13,8 +13,10 @@
 //! Generated files go to `build/<profile>/gen/<component>/`, which is on the
 //! include path of that component and of everything that uses it.
 
-use crate::codegen::{Context, Plan, Role, Stage, Step, Tool, find_tool};
-use crate::system::SysDep;
+use crate::codegen::{
+    Context, Generator, Host, Need, Plan, Role, Stage, Step, Tool, find_tool, has_extension,
+};
+use crate::system::{SysDep, System};
 use easypp_core::{
     cond::Platform,
     foreground::Foreground,
@@ -92,6 +94,68 @@ pub struct QmlModule {
     pub version: (u8, u8),
 }
 
+impl Generator for QtFiles {
+    fn files(&self) -> Vec<&Path> {
+        let qml = self.qml.iter().map(|qml| &qml.files);
+        [&self.moc, &self.ui, &self.qrc]
+            .into_iter()
+            .chain(qml)
+            .flatten()
+            .map(PathBuf::as_path)
+            .collect()
+    }
+
+    fn needs(&self) -> Vec<Need> {
+        let qml = self.qml.as_ref();
+        [
+            (Tool::Moc, self.moc.first()),
+            (Tool::Uic, self.ui.first()),
+            (Tool::Rcc, self.qrc.first()),
+            (Tool::Rcc, qml.map(|qml| &qml.files[0])),
+            (Tool::QmlTypeRegistrar, self.qml_module().map(|m| &m.qmldir)),
+        ]
+        .into_iter()
+        .filter_map(|(tool, file)| Some(Need::new(tool, file?.display().to_string())))
+        .collect()
+    }
+
+    fn packages(&self, system: &System) -> Result<Vec<SysDep>, String> {
+        let qml = self.qml.as_ref().map(|qml| ("Qt6Qml", &qml.files[0]));
+        let qrc = self.qrc.first().map(|qrc| ("Qt6Core", qrc));
+        qml.into_iter()
+            .chain(qrc)
+            .map(|(name, file)| system.require(name, file))
+            .collect()
+    }
+
+    /// A Designer form produces only a header, and sources can include moc output.
+    fn produces(&self, role: Role) -> bool {
+        match role {
+            Role::Source => self.moc.iter().any(|path| self.standalone_moc(path)),
+            Role::Resource => !self.qrc.is_empty() || self.qml.is_some(),
+            Role::Other => false,
+        }
+    }
+
+    fn summary(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        for (tool, files) in [("moc", &self.moc), ("uic", &self.ui), ("rcc", &self.qrc)] {
+            if !files.is_empty() {
+                let names = files
+                    .iter()
+                    .map(|f| f.file_name().unwrap().to_string_lossy());
+                parts.push(format!("{tool} {}", names.collect::<Vec<_>>().join(" ")));
+            }
+        }
+        parts.extend(
+            self.qml
+                .iter()
+                .map(|qml| format!("qml: {} files", qml.files.len())),
+        );
+        parts
+    }
+}
+
 impl QtFiles {
     pub fn qml_module(&self) -> Option<&QmlModule> {
         self.qml.as_ref()?.module.as_ref()
@@ -125,7 +189,7 @@ impl QtFiles {
         let with_ext = |ext: &str| -> Vec<PathBuf> {
             files
                 .iter()
-                .filter(|f| f.extension().is_some_and(|e| e == ext))
+                .filter(|file| has_extension(file, ext))
                 .cloned()
                 .collect()
         };
@@ -204,10 +268,6 @@ impl QtFiles {
             qml,
             sdk_metatypes: Vec::new(),
         })
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.moc.is_empty() && self.ui.is_empty() && self.qrc.is_empty() && self.qml.is_none()
     }
 
     pub fn moc_headers(&self) -> impl Iterator<Item = &Path> {
@@ -321,13 +381,7 @@ fn qml_module(base: &Path) -> Result<Option<QmlModule>, String> {
         return Ok(None);
     };
     let uri = words.next().unwrap_or_default();
-    let valid = uri.split('.').all(|part| {
-        let mut bytes = part.bytes();
-        bytes
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-            && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    });
+    let valid = uri.split('.').all(dbus::cpp_identifier);
     if !valid || words.next().is_some() || directives.next().is_some() {
         return Err(format!(
             "{}: expected one valid QML module URI",
@@ -479,9 +533,9 @@ fn missing_import(line: &str) -> Option<&str> {
 pub const MOC: &str = "moc";
 
 /// moc for one header or source, with the component's flags.
-pub(crate) fn moc_step(ctx: &Context, input: &Path, output: PathBuf) -> Step {
+pub(crate) fn moc_step(ctx: &Context, input: &Path, output: &Path) -> Step {
     let depfile = output.with_added_extension("d");
-    Step::new(MOC, ctx.tools.path(Tool::Moc), input, &output)
+    ctx.step(Tool::Moc, input, output)
         .stage(Stage::Generate)
         .depends_on(ctx.moc_predefines)
         .args(ctx.moc_flags)
@@ -490,29 +544,26 @@ pub(crate) fn moc_step(ctx: &Context, input: &Path, output: PathBuf) -> Step {
         .arg("--output-dep-file")
         .arg("--dep-file-path")
         .arg(&depfile)
-        .arg(input)
-        .arg("-o")
-        .arg(&output)
+        .arg_input()
+        .arg_output("-o")
         .writes_depfile(depfile)
 }
 
 fn rcc_step(
-    tool: &Path,
-    label: &'static str,
+    host: &dyn Host,
     name: String,
     input: &Path,
     output: &Path,
     dependencies: Vec<PathBuf>,
 ) -> Step {
-    Step::new(label, tool, input, output)
+    host.step(Tool::Rcc, input, output)
         .stage(Stage::Generate)
         .role(Role::Resource)
         .dependencies(std::iter::once(input.to_path_buf()).chain(dependencies))
         .arg("--name")
         .arg(name)
-        .arg(input)
-        .arg("-o")
-        .arg(output)
+        .arg_input()
+        .arg_output("-o")
 }
 
 /// Keep each generated resource entry and its rebuild dependency together.
@@ -544,15 +595,15 @@ impl Manifest {
     fn compile(
         mut self,
         plan: &mut Plan,
-        rcc: &Path,
+        host: &dyn Host,
         label: &'static str,
         name: String,
         output: &Path,
     ) {
         self.xml.push_str("</qresource></RCC>\n");
-        let step = rcc_step(rcc, label, name, &self.path, output, self.inputs);
+        let step = rcc_step(host, name, &self.path, output, self.inputs);
         plan.write(self.path, self.xml, Role::Other);
-        plan.push(step.stage(Stage::Bundle));
+        plan.push(step.label(label).stage(Stage::Bundle));
     }
 }
 
@@ -580,10 +631,9 @@ pub(crate) fn plan(
     for ui in &files.ui {
         let output = unique(format!("ui_{}", stem(ui)), ".h");
         plan.push(
-            Step::new("uic", ctx.tools.path(Tool::Uic), ui, &output)
-                .arg(ui)
-                .arg("-o")
-                .arg(&output),
+            ctx.step(Tool::Uic, ui, &output)
+                .arg_input()
+                .arg_output("-o"),
         );
     }
 
@@ -610,7 +660,7 @@ pub(crate) fn plan(
         } else {
             unique(format!("moc_{}", stem(input)), ".cpp")
         };
-        let mut step = moc_step(ctx, input, output);
+        let mut step = moc_step(ctx, input, &output);
         if is_source {
             step = step.stage(Stage::MocSource);
         }
@@ -629,18 +679,13 @@ pub(crate) fn plan(
     {
         let output = gen_dir.join(QML_METATYPES);
         plan.push(
-            Step::new(
-                "moc --collect-json",
-                ctx.tools.path(Tool::Moc),
-                input,
-                &output,
-            )
-            .stage(Stage::Collect)
-            .arg("--collect-json")
-            .arg("-o")
-            .arg(&output)
-            .args(&metatypes)
-            .dependencies(metatypes.iter().cloned()),
+            ctx.step(Tool::Moc, input, &output)
+                .label("moc --collect-json")
+                .stage(Stage::Collect)
+                .arg("--collect-json")
+                .arg_output("-o")
+                .args(&metatypes)
+                .dependencies(metatypes.iter().cloned()),
         );
     }
 
@@ -660,14 +705,7 @@ pub(crate) fn plan(
             }
             identifier
         };
-        plan.push(rcc_step(
-            ctx.tools.path(Tool::Rcc),
-            "rcc",
-            name,
-            qrc,
-            &output,
-            resource_files(qrc),
-        ));
+        plan.push(rcc_step(ctx, name, qrc, &output, resource_files(qrc)));
     }
     if let Some(qml) = &files.qml {
         let mut manifest = Manifest::new(gen_dir.join(QML_MANIFEST), &qml.prefix);
@@ -680,27 +718,18 @@ pub(crate) fn plan(
             let (major, minor) = module.version;
             // The initializer must run even when the program does not use a
             // symbol from this object, as with a resource in a static archive.
-            let mut step = Step::new(
-                "qmltyperegistrar",
-                ctx.tools.path(Tool::QmlTypeRegistrar),
-                &module.qmldir,
-                &registration,
-            )
-            .stage(Stage::Register)
-            .role(Role::Resource)
-            .also_writes(&typeinfo)
-            .args(["--import-name", &module.uri])
-            .args([
-                "--major-version",
-                &major.to_string(),
-                "--minor-version",
-                &minor.to_string(),
-            ])
-            .arg("--generate-qmltypes")
-            .arg(&typeinfo)
-            .arg("-o")
-            .arg(&registration)
-            .args(&metatypes);
+            let mut step = ctx
+                .step(Tool::QmlTypeRegistrar, &module.qmldir, &registration)
+                .stage(Stage::Register)
+                .role(Role::Resource)
+                .also_writes(&typeinfo)
+                .args(["--import-name", &module.uri])
+                .args(["--major-version", &major.to_string()])
+                .args(["--minor-version", &minor.to_string()])
+                .arg("--generate-qmltypes")
+                .arg(&typeinfo)
+                .arg_output("-o")
+                .args(&metatypes);
             let foreign = files.sdk_metatypes.iter().chain(ctx.foreign_qml_metatypes);
             if foreign.clone().next().is_some() {
                 let paths: Vec<_> = foreign.clone().map(|path| path.to_string_lossy()).collect();
@@ -722,19 +751,12 @@ pub(crate) fn plan(
             let source = format!("{back_to_root}{}", file.display());
             manifest.add(&alias.to_string_lossy(), &source, file.clone());
         }
-        manifest.compile(plan, ctx.tools.path(Tool::Rcc), "rcc (QML)", name, &output);
+        manifest.compile(plan, ctx, "rcc (QML)", name, &output);
     }
     if !translations.is_empty() {
         let output = unique("qrc_easypp_translations".into(), ".cpp");
         let name = format!("easypp_translations_{}", component_identifier(gen_dir));
-        translations::plan(
-            plan,
-            translations,
-            &output,
-            name,
-            |tool| ctx.tools.path(tool),
-            Path::to_path_buf,
-        );
+        translations::plan(plan, translations, &output, name, ctx);
     }
 }
 

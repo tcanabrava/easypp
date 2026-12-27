@@ -1089,7 +1089,7 @@ fn collect_targets(
         if sources.is_empty()
             && !files
                 .iter()
-                .any(|path| grammar::Generator::from_path(path).is_some())
+                .any(|path| grammar::Kind::from_path(path).is_some())
         {
             ui::warn(&format!(
                 "ignoring {}: it contains no C/C++ sources or Flex/Bison grammars",

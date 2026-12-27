@@ -12,7 +12,9 @@ It focuses on
 - **Code generators.** `codegen` defines the steps, stages and output roles
   that all generators share, and locates their tools. `qt`, `kde`, `glib`,
   `gsettings`, `gettext`, `grammar` (Flex and Bison), `protobuf` and `soap`
-  each recognize their own inputs.
+  each recognize their own inputs. The `Input` trait names the tools, packages
+  and headers of one input. The `Host` trait lets a native build and a CMake
+  export share the same commands.
 - **Requirements.** `requirements` lists the headers and tools a project needs,
   for environments that supply them through modules.
 

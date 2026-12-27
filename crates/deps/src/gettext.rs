@@ -30,10 +30,9 @@ impl Catalog {
 
 pub fn command(program: &Path, input: &Path, output: &Path) -> Step {
     Step::new(Tool::Msgfmt.name(), program, input, output)
-        .arg("-o")
-        .arg(output)
+        .arg_output("-o")
         .arg("--")
-        .arg(input)
+        .arg_input()
 }
 
 pub fn discover() -> Result<Vec<Catalog>, String> {

@@ -1,6 +1,6 @@
 //! Qt D-Bus generation from introspection XML owned by a component.
 
-use crate::codegen::{Context, Plan, Role, Step, Tool};
+use crate::codegen::{self, Host, Plan, Role, Tool, by_stem};
 use easypp_core::cond::Platform;
 use easypp_core::source::{Lang, has_header_extension, include_target, include_tokens, is_header};
 use std::collections::BTreeMap;
@@ -29,21 +29,11 @@ pub(crate) fn discover(
     let dbus = base.join("dbus");
     let types = dbus.join("types.h");
     let types = files.contains(&types).then_some(types);
-    let mut schemas = BTreeMap::<_, Vec<_>>::new();
-    for file in files
-        .iter()
-        .filter(|file| file.extension().is_some_and(|ext| ext == "xml"))
-    {
-        let Ok(relative) = file.strip_prefix(&dbus) else {
-            continue;
-        };
-        if relative.components().count() > 2 {
-            continue;
-        }
-        if let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) {
-            schemas.entry(stem).or_default().push(file);
-        }
-    }
+    let owned = files.iter().filter(|file| {
+        file.strip_prefix(&dbus)
+            .is_ok_and(|relative| relative.components().count() <= 2)
+    });
+    let schemas = by_stem(owned, "xml");
     if schemas.is_empty() {
         return Ok(Vec::new());
     }
@@ -133,7 +123,7 @@ pub(crate) fn discover(
     Ok(inputs.into_values().collect())
 }
 
-fn cpp_identifier(name: &str) -> bool {
+pub(super) fn cpp_identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes
         .next()
@@ -141,66 +131,49 @@ fn cpp_identifier(name: &str) -> bool {
         && bytes.all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
 }
 
-impl Input {
-    pub fn inputs(&self) -> impl Iterator<Item = &Path> {
-        std::iter::once(self.xml.as_path()).chain(self.includes())
+impl codegen::Input for Input {
+    const TOOLS: &[Tool] = &[Tool::QDBusXml2Cpp, Tool::Moc];
+    const PACKAGES: &[&str] = &["Qt6DBus"];
+    const COUNTED: Option<&str> = Some("outputs");
+
+    fn path(&self) -> &Path {
+        &self.xml
     }
 
-    fn includes(&self) -> impl Iterator<Item = &Path> {
+    fn imports(&self) -> Vec<&Path> {
+        let parent = self.adaptor.iter().map(|adaptor| &adaptor.header);
         self.types
             .iter()
-            .chain(self.adaptor.iter().map(|adaptor| &adaptor.header))
+            .chain(parent)
             .map(PathBuf::as_path)
+            .collect()
     }
+}
 
+impl Input {
     /// The bindings, and moc for the QObject class in their header, which the
     /// generated source includes itself.
-    pub(crate) fn plan(&self, plan: &mut Plan, ctx: &Context) {
-        let dir = ctx.gen_dir.join("dbus");
-        let from_generated = "../".repeat(dir.components().count());
-        let step = self.bindings(
-            &dir,
-            ctx.tools.path(Tool::QDBusXml2Cpp),
-            Path::to_path_buf,
-            |include| format!("{from_generated}{}", include.display()),
-        );
-        plan.push(step);
-        let moc = dir.join(format!("moc_{}.cpp", self.output));
-        plan.push(super::moc_step(ctx, &self.header(&dir), moc));
-    }
-
-    fn header(&self, dir: &Path) -> PathBuf {
-        dir.join(format!("{}.h", self.output))
-    }
-
-    pub fn bindings(
-        &self,
-        dir: &Path,
-        tool: &Path,
-        path: impl Fn(&Path) -> PathBuf,
-        include_path: impl Fn(&Path) -> String,
-    ) -> Step {
+    pub fn plan(&self, plan: &mut Plan, dir: &Path, host: &dyn Host) {
         let base = dir.join(&self.output);
-        let xml = path(&self.xml);
-        let mut step = Step::new(
-            "qdbusxml2cpp",
-            tool,
-            &xml,
-            dir.join(format!("{}.cpp", self.output)),
-        )
-        .role(Role::Source)
-        .also_writes(self.header(dir))
-        .arg("-m");
+        let header = dir.join(format!("{}.h", self.output));
+        let source = dir.join(format!("{}.cpp", self.output));
+        let mut step = host
+            .step(Tool::QDBusXml2Cpp, &host.source(&self.xml), &source)
+            .role(Role::Source)
+            .also_writes(&header)
+            .arg("-m");
         step = match &self.adaptor {
-            Some(adaptor) => step.arg("-a").arg(&base).arg("-l").arg(&adaptor.class),
-            None => step.arg("-p").arg(&base),
+            Some(adaptor) => step.arg("-a").arg(base).arg("-l").arg(&adaptor.class),
+            None => step.arg("-p").arg(base),
         };
-        for header in self.includes() {
+        for include in codegen::Input::imports(self) {
             step = step
                 .arg("-i")
-                .arg(include_path(header))
-                .depends_on(path(header));
+                .arg(host.include(dir, include))
+                .depends_on(host.source(include));
         }
-        step.arg(xml)
+        plan.push(step.arg_input());
+        let moc = dir.join(format!("moc_{}.cpp", self.output));
+        plan.steps.extend(host.moc(&header, moc));
     }
 }

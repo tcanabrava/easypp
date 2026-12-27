@@ -420,6 +420,12 @@ impl System {
             .map(|&i| SysDep::Pkg(self.snapshot.packages[i].name.clone()))
     }
 
+    /// A package that the code generated from `input` uses.
+    pub(crate) fn require(&self, name: &str, input: &Path) -> Result<SysDep, String> {
+        self.named_provider(name)
+            .ok_or_else(|| format!("{} needs the {name} development package", input.display()))
+    }
+
     /// The system library behind an `#include`, if any.
     pub fn resolve(&self, include: &str) -> Option<SysDep> {
         if let Some(hit) = self.resolved.borrow().get(include) {

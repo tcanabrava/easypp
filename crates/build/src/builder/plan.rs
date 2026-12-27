@@ -15,8 +15,7 @@ use easypp_core::{
 };
 use easypp_deps::{
     codegen::{self, Stage, Step as CodegenStep},
-    grammar::Generator,
-    protobuf, qt,
+    grammar, protobuf, qt,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -159,7 +158,7 @@ fn component<'a>(
     moc_flags.extend(cflags.iter().cloned());
     // moc gets explicit compiler flags but has no compiler default include paths.
     let mut moc_flags = qt::moc_flags(&moc_flags);
-    if inputs.uses_moc() {
+    if inputs.uses(codegen::Tool::Moc) {
         moc_flags.extend(
             project
                 .compiler_include_dirs
@@ -188,7 +187,7 @@ fn component<'a>(
     let mut input_cflags = HashMap::new();
     for step in plan.steps.iter_mut() {
         let moc = step.tool == qt::MOC;
-        if !moc && Generator::from_path(&step.input).is_none() {
+        if !moc && grammar::Kind::from_path(&step.input).is_none() {
             continue;
         }
         let options: Vec<_> = project.compile_options(&step.input).cloned().collect();
