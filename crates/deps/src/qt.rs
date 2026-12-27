@@ -96,28 +96,27 @@ pub struct QmlModule {
 }
 
 impl Generator for QtFiles {
-    fn files(&self) -> Vec<&Path> {
-        let qml = self.qml.iter().map(|qml| &qml.files);
-        [&self.moc, &self.ui, &self.qrc]
-            .into_iter()
-            .chain(qml)
-            .flatten()
-            .map(PathBuf::as_path)
-            .collect()
+    fn is_empty(&self) -> bool {
+        self.inputs().next().is_none()
     }
 
-    fn needs(&self) -> Vec<Need> {
+    fn files(&self) -> Vec<&Path> {
+        self.inputs().collect()
+    }
+
+    fn needs(&self) -> Box<dyn Iterator<Item = Need<'_>> + '_> {
         let qml = self.qml.as_ref();
-        [
-            (Tool::Moc, self.moc.first()),
-            (Tool::Uic, self.ui.first()),
-            (Tool::Rcc, self.qrc.first()),
-            (Tool::Rcc, qml.map(|qml| &qml.files[0])),
-            (Tool::QmlTypeRegistrar, self.qml_module().map(|m| &m.qmldir)),
-        ]
-        .into_iter()
-        .filter_map(|(tool, file)| Some(Need::new(tool, file?.display().to_string())))
-        .collect()
+        Box::new(
+            [
+                (Tool::Moc, self.moc.first()),
+                (Tool::Uic, self.ui.first()),
+                (Tool::Rcc, self.qrc.first()),
+                (Tool::Rcc, qml.map(|qml| &qml.files[0])),
+                (Tool::QmlTypeRegistrar, self.qml_module().map(|m| &m.qmldir)),
+            ]
+            .into_iter()
+            .filter_map(|(tool, file)| Some(Need::new(tool, file?))),
+        )
     }
 
     fn packages(&self, system: &System) -> Result<Vec<SysDep>, String> {
@@ -162,6 +161,15 @@ impl Generator for QtFiles {
 }
 
 impl QtFiles {
+    fn inputs(&self) -> impl Iterator<Item = &Path> {
+        let qml = self.qml.iter().map(|qml| &qml.files);
+        [&self.moc, &self.ui, &self.qrc]
+            .into_iter()
+            .chain(qml)
+            .flatten()
+            .map(PathBuf::as_path)
+    }
+
     pub fn qml_module(&self) -> Option<&QmlModule> {
         self.qml.as_ref()?.module.as_ref()
     }

@@ -337,3 +337,32 @@ On Linux, formatting, release Clippy, all 215 workspace unit tests,
 host tests and both installed smoke tests passed. The Conan smoke test
 reused its isolated cache. The full integration suite and native macOS
 and Windows checks remain outstanding.
+
+### Generator queries after `a2d0cf1`
+
+Checking whether a generator had inputs built a list of every file and
+import. Asking about one tool also formatted the diagnostic paths for all
+tools. [Generators](../crates/deps/src/codegen/generator.rs) now check
+for inputs directly and yield tool requirements in order. The
+[resolver](../crates/deps/src/codegen/tools.rs) borrows each input path
+and formats it only when reporting a missing tool.
+
+In a Linux release fixture with 1,000 Protobuf schemas, only the last
+schema needed gRPC. A counting allocator measured ten rounds of six
+queries after discovery. Each round checked for generated sources,
+resources, an empty component, protoc, the gRPC plugin and Qt tools.
+Allocation and reallocation calls fell from 60,870 to 30. The remaining
+calls allocate one iterator per tool query in this fixture. This measures
+the queries in isolation. Production Rust grew by seven lines to **40,019**.
+
+With `grpc_cpp_plugin` missing, both binaries named `service.proto` in
+the error. Removing `protoc` as well produced an error naming the first
+schema, `message.proto`. Both diagnostics matched byte for byte.
+Clean CMake exports also matched byte for byte in four projects covering
+Qt TS and PO catalogs, gRPC and Bison.
+
+On Linux, formatting, release Clippy, all 216 workspace unit tests, the
+beginner walkthrough, seven native host tests and both installed smoke
+tests passed. The targeted release CLI run reported 74 passes. Missing
+`wsdl2h` limited gSOAP coverage. The full integration suite and native
+macOS and Windows checks remain outstanding.

@@ -117,12 +117,12 @@ impl codegen::Input for Input {
         &self.path
     }
 
-    fn tools(&self) -> Vec<Tool> {
+    fn tools(&self) -> impl Iterator<Item = Tool> {
         let plugin = match self.backend {
             Backend::C => Some(Tool::ProtocGenC),
             Backend::Cpp => self.grpc.then_some(Tool::GrpcCppPlugin),
         };
-        std::iter::once(Tool::Protoc).chain(plugin).collect()
+        std::iter::once(Tool::Protoc).chain(plugin)
     }
 
     fn packages(&self) -> Vec<&'static str> {

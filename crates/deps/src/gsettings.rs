@@ -91,7 +91,7 @@ pub fn discover() -> Result<Option<Schemas>, String> {
         .then_some(Schemas { directory, files }))
 }
 
-pub fn needs(schemas: Option<&Schemas>) -> Option<Need> {
+pub fn needs(schemas: Option<&Schemas>) -> Option<Need<'static>> {
     schemas.map(|_| Need::new(Tool::GlibCompileSchemas, "GSettings schemas"))
 }
 

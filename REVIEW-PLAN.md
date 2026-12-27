@@ -139,6 +139,11 @@ for stable behavior. Track architecture findings and measurements in the
   afterward. The same two projects now report the service schema that
   needs `grpc++` and select `GIO-2.0`, respectively. The Linux generator
   and packaging tests passed with gSOAP coverage limited by missing `wsdl2h`.
+- [x] **LOW · Repeated work in generator queries.** At `a2d0cf1` even a
+  yes-or-no tool check collected every requirement. The
+  [queries](crates/deps/src/codegen/inputs.rs) now stop on the first match
+  and preserve diagnostic order. [Linux checks](docs/architecture-review.md#generator-queries-after-a2d0cf1)
+  compared allocations, missing-tool errors and CMake exports with the previous binary.
 - [x] **HIGH · Stale generated resources in native builds.** At `51e66f5`,
   redirecting a GLib asset directory to an older file left `easypp run`
   printing `old` instead of `new`. The [build plan](crates/build/src/builder/plan.rs)

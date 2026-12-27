@@ -66,7 +66,7 @@ fn used<const N: usize>(
 ) -> impl DoubleEndedIterator<Item = &dyn Generator> {
     generators
         .into_iter()
-        .filter(|generator| !generator.files().is_empty())
+        .filter(|generator| !generator.is_empty())
 }
 
 impl Inputs {
@@ -124,18 +124,18 @@ impl Inputs {
         self.generators().flat_map(Generator::files)
     }
 
-    /// Generators these inputs run.
-    pub fn needs(&self) -> Vec<Need> {
-        self.generators().flat_map(Generator::needs).collect()
+    /// Generators these inputs run, in discovery order.
+    pub fn needs(&self) -> impl Iterator<Item = Need<'_>> {
+        self.generators().flat_map(Generator::needs)
     }
 
     pub fn uses(&self, tool: Tool) -> bool {
-        self.needs().iter().any(|need| need.tool == tool)
+        self.needs().any(|need| need.tool == tool)
     }
 
     /// Whether any input is generated with Qt or KDE tools.
     pub fn uses_qt(&self) -> bool {
-        self.needs().iter().any(|need| need.tool.is_qt())
+        self.needs().any(|need| need.tool.is_qt())
     }
 
     /// Sources that contribute objects even to static archives.
@@ -259,5 +259,36 @@ impl Inputs {
             .into_iter()
             .chain(others.flat_map(Generator::summary))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_queries_keep_the_path_that_requires_each_plugin() {
+        let base = Path::new("app");
+        let files = ["app/message.proto", "app/service.proto"].map(PathBuf::from);
+        let mut includes = BTreeSet::from(["service.grpc.pb.h".into()]);
+        let mut inputs = Inputs::default();
+        assert!(inputs.is_empty());
+        assert!(!inputs.uses(Tool::Protoc));
+        inputs.protobuf = protobuf::discover(base, &files, &mut includes);
+        assert!(inputs.generates_sources());
+        assert!(!inputs.has_resources());
+        assert!(inputs.uses(Tool::Protoc));
+        assert!(inputs.uses(Tool::GrpcCppPlugin));
+        assert!(!inputs.uses(Tool::ProtocGenC));
+        assert!(!inputs.uses_qt());
+        let needs: Vec<_> = inputs.needs().collect();
+        assert_eq!(
+            needs,
+            [
+                Need::new(Tool::Protoc, "app/message.proto"),
+                Need::new(Tool::Protoc, "app/service.proto"),
+                Need::new(Tool::GrpcCppPlugin, "app/service.proto"),
+            ]
+        );
     }
 }

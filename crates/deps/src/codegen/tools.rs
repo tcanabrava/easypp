@@ -3,6 +3,7 @@
 
 use easypp_core::process;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// Where a tool is installed.
@@ -83,17 +84,17 @@ impl Tool {
 }
 
 /// A tool some input needs, and the feature to name when it is missing.
-#[derive(Clone, Debug)]
-pub struct Need {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Need<'a> {
     pub tool: Tool,
-    pub feature: String,
+    pub feature: &'a OsStr,
 }
 
-impl Need {
-    pub fn new(tool: Tool, feature: impl Into<String>) -> Self {
+impl<'a> Need<'a> {
+    pub fn new(tool: Tool, feature: &'a (impl AsRef<OsStr> + ?Sized)) -> Self {
         Self {
             tool,
-            feature: feature.into(),
+            feature: feature.as_ref(),
         }
     }
 }
@@ -108,7 +109,7 @@ impl Tools {
     /// Locate every needed tool. `owner` names the component for errors;
     /// `uses_qt` tells whether the project's includes resolved to Qt 6.
     pub fn resolve<'a>(
-        needs: impl IntoIterator<Item = (&'a str, Need)>,
+        needs: impl IntoIterator<Item = (&'a str, Need<'a>)>,
         uses_qt: bool,
     ) -> Result<Self, String> {
         let mut tools = Self::default();
@@ -125,7 +126,8 @@ impl Tools {
                 ));
             }
             let path = locate(tool, &mut qt_dirs).ok_or_else(|| {
-                format!("{} needs {}; {}", need.feature, tool.name(), tool.install())
+                let feature = need.feature.display();
+                format!("{feature} needs {}; {}", tool.name(), tool.install())
             })?;
             tools.found.insert(tool, path);
         }

@@ -25,11 +25,12 @@ impl codegen::Input for Input {
         &self.source
     }
 
-    fn tools(&self) -> Vec<Tool> {
+    fn tools(&self) -> impl Iterator<Item = Tool> {
         let convert = self.needs_conversion();
-        let mut tools = Self::TOOLS.to_vec();
-        tools.retain(|tool| convert || *tool != Tool::LConvert);
-        tools
+        Self::TOOLS
+            .iter()
+            .copied()
+            .filter(move |tool| convert || *tool != Tool::LConvert)
     }
 }
 

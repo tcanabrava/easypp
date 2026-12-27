@@ -170,7 +170,7 @@ impl codegen::Input for Input {
         &self.path
     }
 
-    fn tools(&self) -> Vec<Tool> {
-        vec![self.kind.tool()]
+    fn tools(&self) -> impl Iterator<Item = Tool> {
+        std::iter::once(self.kind.tool())
     }
 }

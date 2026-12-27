@@ -66,6 +66,6 @@ pub fn discover() -> Result<Vec<Catalog>, String> {
     Ok(catalogs)
 }
 
-pub fn needs(catalogs: &[Catalog]) -> Option<Need> {
+pub fn needs(catalogs: &[Catalog]) -> Option<Need<'static>> {
     (!catalogs.is_empty()).then(|| Need::new(Tool::Msgfmt, "gettext catalogs"))
 }

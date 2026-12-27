@@ -29,8 +29,8 @@ pub trait Input {
         Vec::new()
     }
 
-    fn tools(&self) -> Vec<Tool> {
-        Self::TOOLS.to_vec()
+    fn tools(&self) -> impl Iterator<Item = Tool> {
+        Self::TOOLS.iter().copied()
     }
 
     fn packages(&self) -> Vec<&'static str> {
@@ -43,14 +43,17 @@ pub trait Input {
     }
 
     fn label(&self) -> String {
-        format!("{} {}", self.tools()[0].name(), self.path().display())
+        let tool = self.tools().next().expect("generator tool");
+        format!("{} {}", tool.name(), self.path().display())
     }
 }
 
 /// All inputs of one kind in a component. Unused without files.
 pub trait Generator {
+    fn is_empty(&self) -> bool;
     fn files(&self) -> Vec<&Path>;
-    fn needs(&self) -> Vec<Need>;
+    /// Each required tool and the input to name if it is missing.
+    fn needs(&self) -> Box<dyn Iterator<Item = Need<'_>> + '_>;
     fn packages(&self, system: &System) -> Result<Vec<SysDep>, String>;
     fn produces(&self, role: Role) -> bool;
     fn summary(&self) -> Vec<String>;
@@ -65,19 +68,21 @@ pub trait Generator {
 }
 
 impl<T: Input> Generator for Vec<T> {
+    fn is_empty(&self) -> bool {
+        Vec::is_empty(self)
+    }
+
     fn files(&self) -> Vec<&Path> {
         self.iter()
             .flat_map(|input| std::iter::once(input.path()).chain(input.imports()))
             .collect()
     }
 
-    fn needs(&self) -> Vec<Need> {
-        self.iter()
-            .flat_map(|input| {
-                let need = |tool| Need::new(tool, input.path().display().to_string());
-                input.tools().into_iter().map(need)
-            })
-            .collect()
+    fn needs(&self) -> Box<dyn Iterator<Item = Need<'_>> + '_> {
+        Box::new(
+            self.iter()
+                .flat_map(|input| input.tools().map(move |tool| Need::new(tool, input.path()))),
+        )
     }
 
     fn packages(&self, system: &System) -> Result<Vec<SysDep>, String> {
@@ -179,16 +184,15 @@ mod tests {
     #[test]
     fn describes_all_inputs_of_a_kind_together() {
         let shaders = vec![Shader("a.frag".into()), Shader("b.vert".into())];
-        let needs: Vec<_> = shaders
-            .needs()
-            .into_iter()
-            .map(|need| (need.tool, need.feature))
-            .collect();
         assert_eq!(
-            needs[..2],
-            [Tool::Qsb, Tool::Rcc].map(|t| (t, "a.frag".into()))
+            shaders.needs().collect::<Vec<_>>(),
+            [
+                Need::new(Tool::Qsb, "a.frag"),
+                Need::new(Tool::Rcc, "a.frag"),
+                Need::new(Tool::Qsb, "b.vert"),
+                Need::new(Tool::Rcc, "b.vert"),
+            ]
         );
-        assert_eq!(needs.len(), 4);
         assert!(shaders.produces(Role::Resource) && !shaders.produces(Role::Source));
         assert_eq!(shaders.summary(), ["qsb: 2 shaders"]);
         assert_eq!(shaders.public_dir(), None);

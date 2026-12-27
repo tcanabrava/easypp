@@ -772,13 +772,7 @@ fn discover(
     let uses_qt = dependencies.any(qt::is_qt);
     let tools = codegen::Tools::resolve(
         components
-            .flat_map(|(name, build)| {
-                build
-                    .codegen
-                    .needs()
-                    .into_iter()
-                    .map(move |need| (name, need))
-            })
+            .flat_map(|(name, build)| build.codegen.needs().map(move |need| (name, need)))
             .chain(gettext::needs(&gettext).map(|need| ("po", need)))
             .chain(gsettings::needs(gsettings.as_ref()).map(|need| ("data", need))),
         uses_qt,

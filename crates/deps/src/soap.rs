@@ -331,11 +331,12 @@ impl codegen::Input for Input {
         self.imports.iter().map(PathBuf::as_path).collect()
     }
 
-    fn tools(&self) -> Vec<Tool> {
+    fn tools(&self) -> impl Iterator<Item = Tool> {
         match self.backend {
-            Backend::Kdsoap { .. } => vec![Tool::KdWsdl2Cpp, Tool::Moc],
-            Backend::Gsoap { .. } => vec![Tool::Wsdl2h, Tool::SoapCpp2],
+            Backend::Kdsoap { .. } => [Tool::KdWsdl2Cpp, Tool::Moc],
+            Backend::Gsoap { .. } => [Tool::Wsdl2h, Tool::SoapCpp2],
         }
+        .into_iter()
     }
 
     fn packages(&self) -> Vec<&'static str> {
