@@ -462,6 +462,43 @@ fn misspelled_headers_are_explained() {
 }
 
 #[test]
+fn hints_ignore_excluded_sources_and_documentation() {
+    let project = Project::temporary("hint-inputs");
+    project
+        .write(
+            "easypp.conf",
+            r#"exclude = ["src/libs/old", "src/libs/api/answer.hpp"]"#,
+        )
+        .write("src/libs/api/answer.hpp", "int answer();\n")
+        .write("src/libs/old/answer.hpp", "int answer();\n")
+        .write("src/libs/old/answer.cpp", "int answer() { return 1; }\n")
+        .write("src/libs/api/README.md", "int answer();\n")
+        .write("src/libs/api/api.hpp", "int answer();\n")
+        .write(
+            "src/bin/check.cpp",
+            "#include <answer.hpp>\nint main() { return answer(); }\n",
+        );
+    let missing = project.fails(&["build", "--release"]);
+    assert!(missing.contains("answer.hpp"), "{missing}");
+    assert!(
+        !missing.contains("src/libs/old/answer.hpp")
+            && !missing.contains("library 'old'")
+            && !missing.contains("library 'api'"),
+        "{missing}"
+    );
+
+    project.write(
+        "src/bin/check.cpp",
+        "#include <api/api.hpp>\nint main() { return answer(); }\n",
+    );
+    let link = project.fails(&["build", "--release"]);
+    assert!(
+        link.contains("is declared in src/libs/api/api.hpp but no .cpp file defines it"),
+        "{link}"
+    );
+}
+
+#[test]
 fn functions_in_the_wrong_file_are_explained() {
     let main = (
         "src/bin/main.cpp",

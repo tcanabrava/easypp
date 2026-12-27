@@ -84,20 +84,36 @@ impl Inputs {
         self.uses_moc() || !self.qt.ui.is_empty() || self.uses_rcc() || self.uses_wayland()
     }
 
-    fn uses_rcc(&self) -> bool {
+    /// Generated Qt resources register at startup even without a symbol reference.
+    pub fn uses_rcc(&self) -> bool {
         !self.qt.qrc.is_empty()
             || self.qt.qml.is_some()
             || self.uses_translations()
             || self.uses_shaders()
     }
 
+    /// Sources that contribute objects even to static archives. A Designer
+    /// form produces only a header, and resources need startup registration.
+    pub fn generates_sources(&self) -> bool {
+        self.qt.moc.iter().any(|path| self.qt.standalone_moc(path))
+            || !self.kconfig.is_empty()
+            || self.uses_dbus()
+            || self.uses_wayland()
+            || !self.gdbus.is_empty()
+            || !self.grammar.is_empty()
+            || !self.protobuf.is_empty()
+            || !self.soap.is_empty()
+    }
+
+    pub fn has_resources(&self) -> bool {
+        self.uses_rcc() || !self.gresource.is_empty()
+    }
+
     pub fn is_empty(&self) -> bool {
-        !self.uses_qt()
-            && self.gresource.is_empty()
-            && self.gdbus.is_empty()
-            && self.grammar.is_empty()
-            && self.protobuf.is_empty()
-            && self.soap.is_empty()
+        self.qt.moc.is_empty()
+            && self.qt.ui.is_empty()
+            && !self.generates_sources()
+            && !self.has_resources()
     }
 
     pub fn uses_dbus(&self) -> bool {

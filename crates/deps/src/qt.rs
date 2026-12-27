@@ -101,6 +101,10 @@ impl QtFiles {
         self.moc.iter().any(|path| Lang::of(path).is_none())
     }
 
+    pub(crate) fn standalone_moc(&self, input: &Path) -> bool {
+        Lang::of(input).is_none() && !self.included_moc.contains_key(input)
+    }
+
     /// Read the metadata shipped by the Qt modules this component links to.
     pub fn set_sdk_metatypes(&mut self, directory: &Path, link_flags: &[String]) {
         self.sdk_metatypes = link_flags
@@ -610,7 +614,7 @@ pub(crate) fn plan(
         if is_source {
             step = step.stage(Stage::MocSource);
         }
-        if !is_source && !files.included_moc.contains_key(input) {
+        if files.standalone_moc(input) {
             step = step.role(Role::Source);
         }
         if (module.is_some() || ctx.collect_qml_metatypes) && !is_source {

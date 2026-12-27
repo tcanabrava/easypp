@@ -765,7 +765,9 @@ fn install_library(
         },
         bindings,
     )?;
-    let qml = lib.build.codegen.qt.qml_module().is_some();
+    let inputs = &lib.build.codegen;
+    let registration =
+        inputs.qt.qml_module().is_some() || (targets.shared && inputs.has_resources());
     let includes = if headers.is_empty() {
         String::new()
     } else {
@@ -773,7 +775,7 @@ fn install_library(
     };
     let _ = writeln!(
         w,
-        "\neasypp_install_library({name} {target} {public} {qml} {includes})"
+        "\neasypp_install_library({name} {target} {public} {registration} {includes})"
     );
     for (destination, source) in headers {
         check_path(&destination)?;
@@ -1021,24 +1023,42 @@ fn component_sources(
             .chain(inputs.qt.ui.iter().map(PathBuf::as_path))
             .map(|p| source_path(project, dir, p)),
     );
-    // Named QML modules always own their resources. Otherwise the program
-    // owns the QRC and QML files and inherits shader and translation bundles
-    // from static libraries whose registration objects would be dropped.
-    let named = inputs.qt.qml_module().is_some();
-    let own = (program || named).then_some(inputs);
+    // Shared libraries own their resources. Static programs collect them from
+    // all linked libraries, except Qt resources owned by a named QML module.
+    let own = program || names.shared;
     let inherited = project
         .linked_inputs(build)
         .skip(1)
-        .take_while(|_| program)
-        .map(|build| &build.codegen)
-        .filter(|inputs| inputs.qt.qml_module().is_none());
-    let bundles = (own.is_some() || names.shared)
+        .take_while(|_| program && !names.shared)
+        .map(|build| &build.codegen);
+    let manifests = own
         .then_some(inputs)
         .into_iter()
-        .chain(inherited.clone().filter(|_| !names.shared));
-    qt_resource_sources(w, project, bundles, target, files);
-    let resources = own.into_iter().chain(inherited).map(|i| &i.qt);
-    qml_resources(&mut sources, project, target, dir, resources);
+        .chain(inherited.clone())
+        .flat_map(|i| &i.gresource);
+    for (i, manifest) in manifests.enumerate() {
+        let name = glib::symbol(target, i);
+        let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.c");
+        let step = glib::resource(
+            Path::new(&program_reference(Tool::GlibCompileResources)),
+            Path::new(&build_source_body(project, manifest)),
+            Path::new(&output),
+            &name,
+        );
+        emit_command(w, &step);
+        generated_options(w, &step.output, builder::generated_c_flags(&step.output));
+        files.push(format!("\"{output}\""));
+    }
+    let qt_inputs = (own || inputs.qt.qml_module().is_some())
+        .then_some(inputs)
+        .into_iter()
+        .chain(inherited.filter(|i| i.qt.qml_module().is_none()));
+    for (index, inputs) in qt_inputs.filter(|i| i.uses_rcc()).enumerate() {
+        let id = format!("{}_{index}", qt::component_identifier(Path::new(target)));
+        qt_resource_sources(w, project, inputs, target, index, &id, files);
+        files.extend(inputs.qt.qrc.iter().map(|p| source_path(project, dir, p)));
+        qml_resources(&mut sources.qml, project, target, dir, &inputs.qt, &id);
+    }
     sources
 }
 
@@ -1141,55 +1161,51 @@ fn binding_directory(generator: &str, target: &str) -> String {
     format!("${{CMAKE_CURRENT_BINARY_DIR}}/easypp-{generator}/{target}")
 }
 
-fn qt_resource_sources<'a>(
+fn qt_resource_sources(
     w: &mut String,
     project: &Project,
-    bundles: impl Iterator<Item = &'a codegen::Inputs>,
+    inputs: &codegen::Inputs,
     target: &str,
+    index: usize,
+    id: &str,
     sources: &mut Vec<String>,
 ) {
-    let id = qt::component_identifier(Path::new(target));
-    for (index, inputs) in bundles
-        .filter(|inputs| inputs.uses_translations() || inputs.uses_shaders())
-        .enumerate()
-    {
-        let mut plan = codegen::Plan::default();
-        if inputs.uses_translations() {
-            let dir = binding_directory("qt-translations", target);
-            let output = Path::new(&dir).join(format!("{index}/qrc_easypp_translations.cpp"));
-            qt::translations::plan(
-                &mut plan,
-                &inputs.translations,
-                &output,
-                format!("easypp_translations_{id}_{index}"),
-                program_reference,
-                |path| PathBuf::from(build_source_body(project, path)),
-            );
-        }
-        if inputs.uses_shaders() {
-            let dir = binding_directory("qt-shaders", target);
-            let dir = Path::new(&dir).join(format!("$<CONFIG>/{index}"));
-            let flags = [
-                "$<$<CONFIG:Debug>:-g>",
-                "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${EASYPP_SPIRV_OPT}>>:-O>",
-            ];
-            qt::shaders::bundle(
-                &mut plan,
-                inputs,
-                &dir,
-                &format!("{id}_{index}"),
-                &flags,
-                program_reference,
-                |path| {
-                    // CMake tracks transitive includes through the generated depfile.
-                    let source = PathBuf::from(build_source_body(project, path));
-                    (source.clone(), vec![source])
-                },
-            );
-        }
-        emit_plan(w, &plan);
-        sources.extend(plan.resources().map(|p| format!("\"{}\"", p.display())));
+    let mut plan = codegen::Plan::default();
+    if inputs.uses_translations() {
+        let dir = binding_directory("qt-translations", target);
+        let output = Path::new(&dir).join(format!("{index}/qrc_easypp_translations.cpp"));
+        qt::translations::plan(
+            &mut plan,
+            &inputs.translations,
+            &output,
+            format!("easypp_translations_{id}"),
+            program_reference,
+            |path| PathBuf::from(build_source_body(project, path)),
+        );
     }
+    if inputs.uses_shaders() {
+        let dir = binding_directory("qt-shaders", target);
+        let dir = Path::new(&dir).join(format!("$<CONFIG>/{index}"));
+        let flags = [
+            "$<$<CONFIG:Debug>:-g>",
+            "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${EASYPP_SPIRV_OPT}>>:-O>",
+        ];
+        qt::shaders::bundle(
+            &mut plan,
+            inputs,
+            &dir,
+            id,
+            &flags,
+            program_reference,
+            |path| {
+                // CMake tracks transitive includes through the generated depfile.
+                let source = PathBuf::from(build_source_body(project, path));
+                (source.clone(), vec![source])
+            },
+        );
+    }
+    emit_plan(w, &plan);
+    sources.extend(plan.resources().map(|p| format!("\"{}\"", p.display())));
 }
 
 fn binding_sources(
@@ -1377,63 +1393,52 @@ fn generator_dependencies(
     );
 }
 
-fn qml_resources<'a>(
-    sources: &mut Sources,
+fn qml_resources(
+    w: &mut String,
     project: &Project,
     target: &str,
     dir: &Path,
-    components: impl Iterator<Item = &'a qt::QtFiles>,
+    files: &qt::QtFiles,
+    id: &str,
 ) {
-    let w = &mut sources.qml;
-    let mut anonymous = 0;
-    for files in components {
-        sources
-            .files
-            .extend(files.qrc.iter().map(|p| source_path(project, dir, p)));
-        let Some(qml) = &files.qml else { continue };
-        let (id, args) = if let Some(module) = &qml.module {
-            for header_dir in files.qml_header_dirs() {
-                let _ = writeln!(
-                    w,
-                    "target_include_directories({target} PRIVATE {})",
-                    source_path(project, dir, header_dir)
-                );
-            }
-            let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/easypp-qml/{target}");
+    let Some(qml) = &files.qml else { return };
+    let args = if let Some(module) = &qml.module {
+        for header_dir in files.qml_header_dirs() {
             let _ = writeln!(
                 w,
-                "qt6_add_qml_module({target} URI {} VERSION {}.{} RESOURCE_PREFIX /qt/qml NO_PLUGIN NO_GENERATE_QMLDIR NO_CACHEGEN TYPEINFO {} OUTPUT_DIRECTORY \"{output}\")",
-                module.uri,
-                module.version.0,
-                module.version.1,
-                qt::QML_TYPEINFO
+                "target_include_directories({target} PRIVATE {})",
+                source_path(project, dir, header_dir)
             );
-            let typeinfo = format!("{output}/{}", qt::QML_TYPEINFO);
-            let _ = writeln!(
-                w,
-                "set_source_files_properties(\"{typeinfo}\" PROPERTIES QT_RESOURCE_ALIAS {})",
-                qt::QML_TYPEINFO
-            );
-            (
-                qt::component_identifier(Path::new(target)),
-                format!("OUTPUT_TARGETS _easypp_qml_resources FILES\n    \"{typeinfo}\""),
-            )
-        } else {
-            let id = anonymous.to_string();
-            anonymous += 1;
-            (id, "FILES".into())
-        };
-        let prefix = quoted(&qml.prefix);
-        let base = source_path(project, dir, &qml.base);
+        }
+        let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/easypp-qml/{target}");
         let _ = writeln!(
             w,
-            "qt6_add_resources({target} easypp_qml_{id} PREFIX {prefix} BASE {base} {args}"
+            "qt6_add_qml_module({target} URI {} VERSION {}.{} RESOURCE_PREFIX /qt/qml NO_PLUGIN NO_GENERATE_QMLDIR NO_CACHEGEN TYPEINFO {} OUTPUT_DIRECTORY \"{output}\")",
+            module.uri,
+            module.version.0,
+            module.version.1,
+            qt::QML_TYPEINFO
         );
-        for path in &qml.files {
-            let _ = writeln!(w, "    {}", source_path(project, dir, path));
-        }
-        let _ = writeln!(w, ")");
+        let typeinfo = format!("{output}/{}", qt::QML_TYPEINFO);
+        let _ = writeln!(
+            w,
+            "set_source_files_properties(\"{typeinfo}\" PROPERTIES QT_RESOURCE_ALIAS {})",
+            qt::QML_TYPEINFO
+        );
+        format!("OUTPUT_TARGETS _easypp_qml_resources FILES\n    \"{typeinfo}\"")
+    } else {
+        "FILES".into()
+    };
+    let prefix = quoted(&qml.prefix);
+    let base = source_path(project, dir, &qml.base);
+    let _ = writeln!(
+        w,
+        "qt6_add_resources({target} easypp_qml_{id} PREFIX {prefix} BASE {base} {args}"
+    );
+    for path in &qml.files {
+        let _ = writeln!(w, "    {}", source_path(project, dir, path));
     }
+    let _ = writeln!(w, ")");
 }
 
 fn link_dependencies<'a>(
@@ -1468,7 +1473,8 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &TargetNames
         project_path_body(&lib.include_root)
     );
 
-    let compiled = named_qml || !sources.files.is_empty() || !sources.modules.is_empty();
+    // CMake puts a static named QML module behind a whole-archive interface.
+    let compiled = lib.has_objects(shared) || named_qml;
     let link_scope = if compiled {
         LinkScope::Public
     } else {
@@ -1487,13 +1493,6 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &TargetNames
         );
         sources.attach(w, target, scope, lib.third_party);
         glib_options(w, target, &lib.build);
-        if shared && (named_qml || inputs.uses_translations() || inputs.uses_shaders()) {
-            // A library with an inline public API may only be needed for its startup code.
-            let _ = writeln!(
-                w,
-                "target_link_options({target} INTERFACE \"$<$<PLATFORM_ID:Linux>:LINKER:--no-as-needed>\")"
-            );
-        }
         if target != &lib.name {
             if shared {
                 let symbol = shared_export_symbol(&lib.name);
@@ -1526,7 +1525,7 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &TargetNames
         w,
         "target_include_directories({target} {system}{scope} {include_dir})"
     );
-    package::abi_options(w, target, lib);
+    package::target_options(w, target, lib, shared);
     link_dependencies(
         w,
         target,
@@ -1559,22 +1558,6 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &TargetNam
     let generator = generator_commands(w, project, &target.entry, name, &names.generator_prefix);
     let build = &target.build;
     let mut sources = component_sources(w, project, dir, name, build, names, true);
-    let manifests = project
-        .linked_inputs(build)
-        .flat_map(|build| &build.codegen.gresource);
-    for (i, manifest) in manifests.enumerate() {
-        let name = glib::symbol(&target.name, i);
-        let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.c");
-        let step = glib::resource(
-            Path::new(&program_reference(Tool::GlibCompileResources)),
-            Path::new(&build_source_body(project, manifest)),
-            Path::new(&output),
-            &name,
-        );
-        emit_command(w, &step);
-        generated_options(w, &step.output, builder::generated_c_flags(&step.output));
-        sources.files.push(format!("\"{output}\""));
-    }
     if let Some(runner) = &build.unity {
         // Single-file tests share a CMake directory, so name the runner after its test.
         let output = format!(

@@ -1439,60 +1439,203 @@ int main(int argc, char **argv) {
                 &project,
                 &["--install", &build, "--prefix", prefix.to_str().unwrap()],
             );
-            let consumer = Project::temporary("installed-qml-library");
-            consumer.write(
-                "main.cpp",
-                &fs::read_to_string(project.dir.join("src/bin/check.cpp")).unwrap(),
-            );
-            consumer.write(
-                "CMakeLists.txt",
-                "cmake_minimum_required(VERSION 3.25)\nproject(consumer LANGUAGES CXX)\nfind_package(p CONFIG REQUIRED)\nadd_executable(consumer main.cpp)\ntarget_link_libraries(consumer PRIVATE p::counter)\n",
-            );
-            run_cmake(
-                &consumer,
-                &[
-                    "-S",
-                    ".",
-                    "-B",
-                    "build",
-                    "-G",
-                    "Ninja",
-                    &format!("-DCMAKE_PREFIX_PATH={}", prefix.display()),
-                ],
-            );
-            run_cmake(&consumer, &["--build", "build", "-j2"]);
-            let output = Command::new(consumer.dir.join("build/consumer"))
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{}", text(&output));
-
-            let pkg_path = std::env::var_os("PKG_CONFIG_PATH");
-            let pkg_path = std::env::join_paths(
-                std::iter::once(prefix.join("lib/pkgconfig"))
-                    .chain(pkg_path.iter().flat_map(std::env::split_paths)),
-            )
-            .unwrap();
-            let flags = Command::new("pkg-config")
-                .args(["--cflags", "--libs", "counter"])
-                .env("PKG_CONFIG_PATH", pkg_path)
-                .output()
-                .unwrap();
-            assert!(flags.status.success(), "{}", text(&flags));
-            let flags = String::from_utf8(flags.stdout).unwrap();
-            let output = Command::new("clang++")
-                .args(["-std=c++23", "main.cpp", "-o", "consumer-pc"])
-                .args(flags.split_whitespace())
-                .arg(format!("-Wl,-rpath,{}", prefix.join("lib").display()))
-                .current_dir(&consumer.dir)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{}", text(&output));
-            let output = Command::new(consumer.dir.join("consumer-pc"))
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{}", text(&output));
+            check_installed_resources(&project, &prefix);
         }
     }
+}
+
+#[test]
+#[ignore = "requires Qt 6 declarative development tools, CMake and Ninja"]
+fn shared_qt_resources_survive_installation() {
+    let project = Project::temporary("qt-shared-resources");
+    project
+        .write(
+            "src/libs/assets/assets.h",
+            "inline constexpr auto asset = \":/data/value.txt\";\n",
+        )
+        .write("src/libs/assets/value.txt", "hello")
+        .write("src/libs/assets/Label.qml", "import QtQml\nQtObject {}\n")
+        .write(
+            "src/libs/assets/data.qrc",
+            r#"<RCC><qresource prefix="/data"><file>value.txt</file></qresource></RCC>"#,
+        )
+        .write("src/libs/counter/counter.h", "#include <assets/assets.h>\n")
+        .write("src/libs/counter/View.qml", "import QtQml\nQtObject {}\n")
+        .write(
+            "src/bin/check.cpp",
+            r#"#include <counter/counter.h>
+#include <QFile>
+int main() {
+    return !QFile::exists(asset) || !QFile::exists(":/libs/assets/Label.qml")
+        || !QFile::exists(":/libs/counter/View.qml");
+}
+"#,
+        );
+    check_shared_resources(&project);
+}
+
+#[test]
+#[ignore = "requires GLib development tools, CMake and Ninja"]
+fn shared_glib_resources_survive_installation() {
+    let project = Project::temporary("glib-shared-resources");
+    project
+        .write("src/libs/counter/counter.h", "#define ASSET \"/demo/value.txt\"\n")
+        .write("src/libs/counter/value.txt", "hello")
+        .write(
+            "src/libs/counter/data.gresource.xml",
+            r#"<gresources><gresource prefix="/demo"><file>value.txt</file></gresource></gresources>"#,
+        )
+        .write(
+            "src/bin/check.cpp",
+            r#"#include <counter/counter.h>
+#include <gio/gio.h>
+int main() {
+    return !g_resources_get_info(ASSET, G_RESOURCE_LOOKUP_FLAGS_NONE, nullptr, nullptr, nullptr);
+}
+"#,
+        );
+    project.ok(&["run", "--release", "--linkage", "static"]);
+    check_shared_resources(&project);
+}
+
+#[test]
+#[ignore = "requires Qt 6 base development tools, CMake and Ninja"]
+fn generated_library_sources_determine_static_link_dependencies() {
+    let project = Project::temporary("generated-library");
+    project
+        // The vendor example has a main and includes its own moc output.
+        // Neither one contributes a separate object to the vendor library.
+        .write("src/thirdparty/demo/example.cpp", "#include <QObject>\n#include \"example.moc\"\nint main() { return 0; }\n")
+        .write("src/libs/model/model.h", "#include <QObject>\nclass Model : public QObject {\n    Q_OBJECT\n};\n")
+        .write("src/libs/forms/form.ui", r#"<ui version="4.0"><class>Form</class><widget class="QWidget" name="Form"/></ui>"#)
+        .write("src/libs/api/api.h", "bool check();\n")
+        .write("src/libs/api/api.cpp", "#include \"api.h\"\n#include <model/model.h>\nbool check() { return Model::staticMetaObject.className()[0] == 'M'; }\n")
+        .write("src/bin/check.cpp", "#include <api/api.h>\nint main() { return !check(); }\n");
+    let prefix = project.dir.join("prefix");
+    project.ok(&["install", "--release", "--prefix", prefix.to_str().unwrap()]);
+    check_pc_client(&project, &prefix, "api");
+    let info = project.ok(&["info"]);
+    assert!(
+        info.lines()
+            .any(|line| line.trim_start().starts_with("model ") && line.contains("generated")),
+        "{info}"
+    );
+    project.ok(&["export-cmake"]);
+    for (dir, name) in [("libs", "forms"), ("thirdparty", "demo")] {
+        let path = format!("src/{dir}/{name}/CMakeLists.txt");
+        let cmake = fs::read_to_string(project.dir.join(path)).unwrap();
+        assert!(
+            cmake.contains(&format!("add_library({name} INTERFACE)")),
+            "{cmake}"
+        );
+    }
+}
+
+fn check_shared_resources(project: &Project) {
+    let native = project.dir.join("native");
+    project.ok(&["run", "--release", "--linkage", "shared"]);
+    project.ok(&[
+        "install",
+        "--release",
+        "--linkage",
+        "shared",
+        "--prefix",
+        native.to_str().unwrap(),
+    ]);
+    check_installed_resources(project, &native);
+
+    let exported = project.dir.join("exported");
+    project.ok(&["export-cmake", "--linkage", "shared"]);
+    run_cmake(
+        project,
+        &[
+            "-S",
+            ".",
+            "-B",
+            "out",
+            "-G",
+            "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+        ],
+    );
+    run_cmake(project, &["--build", "out", "-j4"]);
+    run_cmake(
+        project,
+        &["--install", "out", "--prefix", exported.to_str().unwrap()],
+    );
+    assert!(
+        Command::new(exported.join("bin/check"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    check_installed_resources(project, &exported);
+}
+
+fn check_installed_resources(project: &Project, prefix: &Path) {
+    let consumer = Project::temporary("installed-resource-library");
+    consumer.write(
+        "main.cpp",
+        &fs::read_to_string(project.dir.join("src/bin/check.cpp")).unwrap(),
+    );
+    consumer.write(
+        "CMakeLists.txt",
+        "cmake_minimum_required(VERSION 3.25)\nproject(consumer LANGUAGES CXX)\nfind_package(p CONFIG REQUIRED)\nadd_executable(consumer main.cpp)\ntarget_link_libraries(consumer PRIVATE p::counter)\n",
+    );
+    run_cmake(
+        &consumer,
+        &[
+            "-S",
+            ".",
+            "-B",
+            "build",
+            "-G",
+            "Ninja",
+            &format!("-DCMAKE_PREFIX_PATH={}", prefix.display()),
+            "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--as-needed",
+        ],
+    );
+    run_cmake(&consumer, &["--build", "build", "-j2"]);
+    let output = Command::new(consumer.dir.join("build/consumer"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+
+    check_pc_client(project, prefix, "counter");
+}
+
+fn check_pc_client(project: &Project, prefix: &Path, library: &str) {
+    let pkg_path = std::env::var_os("PKG_CONFIG_PATH");
+    let pkg_path = std::env::join_paths(
+        std::iter::once(prefix.join("lib/pkgconfig"))
+            .chain(pkg_path.iter().flat_map(std::env::split_paths)),
+    )
+    .unwrap();
+    let flags = Command::new("pkg-config")
+        .args(["--cflags", "--libs", library])
+        .env("PKG_CONFIG_PATH", pkg_path)
+        .output()
+        .unwrap();
+    assert!(flags.status.success(), "{}", text(&flags));
+    let flags = String::from_utf8(flags.stdout).unwrap();
+    let output = Command::new("clang++")
+        .args([
+            "-std=c++23",
+            "src/bin/check.cpp",
+            "-Wl,--as-needed",
+            "-o",
+            "consumer-pc",
+        ])
+        .args(flags.split_whitespace())
+        .arg(format!("-Wl,-rpath,{}", prefix.join("lib").display()))
+        .current_dir(&project.dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    let output = Command::new(project.dir.join("consumer-pc"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
 }
 
 #[test]

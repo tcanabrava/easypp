@@ -189,15 +189,6 @@ impl Discovery<'_> {
             .includes(canonical, self.opts.platform())
     }
 
-    /// The library that has `include` as a file, when it was written without
-    /// the library's folder.
-    fn library_with_file(&self, include: &str) -> Option<&str> {
-        self.library_dirs
-            .iter()
-            .find(|(_, (dir, _))| dir.join(include).is_file())
-            .map(|(name, _)| name.as_str())
-    }
-
     /// A path relative to the project root, for messages.
     pub(super) fn display(&self, canonical: &Path) -> String {
         canonical
@@ -359,7 +350,10 @@ impl Discovery<'_> {
                         scan.moc.push((*original).clone());
                         continue;
                     }
-                    if let Some(lib) = self.library_with_file(include) {
+                    let libraries = self.library_dirs.iter().map(|(name, (dir, _))| (name, dir));
+                    if let Some(lib) =
+                        super::library_with_file(include, &self.config.exclude, libraries)
+                    {
                         let file = self.display(&file);
                         ui::warn(&if source.extension() == Some(OsStr::new("ui")) {
                             format!(

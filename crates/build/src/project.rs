@@ -209,13 +209,11 @@ impl Library {
             .filter(|dep| !self.visibility.private_system(dep))
     }
 
-    /// Header-only libraries produce no archive.
-    pub fn has_objects(&self) -> bool {
+    /// Static builds link registration objects directly into the executable.
+    pub fn has_objects(&self, shared: bool) -> bool {
         !self.build.sources.is_empty()
-            || !self.build.codegen.grammar.is_empty()
-            || !self.build.codegen.gdbus.is_empty()
-            || !self.build.codegen.protobuf.is_empty()
-            || !self.build.codegen.soap.is_empty()
+            || self.build.codegen.generates_sources()
+            || (shared && self.build.codegen.has_resources())
     }
 }
 
@@ -643,7 +641,7 @@ fn discover(
         // Generated interfaces and vendor layouts may have consumers the
         // textual scan cannot see. Header-only libraries have no private link.
         lib.visibility.conservative |= lib.third_party
-            || !lib.has_objects()
+            || lib.build.sources.is_empty()
             || !lib.build.codegen.is_empty()
             || !generated.files(&lib.dir).is_empty();
         let mut direct = BTreeSet::new();
@@ -1021,6 +1019,22 @@ impl Discovery<'_> {
     }
 }
 
+/// Suggest a library prefix only for a visible, included project file.
+pub(crate) fn library_with_file<'a>(
+    include: &str,
+    exclude: &[project_config::SourcePattern],
+    mut libraries: impl Iterator<Item = (&'a String, &'a PathBuf)>,
+) -> Option<&'a str> {
+    let include = Path::new(include);
+    if include.has_root() || include.iter().any(easypp_core::layout::is_hidden) {
+        return None;
+    }
+    libraries.find_map(|(name, dir)| {
+        let path = dir.join(include);
+        (path.is_file() && !project_config::excluded(exclude, &path)).then_some(name.as_str())
+    })
+}
+
 fn compilation_sources(files: &[PathBuf]) -> Vec<PathBuf> {
     files
         .iter()
@@ -1163,7 +1177,7 @@ fn static_link_only(
         let exposed: HashSet<_> = link_order(&public, libs, order, true).into_iter().collect();
         for name in closure.iter().filter(|name| !exposed.contains(*name)) {
             let dep = &libs[name];
-            if dep.has_objects() {
+            if dep.has_objects(false) {
                 flags.push(format!("-l{name}"));
             }
             external.extend(dep.build.system.iter().cloned());

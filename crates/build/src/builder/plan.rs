@@ -233,10 +233,13 @@ impl<'a> BuildPlan<'a> {
             .map(|(name, lib)| {
                 let key = lib_key(name);
                 let collect = qml_dependencies.contains(name.as_str());
-                (
-                    name.as_str(),
-                    component(project, opts, &key, collect, &lib.build),
-                )
+                let plan = component(project, opts, &key, collect, &lib.build);
+                debug_assert_eq!(
+                    lib.has_objects(opts.shared),
+                    plan.produces_library(opts),
+                    "{name}"
+                );
+                (name.as_str(), plan)
             })
             .collect();
         let programs = project

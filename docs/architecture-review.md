@@ -83,16 +83,21 @@ boundaries and aim to make each decision once across consumers.
   verifies usability separately. CMake and pkg-config share the search for
   nested SDK headers. [CUDA detection](../crates/build/src/project/include_probe.rs)
   checks provider pins only for the two runtime header names.
-- [ ] **MEDIUM · Native and CMake builds.** Follow the existing shared
-  [binding plan](../crates/deps/src/codegen/inputs.rs) for resource ownership
-  and source classification where the backends agree. The [native linker](../crates/build/src/builder.rs)
-  adds resource objects from static libraries to the program. The
-  [exporter](../crates/packaging/src/export.rs) handles named QML modules,
-  anonymous QML and QRC files, shaders and translations separately.
-  Check anonymous resources from shared libraries before combining rules.
-- [ ] **MEDIUM · Diagnostics.** Reuse known project inputs and compiler
-  evidence in [hints](../crates/build/src/hints.rs). Check misleading hints
-  as well as successful suggestions before expanding C++ heuristics.
+- [x] **HIGH · Qt resources in shared libraries.** The
+  [exporter](../crates/packaging/src/export.rs) now uses the same
+  [resource inputs](../crates/deps/src/codegen/inputs.rs) as native builds.
+  Shared libraries carry their resources. Static programs inherit resources
+  from libraries without named QML modules. The native installer and exporter
+  share [CMake target options](../crates/packaging/src/package.rs).
+- [x] **MEDIUM · Native and CMake source classification.** Discovery, CLI
+  reports and [CMake targets](../crates/packaging/src/export.rs) share
+  [Library::has_objects](../crates/build/src/project.rs). Debug builds
+  check the classification against [native generator outputs](../crates/build/src/builder/plan.rs).
+  CMake keeps its whole-archive handling for named static QML modules.
+- [x] **MEDIUM · Diagnostics.** [Compiler and linker hints](../crates/build/src/hints.rs)
+  honor project exclusions. Missing headers in the same compiler output
+  share one file list. Linker hints use the vendor component layout.
+  UTF-16 advice checks the file named in the compiler diagnostic.
 - [x] **LOW · Common utilities.** Replaced [bundle hashing](../crates/packaging/src/bundle.rs)
   with [digest_file](../crates/core/src/generated.rs). The file is still opened with
   `File::open`. The archive test now finds Info-ZIP via PATH.
@@ -151,7 +156,7 @@ passed. The installed student and Conan smoke tests passed with a temporary
 installation and a fresh Conan cache. The full integration suite including
 ignored tests remains outstanding.
 
-### Header searches after `f0a1f8d`
+### Header searches at `1222d9b`
 
 The counter measured **39,846 production lines**, down ten from `f0a1f8d`
 and 17 from the original baseline. The new and extended unit tests add 44
@@ -181,3 +186,60 @@ Two normally ignored [Qt tests](../tests/cli/desktop.rs) also passed
 with Qt 6.12.1. They cover resource regeneration and named QML libraries
 under static and shared linkage in native and exported CMake builds.
 The full integration suite including ignored tests remains outstanding.
+
+### Qt resource ownership after `1222d9b`
+
+An application found its QRC and anonymous QML files in both build trees.
+An independent pkg-config client lost both after installation. The export
+had put them in the executable and installed no library. The native install
+provided a library, but Linux linkers could discard it under `--as-needed`
+when the client had no symbol reference.
+
+The [regression test](../tests/cli/desktop.rs) links independent CMake and
+pkg-config consumers against both installations. It also checks two libraries
+with anonymous QML resources. Giving each bundle a target-specific identifier
+prevents their registration symbols from colliding. On Linux, pkg-config
+scopes the linker override to each resource library. CMake propagates
+`--no-as-needed` to the consuming link command.
+
+The Rust counter measured **39,837 production lines**, down nine since
+`1222d9b` and 26 since the review began. All 205 release unit tests passed
+with zero ignored or filtered. Formatting, release Clippy, 72 targeted CLI
+tests, seven stable native host tests and nine Qt tests passed. Two of
+the Qt tests also ran in the CLI selection. The shader test passed outside
+the sandbox after LeakSanitizer reported that process tracing was blocked.
+The installed student and Conan smoke tests passed using the existing
+temporary Conan cache. The full integration suite and native macOS and
+Windows runs remain outstanding.
+
+### Generated libraries and diagnostics after `1222d9b`
+
+A library built entirely by moc produced an archive, but `info` called it
+header-only and a private dependency on it disappeared from the installed
+pkg-config file. A client failed to link `Model::staticMetaObject`. The client
+now links and runs. A manual CMake install also produced the required archive
+and no archive for a library containing only a Designer form. The native
+plan check caught one more case during development. A vendor example with
+its own main function included its moc output, so that output could not
+contribute a separate object. The planner and classifier now use the same
+[Qt rule](../crates/deps/src/qt.rs).
+
+The [installation tests](../tests/cli/desktop.rs) also exercise a shared
+library containing only a GLib resource and an inline API. The installed
+CMake consumer initially failed to find the resource. CMake and pkg-config
+clients now find it after both native and CMake installation.
+
+The [diagnostic regression](../tests/cli/beginner.rs) first recommended a
+header in an excluded library. Excluding one header in an active library
+also produced a misleading discovery warning. Both paths now honor the same
+exclusions. The linker hint identifies the active declaration and ignores
+examples in Markdown. In a separate check, GCC and Clang both produced a
+hint naming the affected UTF-16 file.
+
+On Linux, formatting, release Clippy, all 205 release workspace unit tests,
+171 targeted CLI tests and seven stable native host tests passed. The CLI
+selection included normally ignored desktop cases, HPC and package tests.
+After the vendor and individual exclusion fixes, all 205 unit tests and
+57 affected CLI tests passed again, along with formatting, release Clippy
+and both installed smoke tests. The full integration suite and native macOS
+and Windows runs remain outstanding.

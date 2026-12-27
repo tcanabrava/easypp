@@ -478,7 +478,13 @@ pub(crate) fn link_dependencies<'a>(
     links
 }
 
-pub(crate) fn abi_options(out: &mut String, target: &str, lib: &Library) {
+pub(crate) fn target_options(out: &mut String, target: &str, lib: &Library, shared: bool) {
+    if shared && lib.build.codegen.has_resources() {
+        let _ = writeln!(
+            out,
+            "target_link_options({target} INTERFACE \"$<$<PLATFORM_ID:Linux>:LINKER:--no-as-needed>\")"
+        );
+    }
     if !lib.abi_flags.is_empty() {
         let _ = writeln!(
             out,

@@ -5,9 +5,9 @@
 
 use crate::project::{BuildInputs, Project};
 use easypp_core::{
-    layout::{self, BIN_DIR, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, walk_all},
+    layout::{self, BIN_DIR, LIBS_DIR, TESTS_DIR, walk},
     options::Options,
-    source::{Lang, is_header, mask_comments_and_literals},
+    source::{Lang, has_header_extension, is_header, is_markdown, mask_comments_and_literals},
 };
 use easypp_deps::system::System;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,8 +32,8 @@ pub fn compile(project: &Project, opts: &Options, output: &str) -> Vec<String> {
     if let Some(help) = no_space(output) {
         return vec![help];
     }
-    if output.contains("null character")
-        && let Some(help) = utf16_file(&project.root)
+    if (output.contains("null character") || output.contains("UTF-16"))
+        && let Some(help) = utf16_file(project, output)
     {
         return vec![help];
     }
@@ -51,7 +51,11 @@ pub fn compile(project: &Project, opts: &Options, output: &str) -> Vec<String> {
             Some((name.to_string(), file.len() < place.len()))
         })
         .collect();
-    let system = (opts.cross.is_none() && !missing.is_empty()).then(|| {
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    let paths: Vec<_> = project_paths(project).collect();
+    let system = opts.cross.is_none().then(|| {
         if opts.cache {
             System::detect_cached_host()
         } else {
@@ -65,29 +69,45 @@ pub fn compile(project: &Project, opts: &Options, output: &str) -> Vec<String> {
                 .as_ref()
                 .and_then(|system| system.cmake_help(name))
                 .map_or_else(
-                    || missing_header(project, system.as_ref(), name, *from_c),
+                    || missing_header(project, &paths, system.as_ref(), name, *from_c),
                     |help| format!("'{name}' {help}"),
                 )
         })
         .collect()
 }
 
-/// Windows PowerShell 5 writes UTF-16 with `>`. GCC reports each character.
-fn utf16_file(root: &Path) -> Option<String> {
-    let mut found = Vec::new();
-    for dir in [LIBS_DIR, BIN_DIR, TESTS_DIR] {
-        walk_all(&root.join(dir), |path, _| {
-            if (is_header(&path) || Lang::of(&path).is_some())
-                && fs::read(&path).is_ok_and(|data| {
-                    data.starts_with(b"\xff\xfe") || data.starts_with(b"\xfe\xff")
-                })
-            {
-                found.push(path);
-            }
-        });
-    }
-    let file = found.iter().min()?;
-    let file = file.strip_prefix(root).unwrap_or(file);
+/// Include other programs and misplaced sources so hints can explain how to
+/// share them. Honor the same hidden paths and exclusions as discovery.
+fn project_paths(project: &Project) -> impl Iterator<Item = PathBuf> {
+    [LIBS_DIR, BIN_DIR, TESTS_DIR]
+        .into_iter()
+        .flat_map(|dir| walk(&project.root.join(dir)))
+        .filter(|path| !project.excluded(path) && !is_markdown(path))
+        .map(|path| path.strip_prefix(&project.root).unwrap().to_owned())
+}
+
+/// Windows PowerShell 5 writes UTF-16 with `>`. Only check files named by
+/// the compiler. An unrelated UTF-16 file says nothing about this failure.
+fn utf16_file(project: &Project, output: &str) -> Option<String> {
+    use std::io::Read;
+    let file = project_paths(project).find(|path| {
+        let Some(name) = path.to_str() else {
+            return false;
+        };
+        let gcc = format!("{name}:");
+        let clang = format!("{name}'");
+        if !output.lines().any(|line| {
+            (line.contains("null character") && line.contains(&gcc))
+                || (line.contains("UTF-16") && line.contains(&clang))
+        }) {
+            return false;
+        }
+        let mut bom = [0; 2];
+        fs::File::open(project.root.join(path))
+            .and_then(|mut file| file.read_exact(&mut bom))
+            .is_ok()
+            && matches!(bom, [0xff, 0xfe] | [0xfe, 0xff])
+    })?;
     Some(format!(
         "{} is saved as UTF-16, which the compiler cannot read. Save it as UTF-8 in your editor.",
         file.display()
@@ -171,23 +191,25 @@ fn installed_headers(system: &System, name: &str, from_c: bool) -> BTreeSet<Stri
 }
 
 /// The project's headers, each as the last `depth` parts of its path and as a full path.
-fn project_headers(depth: usize) -> Vec<(String, String)> {
-    let mut headers = Vec::new();
-    for dir in [LIBS_DIR, BIN_DIR, TESTS_DIR] {
-        walk_all(Path::new(dir), |path, _| {
-            let Some(shown) = path.strip_prefix(dir).ok().and_then(Path::to_str) else {
-                return;
-            };
-            let shown = shown.replace('\\', "/");
-            let parts: Vec<_> = shown.split('/').collect();
-            if is_header(&path)
-                && let Some(start) = parts.len().checked_sub(depth)
+fn project_headers(paths: &[PathBuf], depth: usize) -> Vec<(String, String)> {
+    paths
+        .iter()
+        .filter(|path| is_header(path))
+        .filter_map(|path| {
+            let base = path.ancestors().nth(depth)?;
+            if ![LIBS_DIR, BIN_DIR, TESTS_DIR]
+                .iter()
+                .any(|dir| base.starts_with(dir))
             {
-                headers.push((parts[start..].join("/"), path.display().to_string()));
+                return None;
             }
-        });
-    }
-    headers
+            let tail = path.strip_prefix(base).ok()?;
+            Some((
+                tail.to_str()?.replace('\\', "/"),
+                path.display().to_string(),
+            ))
+        })
+        .collect()
 }
 
 /// Help for one of the project's headers written with the wrong separator,
@@ -213,22 +235,20 @@ fn miswritten_header(name: &str, wanted: &str, headers: &[(String, String)]) -> 
         .map(|(_, place)| format!("'{name}' does not exist, but {place} does"))
 }
 
-fn missing_header(project: &Project, system: Option<&System>, name: &str, from_c: bool) -> String {
-    if let Some(lib) = project.libs.values().find(|l| l.dir.join(name).is_file()) {
+fn missing_header(
+    project: &Project,
+    paths: &[PathBuf],
+    system: Option<&System>,
+    name: &str,
+    from_c: bool,
+) -> String {
+    let libraries = project.libs.iter().map(|(name, lib)| (name, &lib.dir));
+    if let Some(lib) = crate::project::library_with_file(name, project.exclusions(), libraries) {
         return format!(
-            "'{name}' is in library '{}'; include it with its folder: #include \"{}/{name}\"",
-            lib.name, lib.name
+            "'{name}' is in library '{lib}'; include it with its folder: #include \"{lib}/{name}\""
         );
     }
-    let mut found = None;
-    for dir in [LIBS_DIR, BIN_DIR, TESTS_DIR] {
-        walk_all(Path::new(dir), |path, _| {
-            if found.is_none() && path.ends_with(name) {
-                found = Some(path);
-            }
-        });
-    }
-    if let Some(header) = found {
+    if let Some(header) = paths.iter().find(|path| path.ends_with(name)) {
         let place = header.display();
         return match header.strip_prefix(LIBS_DIR) {
             Ok(path) => format!(
@@ -241,7 +261,7 @@ fn missing_header(project: &Project, system: Option<&System>, name: &str, from_c
         };
     }
     let wanted = name.replace('\\', "/");
-    let headers = project_headers(wanted.split('/').count());
+    let headers = project_headers(paths, wanted.split('/').count());
     if let Some(help) = miswritten_header(name, &wanted, &headers) {
         return help;
     }
@@ -837,18 +857,21 @@ fn defines(text: &str, name: &str) -> bool {
 
 /// The project's files, third-party included, with their text.
 fn project_files(project: &Project) -> Vec<(PathBuf, String)> {
-    let mut out = Vec::new();
-    for dir in [LIBS_DIR, BIN_DIR, TESTS_DIR, THIRDPARTY_DIR] {
-        walk_all(&project.root.join(dir), |path, _| {
-            if let Ok(text) = fs::read_to_string(&path) {
-                let shown = path
-                    .strip_prefix(&project.root)
-                    .unwrap_or(&path)
-                    .to_path_buf();
-                out.push((shown, text));
-            }
-        });
-    }
+    let vendors = project
+        .libs
+        .values()
+        .filter(|lib| lib.third_party)
+        .flat_map(|lib| project.component_files(&lib.dir));
+    let mut out: Vec<_> = project_paths(project)
+        .chain(vendors)
+        .filter(|path| {
+            Lang::of(path).is_some() || has_header_extension(path) || path.extension().is_none()
+        })
+        .filter_map(|path| {
+            let text = fs::read_to_string(project.root.join(&path)).ok()?;
+            Some((path, text))
+        })
+        .collect();
     out.sort();
     out
 }
@@ -859,7 +882,7 @@ mod tests {
 
     #[test]
     fn points_missing_unity_at_a_source_dependency() {
-        let help = missing_header(&Project::default(), None, "unity.h", false);
+        let help = missing_header(&Project::default(), &[], None, "unity.h", false);
         assert!(help.contains("ThrowTheSwitch/Unity.git"), "{help}");
         assert!(help.contains("<unity/unity.h>"), "{help}");
     }
@@ -943,9 +966,26 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join(BIN_DIR)).unwrap();
         fs::write(root.path().join("src/bin/ok.c"), "int main(void) {}\n").unwrap();
-        assert_eq!(utf16_file(root.path()), None);
+        let mut project = Project::default();
+        project.root = root.path().to_owned();
         fs::write(root.path().join("src/bin/wide.c"), b"\xff\xfei\0n\0t\0").unwrap();
-        let help = utf16_file(root.path()).unwrap();
+        assert_eq!(
+            utf16_file(&project, "src/bin/ok.c:1:4: null character"),
+            None
+        );
+        assert_eq!(
+            utf16_file(&project, "src/bin/wide.cpp:1:4: null character"),
+            None
+        );
+        let help = utf16_file(&project, "src/bin/wide.c:1:4: null character").unwrap();
+        assert_eq!(
+            utf16_file(
+                &project,
+                "fatal error: UTF-16 (LE) byte order mark detected in 'src/bin/wide.c'"
+            )
+            .as_ref(),
+            Some(&help)
+        );
         assert!(help.contains("wide.c is saved as UTF-16"), "{help}");
     }
 

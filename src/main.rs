@@ -1206,7 +1206,8 @@ fn print_info(project: &Project, opts: &Options, selection: &BuildSelection) -> 
     }
     for name in &project.lib_order {
         let lib = &project.libs[name];
-        let kind = match (lib.has_objects(), lib.third_party) {
+        let kind = match (lib.has_objects(opts.shared), lib.third_party) {
+            (true, _) if lib.build.sources.is_empty() => "generated sources".into(),
             (true, false) => format!("{} source file(s)", lib.build.sources.len()),
             (true, true) => format!("third-party, {} source(s)", lib.build.sources.len()),
             (false, false) => "header-only".into(),

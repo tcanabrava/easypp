@@ -235,7 +235,7 @@ fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Resu
                 );
                 if explain {
                     for lib in project.libs.values() {
-                        explain_visibility(lib);
+                        explain_visibility(lib, opts.shared);
                     }
                 }
                 if project.tools.uses_qt() {
@@ -290,10 +290,11 @@ fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Resu
     Ok(ok)
 }
 
-fn explain_visibility(lib: &project::Library) {
+fn explain_visibility(lib: &project::Library, shared: bool) {
+    let compiled = lib.has_objects(shared);
     let v = &lib.visibility;
     let show = |name: &str, private: bool, origin: Option<&project::Origin>| {
-        let scope = if !lib.has_objects() {
+        let scope = if !compiled {
             "interface"
         } else if private {
             "private"
@@ -304,7 +305,7 @@ fn explain_visibility(lib: &project::Library) {
             || "generated or inferred".to_owned(),
             |o| o.file.display().to_string(),
         );
-        let reason = if v.conservative && lib.has_objects() {
+        let reason = if v.conservative && compiled {
             " (conservative inference)"
         } else {
             ""

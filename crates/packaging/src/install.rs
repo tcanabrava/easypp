@@ -4,7 +4,7 @@ use easypp_build::{
     builder,
     project::{Library, Project},
 };
-use easypp_core::{options::Options, source::Lang, ui};
+use easypp_core::{cond::Platform, options::Options, source::Lang, ui};
 use easypp_deps::gsettings;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -408,7 +408,14 @@ fn install_libraries(
         } else {
             ""
         };
-        let link = format!("-l{name}");
+        let link = if opts.shared
+            && lib.build.codegen.has_resources()
+            && opts.platform() == Platform::Linux
+        {
+            format!("-Wl,--push-state,--no-as-needed,-l{name},--pop-state")
+        } else {
+            format!("-l{name}")
+        };
         let pc = package::pkg_config(
             project,
             lib,
@@ -525,7 +532,7 @@ fn installed_target(
             );
         }
     }
-    package::abi_options(&mut out, &target, lib);
+    package::target_options(&mut out, &target, lib, opts.shared);
     let deps = package::link_dependencies(
         &mut out,
         &target,

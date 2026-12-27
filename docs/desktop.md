@@ -7,8 +7,10 @@
   Gui). Anything using Qt is compiled with `-fPIC`, which Qt requires. Code
   generation needs no setup either:
   - **moc**: a header with `Q_OBJECT`, `Q_GADGET` or `Q_NAMESPACE` gets
-    `moc_<name>.cpp`, compiled into its library or program. A `.cpp` with
-    `Q_OBJECT` gets `<name>.moc`, for `#include "<name>.moc"` at its end.
+    `moc_<name>.cpp`, compiled into its library or program. A library with
+    only such headers still produces a binary that clients must link.
+    A `.cpp` with `Q_OBJECT` gets `<name>.moc`, for `#include "<name>.moc"`
+    at its end.
     A source can also include the output for a header, as `"moc_<name>.cpp"` or
     `"folder/moc_<name>.cpp"`.
     The compiler's predefined macros are available to moc, so guards such
@@ -20,9 +22,11 @@
     libraries of its widgets link without further setup. In Designer's **Promote to** dialog, enter a header file
     relative to the form, `library/widget.h` for a widget of a project library,
     or the header of an installed library.
-  - **rcc**: `res.qrc` gives `qrc_res.cpp`. For a library, the resources are
-    linked straight into each program that uses it (in a static archive they
-    would be dropped), and editing a file the `.qrc` lists regenerates it.
+  - **rcc** generates `qrc_res.cpp` from `res.qrc`. Editing a listed file
+    regenerates the resource. Static builds link library resources into the
+    programs that use them. With `--linkage shared`, the library itself carries
+    its resources, including QML files. On Linux, installed CMake and pkg-config
+    clients retain these libraries even when they use only inline functions.
   - **D-Bus**: put introspection XML under a library or executable's `dbus/`
     directory. Include `"dbus/example_proxy.h"` to generate a proxy from
     `dbus/example.xml`. For a typed adaptor, put the XML in
@@ -93,9 +97,11 @@
 - **Runtime data**: put shared assets under `data/<application>/`.
   `easypp run` and `easypp debug` prepend the project's `data/` to `XDG_DATA_DIRS`.
   The [KMines example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/kf6/kmines/) uses these conventions.
-- **GLib resources**: a `.gresource.xml` manifest runs `glib-compile-resources`.
-  Changes to listed files regenerate the C source, which links directly into
-  executables so registration runs at startup. The [VTE example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/gtk/vte/) contains the
+- **GLib resources** use `glib-compile-resources` for each `.gresource.xml`
+  manifest. Changes to listed files regenerate the C source. Static builds
+  link that source directly into executables for startup registration.
+  Shared libraries carry their own resources, including after installation.
+  The [VTE example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/gtk/vte/) contains the
   upstream GTK 4 demo.
 - **GtkBuilder**: a `.ui` file can name signal handlers and widget types of the
   program. On Linux, easypp exports the symbols of programs that link GTK, so
