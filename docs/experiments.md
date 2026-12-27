@@ -461,10 +461,14 @@ with CPU times in microseconds and peak resident memory in KiB. Slurm
 usage comes from `sacct` and preserves the scheduler's time and memory
 units for each step. Run `jobs --json` on the submitting cluster after
 completion to save available accounting data before the site expires it.
-Easypp matches jobs and steps by cluster and ID. For older submissions,
-it looks for the cluster in the allocation or cached accounting. If the
-cluster is unknown and multiple clusters return the same ID, easypp
-skips the ambiguous live data. It also keeps saved results when two
-matching submissions used the same ID on the same cluster.
+Easypp matches jobs and steps by cluster and ID regardless of row order.
+It skips a step if the job and step report different restart counts.
+For finished jobs, a later poll refreshes the steps it reports and keeps
+omitted steps from the same cluster, restart count and final state.
+For older submissions, easypp looks for the cluster in the allocation
+or cached accounting. If the cluster is unknown and multiple clusters
+return the same ID, easypp skips the ambiguous live data. It also keeps
+saved results when two matching submissions used the same ID on the
+same cluster.
 Fields can be absent while a task is queued, after a failed build or
 when accounting is unavailable.

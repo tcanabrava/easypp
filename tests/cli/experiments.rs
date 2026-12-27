@@ -448,10 +448,10 @@ if [ "$SITE" = iris ]; then echo "$id;iris"; else echo "$id"; fi
         r#"#!/bin/sh
 echo '50|COMPLETED|0:0|1|0||1|easypp|iris'
 echo '50|COMPLETED|0:0|2|0||1|easypp|aion'
-echo '51_0|COMPLETED|0:0|10|0||1|easypp|iris'
+echo '51_0.0|COMPLETED|0:0|10|0|11K|1|easypp|iris'
 echo '51_0|FAILED|1:0|20|0||1|easypp|aion'
 echo '51_0.0|FAILED|1:0|20|0|21K|1|easypp|aion'
-echo '51_0.0|COMPLETED|0:0|10|0|11K|1|easypp|iris'
+echo '51_0|COMPLETED|0:0|10|0||1|easypp|iris'
 "#,
     );
     for tool in ["sbatch", "sacct", "scontrol"] {
@@ -661,8 +661,10 @@ fn slurm_provenance_keeps_scheduler_accounting_after_the_queue_disappears() {
         r#"#!/bin/sh
 case "$*" in *--jobs=321_0,320) ;; *) exit 4 ;; esac
 echo '320|COMPLETED|0:0|3|00:02.321||2|easypp|iris'
+echo '320.batch|COMPLETED|0:0|3|00:02.321|184K|2|batch|iris'
 echo '321_0|COMPLETED|0:0|10|00:09.034||4|easypp|iris'
 echo '321_0.0|COMPLETED|0:0|3|00:01.919|92172K|2|easypp|iris'
+echo '321_0.1|COMPLETED|0:0|7|00:07.115|300K|2|check|iris'
 "#,
     );
     for tool in ["sbatch", "sacct"] {
@@ -685,8 +687,14 @@ echo '321_0.0|COMPLETED|0:0|3|00:01.919|92172K|2|easypp|iris'
         String::from_utf8(result.stdout).unwrap()
     };
     assert_eq!(run(&["jobs", "submit", "--array", "0-2,300"]), "321\n");
-    let first: serde_json::Value =
-        serde_json::from_str(&run(&["jobs", "321_0", "--json"])).unwrap();
+    let fetch = || -> serde_json::Value {
+        serde_json::from_str(&run(&["jobs", "321_0", "--json"])).unwrap()
+    };
+    let first = fetch();
+    assert_eq!(
+        first[0]["tasks"][0]["execution"]["usage"]["steps"]["1"]["max_rss"],
+        "300K"
+    );
     let dir = Path::new(first[0]["directory"].as_str().unwrap());
     assert_eq!(
         first[0]["preparation"].get("build"),
@@ -702,6 +710,27 @@ echo '321_0.0|COMPLETED|0:0|3|00:01.919|92172K|2|easypp|iris'
     fs::write(
         dir.join("2.slurm.json"),
         r#"{"state":"TIMEOUT","elapsed_seconds":12}"#,
+    )
+    .unwrap();
+    // A later poll can see different steps of the same completed jobs.
+    p.write(
+        "tools/sacct",
+        r#"#!/bin/sh
+echo '320|COMPLETED|0:0|4|00:02.321||2|easypp|iris'
+echo '321_0|COMPLETED|0:0|10|00:09.034||4|easypp|iris'
+echo '321_0.1|COMPLETED|0:0|7|00:07.115|320K|2|check|iris'
+"#,
+    );
+    let updated = fetch();
+    let steps = &updated[0]["tasks"][0]["execution"]["usage"]["steps"];
+    assert_eq!(steps["0"]["max_rss"], "92172K");
+    assert_eq!(steps["1"]["max_rss"], "320K");
+    let preparation = &updated[0]["preparation"]["execution"]["usage"];
+    assert_eq!(preparation["elapsed_seconds"], 4);
+    assert_eq!(preparation["steps"]["batch"]["max_rss"], "184K");
+    fs::write(
+        dir.join("300.slurm.json"),
+        r#"{"state":"COMPLETED","cluster":"iris","steps":{"0":{"max_rss":"16K"}}}"#,
     )
     .unwrap();
     // A later poll can see a different subset of the array.
@@ -720,14 +749,26 @@ echo '321_300|COMPLETED|0:0|23|00:00:10||2|easypp|iris'
             data[0]["preparation"]["execution"]["usage"]["total_cpu"],
             "00:02.321"
         );
+        assert_eq!(
+            data[0]["preparation"]["execution"]["usage"]["steps"]["batch"]["max_rss"],
+            "184K"
+        );
         let tasks = &data[0]["tasks"];
         assert_eq!(
             tasks[0]["execution"]["usage"]["steps"]["0"]["max_rss"],
             "92172K"
         );
+        assert_eq!(
+            tasks[0]["execution"]["usage"]["steps"]["1"]["max_rss"],
+            "320K"
+        );
         assert_eq!(tasks[1]["execution"]["state"], "CANCELLED");
         assert_eq!(tasks[2]["execution"]["state"], "TIMEOUT");
         assert_eq!(tasks[3]["elapsed_seconds"], 23);
+        assert_eq!(
+            tasks[3]["execution"]["usage"]["steps"]["0"]["max_rss"],
+            "16K"
+        );
         assert!(!dir.join("1.slurm.json").exists());
         assert_eq!(data[0]["submission"]["target"], "check");
         if p.exists("tools/sacct") {

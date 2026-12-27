@@ -430,6 +430,14 @@ for stable behavior. Track architecture findings and measurements in the
   jobs. On December 27, a Linux fixture with 100,000 tasks and only the last
   allocation recorded blocked all 15 wrong-cluster requests. Median times
   for five queries each were 24–26 ms on tmpfs. No live scheduler was used.
+- [x] **MEDIUM · Missing Slurm step accounting.** At `1695cff`, a mock
+  `sacct` reported `92172K` before the parent row and `jobs --json` lost the
+  reading. A later parent-only response also erased a saved reading offline.
+  The [parser](crates/hpc/src/slurm/batch.rs) now resolves parents first.
+  The [cache](crates/experiments/src/accounting.rs) retains omitted steps
+  for the same cluster, restart count and final state. The Linux
+  [regressions](tests/cli/experiments.rs) cover reordered rows, refreshed
+  readings, partial responses, older task files and offline queries.
 - [x] **LOW · Tampering test changed inputs too early.**
   `queued_tasks_use_frozen_inputs_and_detect_tampering` failed once locally: the job's
   supervisor was gone right after a task was seen running. A task is `RUNNING` while

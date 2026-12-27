@@ -304,7 +304,6 @@ pub fn log_path(dir: &Path, id: &str) -> std::path::PathBuf {
 
 /// Query project jobs together. Preserve per-step MaxRSS in Slurm's own units.
 pub fn accounting(ids: &[String]) -> BTreeMap<String, BTreeMap<String, serde_json::Value>> {
-    use serde_json::json;
     let mut clusters = BTreeMap::new();
     let mut restarts = true;
     for chunk in ids.chunks(500) {
@@ -332,41 +331,87 @@ pub fn accounting(ids: &[String]) -> BTreeMap<String, BTreeMap<String, serde_jso
         if !out.status.success() {
             break;
         }
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let fields = line.split('|').collect::<Vec<_>>();
-            let [
-                id,
-                state,
-                exit,
-                elapsed,
-                cpu,
-                rss,
-                cpus,
-                name,
-                cluster,
-                extra @ ..,
-            ] = fields.as_slice()
+        parse_accounting(&String::from_utf8_lossy(&out.stdout), &mut clusters);
+    }
+    clusters
+}
+
+fn parse_accounting(
+    output: &str,
+    clusters: &mut BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+) {
+    use serde_json::json;
+
+    // Resolve parents first without buffering another copy of a large array.
+    let rows = output.lines().filter_map(|line| line.split_once('|'));
+    let jobs = rows.clone().filter(|(id, _)| !id.contains('.'));
+    let steps = rows.filter(|(id, _)| id.contains('.'));
+    for (id, fields) in jobs.chain(steps) {
+        let fields = fields.split('|').collect::<Vec<_>>();
+        let [
+            state,
+            exit,
+            elapsed,
+            cpu,
+            rss,
+            cpus,
+            name,
+            cluster,
+            extra @ ..,
+        ] = fields.as_slice()
+        else {
+            continue;
+        };
+        let mut data = json!({
+            "cluster": cluster,
+            "state": state.split_whitespace().next(),
+            "exit_code": exit,
+            "elapsed_seconds": elapsed.parse::<u64>().ok(),
+            "total_cpu": cpu,
+            "max_rss": (!rss.is_empty()).then_some(rss),
+            "allocated_cpus": cpus.parse::<u32>().ok(),
+        });
+        if let Some(count) = extra.first().and_then(|n| n.parse::<u32>().ok()) {
+            data["restart_count"] = json!(count);
+        }
+        if let Some((parent, step)) = id.split_once('.') {
+            let Some(record) = clusters
+                .get_mut(*cluster)
+                .and_then(|jobs| jobs.get_mut(parent))
             else {
                 continue;
             };
-            let mut data = json!({"cluster":cluster,"state":state.split_whitespace().next(),"exit_code":exit,
-                "elapsed_seconds":elapsed.parse::<u64>().ok(),"total_cpu":cpu,
-                "max_rss":(!rss.is_empty()).then_some(rss),"allocated_cpus":cpus.parse::<u32>().ok()});
-            if let Some(count) = extra.first().and_then(|n| n.parse::<u32>().ok()) {
-                data["restart_count"] = json!(count);
+            if let (Some(job), Some(attempt)) =
+                (record.get("restart_count"), data.get("restart_count"))
+                && job != attempt
+            {
+                continue;
             }
-            let records = clusters
+            record["steps"][step] = data;
+        } else if *name == "easypp" {
+            clusters
                 .entry((*cluster).to_owned())
-                .or_insert_with(BTreeMap::new);
-            if let Some((parent, step)) = id.split_once('.') {
-                if let Some(record) = records.get_mut(parent) {
-                    let record: &mut serde_json::Value = record;
-                    record["steps"][step] = data;
-                }
-            } else if *name == "easypp" {
-                records.insert((*id).to_owned(), data);
-            }
+                .or_default()
+                .insert(id.to_owned(), data);
         }
     }
-    clusters
+}
+
+#[test]
+fn accounting_steps_need_a_matching_parent_and_attempt() {
+    let mut clusters = BTreeMap::new();
+    parse_accounting(
+        "42.0|COMPLETED|0:0|1|0|1K|1|run|iris|0\n\
+         42.1|COMPLETED|0:0|1|0|2K|1|run|iris|1\n\
+         42.2|COMPLETED|0:0|1|0|3K|1|run|aion|1\n\
+         42|COMPLETED|0:0|2|0||1|easypp|iris|1\n\
+         43|COMPLETED|0:0|2|0||1|other|iris|1\n\
+         43.0|COMPLETED|0:0|1|0|4K|1|run|iris|1",
+        &mut clusters,
+    );
+    assert_eq!(clusters.len(), 1);
+    assert_eq!(clusters["iris"].len(), 1);
+    let steps = &clusters["iris"]["42"]["steps"];
+    assert_eq!(steps["1"]["max_rss"], "2K");
+    assert_eq!(steps.as_object().unwrap().len(), 1);
 }
