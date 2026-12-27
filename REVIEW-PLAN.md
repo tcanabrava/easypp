@@ -412,6 +412,14 @@ for stable behavior. Track architecture findings and measurements in the
   first cleanup, preservation of a live launch and an empty second cleanup.
   On December 27, a 512-object fixture on both tmpfs and the checkout filesystem
   removed all 895 unused names in one run and kept all 128 referenced objects.
+- [x] **MEDIUM · Latest log selection and Slurm restarts.** At `24d4c2f`,
+  a symlink with a newer target hid a local array's readable output.
+  Slurm lookup accepted names like `slurm-42-r01.out` and treated ordinary
+  files as failed starts. [History](crates/experiments/src/history.rs) now
+  ranks existing regular logs for both backends. [Slurm](crates/hpc/src/slurm/batch.rs)
+  validates restart numbers for both logs and failure markers. Only
+  directories count as markers. The [local array and submission tests](tests/cli/experiments.rs)
+  and [Slurm log test](tests/cli/slurm.rs) reproduced the failures on Linux.
 - [x] **LOW · Tampering test changed inputs too early.**
   `queued_tasks_use_frozen_inputs_and_detect_tampering` failed once locally: the job's
   supervisor was gone right after a task was seen running. A task is `RUNNING` while

@@ -930,6 +930,37 @@ int main(void) {
 }
 
 #[test]
+fn latest_log_skips_redirected_and_unsubmitted_array_outputs() {
+    let p = Project::temporary("latest-local-log");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n");
+    let id = submit(
+        &p,
+        &["--backend", "local", "--release", "--array", "2,10,12%1"],
+    );
+    wait(&p, &format!("{id}_12"), "COMPLETED");
+    wait_for_idle(&p);
+    let dir = p.dir.join(".easypp-experiments").join(&id);
+    // At equal timestamps the larger task index wins, even for 2 and 10.
+    for task in ["2", "10"] {
+        let path = dir.join(format!("{task}.out"));
+        fs::write(&path, task).unwrap();
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+    }
+    for name in ["11.out", "010.out", "main.out"] {
+        fs::write(dir.join(name), "unrelated").unwrap();
+    }
+    fs::rename(dir.join("12.out"), dir.join("original")).unwrap();
+    std::os::unix::fs::symlink("original", dir.join("12.out")).unwrap();
+    assert_eq!(p.ok(&["jobs", "logs"]), "10");
+    assert_eq!(p.ok(&["jobs", "logs", &id]), "10");
+    p.fails(&["jobs", "logs", &format!("{id}_12")]);
+    assert_eq!(p.ok(&["jobs", "logs", &format!("{id}_2")]), "2");
+}
+
+#[test]
 fn history_and_log_readers_reject_symlinks() {
     use std::os::unix::fs::symlink;
     let p = Project::temporary("batch-read");
@@ -1009,6 +1040,12 @@ echo "123;$SITE"
         assert_eq!(row["tasks"][0]["log"], log.to_str().unwrap());
         let args = ["jobs", "logs", "123", "--submission", key];
         if log.exists() {
+            // Only marker directories the batch script can create denote a failed start.
+            let failed = dir.join("failed-starts");
+            fs::create_dir_all(failed.join("123-r01")).unwrap();
+            fs::create_dir(failed.join("123-r+2")).unwrap();
+            fs::write(failed.join("123-r3"), "").unwrap();
+            std::os::unix::fs::symlink("123-r01", failed.join("123-r4")).unwrap();
             let content = p.ok(&args);
             assert_eq!(content, fs::read_to_string(log).unwrap());
             contents.push(content);

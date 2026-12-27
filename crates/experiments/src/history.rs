@@ -141,6 +141,69 @@ fn slurm_jobs(root: &Path, id: &str) -> io::Result<Vec<(PathBuf, Job, bool)>> {
         .collect())
 }
 
+// Rank only regular logs. A pending task may have no output yet.
+fn log_file(path: PathBuf) -> io::Result<Option<(SystemTime, PathBuf)>> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Ok(Some((meta.modified()?, path))),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+// Scan existing outputs once, even when most of a large array is still queued.
+// Ties use numeric task order for local arrays and filename order for Slurm.
+fn newest_in(
+    dir: &Path,
+    rank: impl Fn(&str) -> Option<u32>,
+) -> io::Result<Option<(SystemTime, PathBuf)>> {
+    let mut newest = None;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if let Some(index) = entry.file_name().to_str().and_then(&rank)
+            && let Some((time, path)) = log_file(entry.path())?
+        {
+            newest = newest.max(Some((time, index, path)));
+        }
+    }
+    Ok(newest.map(|(time, _, path)| (time, path)))
+}
+
+pub(super) fn latest_log(root: &Path, id: Option<&str>) -> io::Result<PathBuf> {
+    let slurm = |name: &str| slurm::is_log(name).then_some(0);
+    let mut latest = if id.is_none() {
+        newest_in(root, slurm)?
+    } else {
+        None
+    };
+    for (dir, job, index) in records(root, id)? {
+        let candidate = if job.backend != "local" {
+            if !job.submission_logs {
+                continue;
+            }
+            newest_in(&dir, slurm)?
+        } else if index.is_some() || job.array.is_none() {
+            log_file(task_path(&dir, index).with_extension("out"))?
+        } else {
+            let indices = tasks(&job, None)?;
+            newest_in(&dir, |name| {
+                let stem = name.strip_suffix(".out")?;
+                let index = stem.parse::<u32>().ok()?;
+                (stem == index.to_string() && indices.binary_search(&Some(index)).is_ok())
+                    .then_some(index)
+            })?
+        };
+        if let Some((time, path)) = candidate
+            && latest.as_ref().is_none_or(|(last, _)| time >= *last)
+        {
+            latest = Some((time, path));
+        }
+    }
+    latest
+        .map(|(_, path)| path)
+        .ok_or_else(|| io::Error::other("no experiment output available yet"))
+}
+
 pub(super) fn slurm_log(
     root: &Path,
     id: &str,

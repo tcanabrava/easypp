@@ -407,7 +407,7 @@ pub fn logs(id: Option<&str>, submission: Option<&str>) -> Result<ExitCode, Stri
     } else if submission.is_some() {
         return Err("--submission requires a Slurm job ID".into());
     } else {
-        latest_log(&root, id).map_err(|e| e.to_string())?
+        history::latest_log(&root, id).map_err(|e| e.to_string())?
     };
     let mut log = generated::open_generated(&path).map_err(|e| {
         if let Some(job) = slurm_id && e.kind() == io::ErrorKind::NotFound {
@@ -417,35 +417,6 @@ pub fn logs(id: Option<&str>, submission: Option<&str>) -> Result<ExitCode, Stri
     })?;
     io::copy(&mut log, &mut io::stdout().lock()).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
-}
-
-fn latest_log(root: &Path, id: Option<&str>) -> io::Result<PathBuf> {
-    let mut files = vec![];
-    if id.is_none()
-        && let Some(path) = slurm::latest_log(root)?
-    {
-        files.push(path);
-    }
-    for (dir, job, index) in history::records(root, id)? {
-        if job.backend != "local" {
-            if job.submission_logs
-                && let Some(path) = slurm::latest_log(&dir)?
-            {
-                files.push(path);
-            }
-            continue;
-        }
-        for task in history::tasks(&job, index)? {
-            let path = task_path(&dir, task).with_extension("out");
-            if path.is_file() {
-                files.push(path);
-            }
-        }
-    }
-    files
-        .into_iter()
-        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
-        .ok_or_else(|| io::Error::other("no experiment output available yet"))
 }
 
 pub fn record_build(

@@ -13,9 +13,10 @@ impl Failures {
         let mut failures = Self::default();
         if path.try_exists()? && generated::directory_exists(&path)? {
             for entry in fs::read_dir(path)? {
-                let name = entry?.file_name();
-                if let Some((id, n)) = name.to_str().and_then(|s| s.split_once("-r"))
-                    && let Ok(count) = n.parse()
+                let entry = entry?;
+                let name = entry.file_name();
+                if let Some((id, count)) = name.to_str().and_then(slurm::parse_attempt)
+                    && entry.file_type()?.is_dir()
                 {
                     failures.0.entry(id.to_owned()).or_default().insert(count);
                 }

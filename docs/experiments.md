@@ -338,12 +338,17 @@ authenticate the sender or encrypt the contents.
 
 ## Reading logs
 
-`easypp jobs logs` prints the most recently modified log in the project.
+`easypp jobs logs` prints the most recently modified regular log file in
+the project. It skips symbolic links. For a local array, use the array ID
+to read its newest log or a task ID to select one task. Only outputs for
+submitted task indices count. If two task logs have the same timestamp,
+the larger index wins.
+
 Restoring an archive preserves log modification times, including fractions
 of a second for new archives. Older archives record only whole seconds.
 Use `easypp jobs logs 123` for a single job or a preparation job, and
-`easypp jobs logs 123_2` for task 2 of an array. If you enter the array ID
-alone, Easypp suggests a command for its first task. Slurm may create
+`easypp jobs logs 123_2` for task 2 of a Slurm array. If you enter a Slurm
+array ID alone, Easypp suggests a command for its first task. Slurm may create
 the log only when the job starts. Check `easypp jobs 123` while waiting.
 
 Slurm writes each new submission's logs under

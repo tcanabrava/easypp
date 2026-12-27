@@ -243,3 +243,24 @@ After the vendor and individual exclusion fixes, all 205 unit tests and
 57 affected CLI tests passed again, along with formatting, release Clippy
 and both installed smoke tests. The full integration suite and native macOS
 and Windows runs remain outstanding.
+
+### Latest experiment logs after `24d4c2f`
+
+[History](../crates/experiments/src/history.rs) selects the newest regular
+file for both backends. It scans existing directory entries and retains one
+candidate per scan. An explicit local task still goes straight to its log.
+[Slurm](../crates/hpc/src/slurm/batch.rs) owns the filename rules and shares
+the restart parser with failed-start detection.
+
+On December 27, two Linux tmpfs runs compared release binaries on a synthetic
+100,000-task local array. Each run alternated the binaries and measured six
+queries per binary. With only one log present, the median fell from 420 to
+14 ms in one run and from 436 to 13 ms in the other. With all logs present,
+the medians fell from 504 to 411 ms and from 684 to 506 ms. Direct task
+queries took 11–13 ms with either binary. These measurements include startup
+and apply to local storage.
+
+Formatting, release Clippy, all 208 workspace unit tests, 58 targeted CLI
+tests, the beginner walkthrough, seven native host tests and both installed
+smoke tests passed on Linux. The full integration suite, live Slurm and
+native macOS and Windows checks remain outstanding.

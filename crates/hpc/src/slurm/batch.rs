@@ -271,26 +271,31 @@ pub fn status(job: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-pub fn latest_log(root: &Path) -> std::io::Result<Option<std::path::PathBuf>> {
-    Ok(std::fs::read_dir(root)?
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let id = name
-                .to_str()?
-                .strip_prefix("slurm-")?
-                .strip_suffix(".out")?;
-            let id = match id.split_once("-r") {
-                Some((id, n)) if n.parse::<u32>().is_ok_and(|n| n > 0) => id,
-                _ => id,
-            };
-            if !valid_job(id) || !entry.file_type().ok()?.is_file() {
-                return None;
-            }
-            Some((entry.metadata().ok()?.modified().ok()?, entry.path()))
-        })
-        .max()
-        .map(|(_, path)| path))
+/// The script uses the same suffix for failed starts and restarted logs.
+/// Only failed starts include an explicit zero for the initial attempt.
+pub fn parse_attempt(name: &str) -> Option<(&str, u32)> {
+    let (id, suffix) = name.split_once("-r")?;
+    let count = suffix.parse::<u32>().ok()?;
+    (valid_job(id) && suffix == count.to_string()).then_some((id, count))
+}
+
+pub fn is_log(name: &str) -> bool {
+    let Some(id) = name
+        .strip_prefix("slurm-")
+        .and_then(|s| s.strip_suffix(".out"))
+    else {
+        return false;
+    };
+    valid_job(id) || parse_attempt(id).is_some_and(|(_, count)| count > 0)
+}
+
+#[test]
+fn initial_failure_has_a_zero_suffix_but_its_log_does_not() {
+    assert_eq!(parse_attempt("42_0-r0"), Some(("42_0", 0)));
+    assert!(is_log("slurm-42_0.out"));
+    assert!(!is_log("slurm-42_0-r0.out"));
+    assert_eq!(parse_attempt("42_0-r3"), Some(("42_0", 3)));
+    assert!(is_log("slurm-42_0-r3.out"));
 }
 
 pub fn log_path(dir: &Path, id: &str) -> std::path::PathBuf {

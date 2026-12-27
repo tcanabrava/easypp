@@ -523,6 +523,21 @@ echo '123;test-cluster'
 }
 
 #[test]
+fn latest_log_only_accepts_canonical_restart_numbers() {
+    let p = Project::temporary("latest-slurm-log");
+    p.write("src/bin/check.c", "");
+    p.write("slurm-42_1-r2.out", "restarted");
+    fs::File::open(p.dir.join("slurm-42_1-r2.out"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    for restart in ["0", "01", "+1", "4294967296"] {
+        p.write(&format!("slurm-42_1-r{restart}.out"), "unrelated");
+        assert_eq!(p.ok(&["jobs", "logs"]), "restarted", "{restart}");
+    }
+}
+
+#[test]
 fn batch_commands_read_logs_and_only_cancel_one_valid_job() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::temporary("batch-management");
