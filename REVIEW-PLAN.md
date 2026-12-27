@@ -402,6 +402,16 @@ for stable behavior. Track architecture findings and measurements in the
   then verifies that a second worker launches from the same directory.
   The unit tests check file creation in the launch directory and cleanup
   while the history is busy or idle.
+- [x] **MEDIUM · Interrupted publication left data behind after cleanup.**
+  At `4322d98`, a worker could stop after creating the store's permanent
+  hard link and before publishing the launch file. If cleanup saw the
+  permanent name first, it skipped that file. On Linux, all 16 objects in
+  a reproduction needed a second cleanup. [Storage cleanup](crates/experiments/src/storage.rs)
+  now rechecks objects whose temporary links disappeared after the first
+  visit. The [CLI regression](tests/cli/experiments.rs) checks the preview,
+  first cleanup, preservation of a live launch and an empty second cleanup.
+  On December 27, a 512-object fixture on both tmpfs and the checkout filesystem
+  removed all 895 unused names in one run and kept all 128 referenced objects.
 - [x] **LOW · Tampering test changed inputs too early.**
   `queued_tasks_use_frozen_inputs_and_detect_tampering` failed once locally: the job's
   supervisor was gone right after a task was seen running. A task is `RUNNING` while

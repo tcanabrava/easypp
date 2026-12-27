@@ -236,6 +236,9 @@ project. Both cleanup modes can reclaim marked, unfinished build directories
 and partial copies in the private file store as soon as the history is idle.
 If a worker is cancelled while copying an executable, the next task can
 stage it again without encountering the partial copy in its launch directory.
+If the worker already linked the copy into the store, one cleanup removes
+the temporary name and, if no other links remain, the stored file.
+The preview counts each name that cleanup will remove.
 If a restore is interrupted, cleanup also removes its marked temporary
 copy once the history is idle. The archive itself stays intact. Directories
 without an easypp marker are left alone.

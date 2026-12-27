@@ -1793,6 +1793,35 @@ int main(void) {
 }
 
 #[test]
+fn cleanup_reclaims_both_names_of_an_interrupted_publication_in_one_run() {
+    let p = Project::temporary("linked-copy");
+    p.write("src/bin/check.c", "int main(void){}\n");
+    let history = p.dir.join(".easypp-experiments");
+    fs::create_dir(&history).unwrap();
+    let store = easypp_hpc::objects::open(&history).unwrap();
+    // The worker died after linking both copies into the store. Only the
+    // second one was also linked into a launch directory.
+    let orphan = store.join(format!("{}.500", "a".repeat(64)));
+    let live = store.join(format!("{}.500", "b".repeat(64)));
+    let launch = history.join("run");
+    for (name, object) in [(".freeze-Ab123456", &orphan), (".freeze-Cd123456", &live)] {
+        fs::write(store.join(name), "program").unwrap();
+        fs::hard_link(store.join(name), object).unwrap();
+    }
+    fs::hard_link(&live, &launch).unwrap();
+
+    let preview = p.ok(&["jobs", "clean", "--dry-run"]);
+    assert!(preview.contains("3 unreferenced files"), "{preview}");
+    assert!(orphan.exists() && store.join(".freeze-Ab123456").exists());
+    let cleanup = p.ok(&["jobs", "clean"]);
+    assert!(cleanup.contains("3 unreferenced files"), "{cleanup}");
+    assert!(!orphan.exists() && !store.join(".freeze-Ab123456").exists());
+    assert!(!store.join(".freeze-Cd123456").exists());
+    assert!(live.exists() && launch.exists());
+    assert!(p.ok(&["jobs", "clean"]).contains("0 unreferenced files"));
+}
+
+#[test]
 fn automatic_collection_expires_only_old_disposable_builds() {
     let p = Project::temporary("auto-collection");
     p.write("src/bin/check.c", "int main(void){return 0;}\n");

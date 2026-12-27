@@ -341,9 +341,7 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
     };
     let cache = history.join("builds");
     let mut builds = 0;
-    let mut unused = 0;
-    let mut restores = 0;
-    let mut pending = std::collections::HashMap::<_, u64>::new();
+    let mut pending = PendingLinks::new();
     if generated::directory_exists(&cache)? {
         for entry in fs::read_dir(cache)? {
             let entry = entry?;
@@ -371,7 +369,6 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
                 continue;
             };
             if dry_run {
-                // Preview the link counts after all selected caches are gone.
                 visit_files(&root, None, &mut |meta| {
                     if meta.nlink() > 1 {
                         *pending.entry((meta.dev(), meta.ino())).or_default() += 1;
@@ -383,50 +380,17 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
             builds += 1;
         }
     }
-    if generated::directory_exists(&objects::directory(history))? {
-        for entry in fs::read_dir(objects::open(history)?)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if name.strip_prefix(RESTORE).is_some_and(nonce) {
-                let root = entry.path();
-                if entry.file_type()?.is_dir()
-                    && entry.metadata()?.uid() == user_id()
-                    && marked(&root.join(RESTORE_MARKER), name)?
-                {
-                    if !dry_run {
-                        unseal(&root)?;
-                        fs::remove_dir_all(&root)?;
-                    }
-                    restores += 1;
-                }
-                continue;
-            }
-            let temporary = objects::is_pending(name);
-            if !temporary
-                && !matches!(name.split_once('.'), Some((hash, "400" | "500")) if hex_key(hash))
-            {
-                continue;
-            }
-            let meta = entry.metadata()?;
-            let links = pending
-                .get(&(meta.dev(), meta.ino()))
-                .copied()
-                .unwrap_or_default();
-            // A worker can die after linking the copy into the store. Only
-            // the temporary name is disposable regardless of link count.
-            if !meta.is_file() || (!temporary && meta.nlink() != 1 + links) {
-                continue;
-            }
+    let (unused, restores) =
+        if generated::directory_exists(&objects::directory(history))? || !dry_run {
+            let store = objects::open(history)?;
+            let counts = remove_store_files(&store, dry_run, pending)?;
             if !dry_run {
-                fs::remove_file(entry.path())?;
+                generated::publish(&store.join(".collected"), "", true)?;
             }
-            unused += 1;
-        }
-    }
-    if !dry_run {
-        generated::publish(&objects::open(history)?.join(".collected"), "", true)?;
-    }
+            counts
+        } else {
+            (0, 0)
+        };
     let verb = if dry_run { "Would remove" } else { "Removed" };
     if restores > 0 {
         eprintln!(
@@ -442,4 +406,76 @@ fn remove_unused(history: &Path, dry_run: bool, automatic: bool) -> io::Result<(
         );
     }
     Ok(())
+}
+
+// Links that a dry run would have removed, keyed by device and inode.
+type PendingLinks = std::collections::HashMap<(u64, u64), u64>;
+
+fn remove_store_files(
+    store: &Path,
+    dry_run: bool,
+    mut pending: PendingLinks,
+) -> io::Result<(u64, u64)> {
+    let mut unused = 0;
+    let mut restores = 0;
+    let mut changed = std::collections::HashSet::new();
+    for recheck in [false, true] {
+        for entry in fs::read_dir(store)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if !recheck && name.strip_prefix(RESTORE).is_some_and(nonce) {
+                let root = entry.path();
+                if entry.file_type()?.is_dir()
+                    && entry.metadata()?.uid() == user_id()
+                    && marked(&root.join(RESTORE_MARKER), name)?
+                {
+                    if !dry_run {
+                        unseal(&root)?;
+                        fs::remove_dir_all(&root)?;
+                    }
+                    restores += 1;
+                }
+                continue;
+            }
+            let temporary = !recheck && objects::is_pending(name);
+            if !temporary
+                && !matches!(name.split_once('.'), Some((hash, "400" | "500")) if hex_key(hash))
+            {
+                continue;
+            }
+            let meta = entry.metadata()?;
+            if !meta.is_file() {
+                continue;
+            }
+            let key = (meta.dev(), meta.ino());
+            if temporary {
+                // Publication can stop with both names linked. The object
+                // might already have been skipped earlier in this scan.
+                if meta.nlink() > 1 {
+                    changed.insert(key);
+                    if dry_run {
+                        *pending.entry(key).or_default() += 1;
+                    }
+                }
+            } else {
+                if recheck && !changed.contains(&key) {
+                    continue;
+                }
+                // Objects visited after their staging link need no second look.
+                changed.remove(&key);
+                if meta.nlink() != 1 + pending.get(&key).copied().unwrap_or_default() {
+                    continue;
+                }
+            }
+            if !dry_run {
+                fs::remove_file(entry.path())?;
+            }
+            unused += 1;
+        }
+        if changed.is_empty() {
+            break;
+        }
+    }
+    Ok((unused, restores))
 }
