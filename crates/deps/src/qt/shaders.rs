@@ -71,12 +71,6 @@ pub(crate) fn discover(base: &Path, files: &[PathBuf]) -> Vec<Input> {
         .collect()
 }
 
-/// qsb writes one literal path per continuation line, including spaces in paths.
-pub fn depfile_paths(contents: &str) -> Option<impl Iterator<Item = &Path>> {
-    let (_, prerequisites) = contents.split_once(": \\\n  ")?;
-    Some(prerequisites.split(" \\\n  ").map(Path::new))
-}
-
 pub(crate) fn plan(plan: &mut Plan, inputs: &Inputs, ctx: &Context) {
     let flags: &[_] = if !ctx.release {
         &["-g"]

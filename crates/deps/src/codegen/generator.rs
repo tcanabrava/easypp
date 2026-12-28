@@ -159,7 +159,7 @@ pub trait Host {
 
     /// Run `tool` on `input` to write `output`.
     fn step(&self, tool: Tool, input: &Path, output: &Path) -> Step {
-        Step::new(tool.name(), self.tool(tool), input, output)
+        Step::new(tool, self.tool(tool), input, output)
     }
 }
 

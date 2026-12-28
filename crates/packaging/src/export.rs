@@ -1146,13 +1146,13 @@ fn emit_command(w: &mut String, step: &codegen::Step) {
         let arg = format!("\"-Ddepfile={path}\"");
         if let Some((_, helper, _)) = DEPFILE_HELPERS
             .iter()
-            .find(|(tool, _, _)| tool.name() == step.tool)
+            .find(|(tool, _, _)| Some(*tool) == step.tool)
         {
             script(w, helper, &arg, "");
         }
         let _ = writeln!(w, "  DEPFILE \"{path}\"");
     }
-    if step.tool == Tool::Qsb.name() {
+    if step.tool == Some(Tool::Qsb) {
         w.push_str("  COMMAND_EXPAND_LISTS\n");
     }
     let depends = cmake_arguments(dependencies);
@@ -1236,7 +1236,7 @@ fn binding_sources(
     let host = CMake(project);
     inputs.plan_bindings(&mut plan, |name| directory(name).into(), &host);
     // The classes of KD SOAP need moc.
-    let kdsoap = |step: &&Step| step.tool == Tool::KdWsdl2Cpp.name();
+    let kdsoap = |step: &&Step| step.tool == Some(Tool::KdWsdl2Cpp);
     let headers = plan.steps.iter().filter(kdsoap);
     files.extend(
         headers

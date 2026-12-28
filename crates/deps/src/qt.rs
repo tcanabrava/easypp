@@ -541,9 +541,6 @@ fn missing_import(line: &str) -> Option<&str> {
     .then_some(uri)
 }
 
-/// Label of the steps that run moc on one file.
-pub const MOC: &str = "moc";
-
 /// moc for one header or source, with the component's flags.
 pub(crate) fn moc_step(ctx: &Context, input: &Path, output: &Path) -> Step {
     let depfile = output.with_added_extension("d");

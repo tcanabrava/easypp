@@ -103,12 +103,6 @@ fn include_name(header: &Path) -> String {
     header.to_string_lossy().replace('\\', "/")
 }
 
-/// Protoc writes one prerequisite per continuation line with literal paths.
-pub fn depfile_paths(contents: &str) -> Option<impl Iterator<Item = &Path>> {
-    let (_, prerequisites) = contents.split_once(": ")?;
-    Some(prerequisites.split("\\\n ").map(Path::new))
-}
-
 impl codegen::Input for Input {
     const PUBLIC_DIR: Option<&str> = Some(OUTPUT_DIR);
 

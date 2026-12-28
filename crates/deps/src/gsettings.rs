@@ -58,7 +58,7 @@ impl Schemas {
 }
 
 pub fn command(program: &Path, directory: &Path, output: &Path) -> Step {
-    Step::new(Tool::GlibCompileSchemas.name(), program, directory, output)
+    Step::new(Tool::GlibCompileSchemas, program, directory, output)
         // Without this, GLib skips a broken file and reports success.
         .arg("--strict")
         .arg("--targetdir")

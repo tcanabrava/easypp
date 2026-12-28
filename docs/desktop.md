@@ -10,7 +10,8 @@
     `moc_<name>.cpp`, compiled into its library or program. A library with
     only such headers still produces a binary that clients must link.
     A `.cpp` with `Q_OBJECT` gets `<name>.moc`, for `#include "<name>.moc"`
-    at its end.
+    at its end. Within one component, give these sources distinct base
+    names. Easypp reports both paths if they would write the same file.
     A source can also include the output for a header, as `"moc_<name>.cpp"` or
     `"folder/moc_<name>.cpp"`.
     The compiler's predefined macros are available to moc, so guards such

@@ -44,6 +44,22 @@ int main() {
     assert!(cmake(&p, &["--build", "cmake-build", "-j2"]).contains("forecast.pb.cc"));
     assert!(cmake(&p, &["--build", "cmake-build"]).contains("no work to do"));
 
+    // A final line ending must not become part of the last prerequisite.
+    p.write("import.d", "out: one\\\r\n two words\r\n");
+    cmake(
+        &p,
+        &[
+            "-Doutput=out",
+            "-Ddepfile=import.d",
+            "-P",
+            "cmake/EasyppProtobufDepfile.cmake",
+        ],
+    );
+    assert_eq!(
+        fs::read_to_string(p.dir.join("import.d")).unwrap(),
+        "out: one two\\ words\n"
+    );
+
     let native = p.dir.join("native-prefix");
     let exported = p.dir.join("cmake-prefix");
     p.ok(&["install", "--release", "--prefix", native.to_str().unwrap()]);

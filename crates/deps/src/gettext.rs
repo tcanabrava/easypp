@@ -29,7 +29,7 @@ impl Catalog {
 }
 
 pub fn command(program: &Path, input: &Path, output: &Path) -> Step {
-    Step::new(Tool::Msgfmt.name(), program, input, output)
+    Step::new(Tool::Msgfmt, program, input, output)
         .arg_output("-o")
         .arg("--")
         .arg_input()

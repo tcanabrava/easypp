@@ -55,6 +55,8 @@ endfunction()
 
 function(read_depfile tool)
   file(READ "${depfile}" raw)
+  string(REPLACE "\r\n" "\n" raw "${raw}")
+  string(REGEX REPLACE "\n+$" "" raw "${raw}")
   set(original_rule "${raw}" PARENT_SCOPE)
   string(FIND "${raw}" ": " separator)
   if(separator LESS 0)

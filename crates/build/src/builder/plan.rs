@@ -14,8 +14,8 @@ use easypp_core::{
     toolchain,
 };
 use easypp_deps::{
-    codegen::{self, Stage, Step as CodegenStep},
-    grammar, protobuf, qt,
+    codegen::{self, Stage, Step as CodegenStep, Tool},
+    grammar, qt,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -159,7 +159,7 @@ fn component<'a>(
     moc_flags.extend(cflags.iter().cloned());
     // moc gets explicit compiler flags but has no compiler default include paths.
     let mut moc_flags = qt::moc_flags(&moc_flags);
-    if inputs.uses(codegen::Tool::Moc) {
+    if inputs.uses(Tool::Moc) {
         moc_flags.extend(
             project
                 .compiler_include_dirs
@@ -187,7 +187,7 @@ fn component<'a>(
     // includes the header it was made from. Grammars contain code of their own.
     let mut input_cflags = HashMap::new();
     for step in plan.steps.iter_mut() {
-        let moc = step.tool == qt::MOC;
+        let moc = step.tool == Some(Tool::Moc) && step.stage != Stage::Collect;
         if !moc && grammar::Kind::from_path(&step.input).is_none() {
             continue;
         }
@@ -461,7 +461,7 @@ pub(super) fn moc_predefines(opts: &Options) -> CodegenStep {
     cmd.extend(["-dM", "-E", "-x", "c++", "-", "-o"].map(String::from));
     cmd.push(path_str(&output));
     let compiler = cmd.remove(0);
-    CodegenStep::new("moc predefines", &compiler, &compiler, output)
+    CodegenStep::command("moc predefines", &compiler, &compiler, output)
         .dependencies([])
         .args(cmd)
 }
@@ -471,10 +471,6 @@ pub(super) fn run_codegen(
     plans: &[&Component],
     opts: &Options,
 ) -> Result<usize, String> {
-    for file in plans.iter().flat_map(|component| &component.plan.files) {
-        generated::write_if_changed(&file.path, &file.contents)
-            .map_err(|e| format!("cannot write generated input {}: {e}", file.path.display()))?;
-    }
     let share = super::generated_share(opts);
     let mut project_steps: Vec<_> = project
         .gettext
@@ -487,12 +483,34 @@ pub(super) fn run_codegen(
                 .map(|schemas| schemas.step(&share, &project.tools)),
         )
         .collect();
-    if plans.iter().any(|component| component.plan.uses(qt::MOC)) {
+    if plans.iter().any(|component| component.plan.uses(Tool::Moc)) {
         project_steps.push(moc_predefines(opts));
     }
     let steps = project_steps
         .iter()
         .chain(plans.iter().flat_map(|component| &component.plan.steps));
+    let files = plans.iter().flat_map(|component| &component.plan.files);
+    // A component may use several generators in parallel. Check every
+    // declared output, including side files, before publishing any of them.
+    let mut writers = HashMap::new();
+    let outputs = steps
+        .clone()
+        .flat_map(|step| step.outputs().map(move |path| (path, &step.input)))
+        .chain(files.clone().map(|file| (&file.path, &file.path)));
+    for (path, input) in outputs {
+        if let Some(previous) = writers.insert(path, input) {
+            return Err(format!(
+                "multiple generators write {} from {} and {}",
+                path.display(),
+                previous.display(),
+                input.display()
+            ));
+        }
+    }
+    for file in files {
+        generated::write_if_changed(&file.path, &file.contents)
+            .map_err(|e| format!("cannot write generated input {}: {e}", file.path.display()))?;
+    }
     let mut executed = project.generated.jobs_run;
     for stage in Stage::ALL {
         let jobs = steps
@@ -509,7 +527,7 @@ pub(super) fn run_codegen(
 /// recording the command. Both must include the same declared inputs.
 pub(super) struct GeneratorInputs {
     pub(super) declared: Vec<PathBuf>,
-    pub(super) depfile: Option<(&'static str, PathBuf)>,
+    pub(super) depfile: Option<(Tool, PathBuf)>,
 }
 
 impl GeneratorInputs {
@@ -519,21 +537,10 @@ impl GeneratorInputs {
         };
         let contents = generated::read_text(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let invalid = || format!("invalid {tool} dependency file {}", path.display());
         let mut inputs = self.declared.clone();
-        match *tool {
-            "protoc" => inputs.extend(
-                protobuf::depfile_paths(&contents)
-                    .ok_or_else(invalid)?
-                    .map(Path::to_owned),
-            ),
-            "qsb" => inputs.extend(
-                qt::shaders::depfile_paths(&contents)
-                    .ok_or_else(invalid)?
-                    .map(Path::to_owned),
-            ),
-            _ => inputs.extend(easypp_core::depfile::paths(&contents)),
-        }
+        inputs.extend(tool.depfile_paths(&contents).ok_or_else(|| {
+            format!("invalid {} dependency file {}", tool.name(), path.display())
+        })?);
         Ok(Cow::Owned(inputs))
     }
 }
@@ -541,7 +548,7 @@ impl GeneratorInputs {
 fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
     let inputs = GeneratorInputs {
         declared: s.inputs.clone(),
-        depfile: s.depfile.clone().map(|path| (s.tool, path)),
+        depfile: s.tool.zip(s.depfile.clone()),
     };
     match inputs.paths() {
         Err(reason) => opts.explain_rebuild(&s.output, reason),
@@ -558,7 +565,7 @@ fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
     }
     Some(Job {
         verb: "Generating",
-        label: format!("{} {}", s.tool, s.input.display()),
+        label: format!("{} {}", s.label, s.input.display()),
         output: s.output.clone(),
         additional_outputs: s.additional_outputs.clone(),
         cmd: s.cmd.iter().map(Into::into).collect(),

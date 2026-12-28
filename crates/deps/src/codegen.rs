@@ -63,11 +63,31 @@ pub enum Role {
     Other,
 }
 
+impl Tool {
+    /// protoc and qsb write literal paths with different continuation
+    /// separators. Only remove line endings, since spaces can be part of a path.
+    pub fn depfile_paths(self, contents: &str) -> Option<Vec<PathBuf>> {
+        let (start, separator) = match self {
+            Self::Protoc => (": ", "\\\n "),
+            Self::Qsb => (": \\\n  ", " \\\n  "),
+            _ => return Some(easypp_core::depfile::paths(contents)),
+        };
+        let text = contents.replace("\r\n", "\n");
+        let (_, paths) = text.trim_end_matches('\n').split_once(start)?;
+        paths
+            .split(separator)
+            .map(|p| (!p.is_empty() && !p.contains('\n')).then(|| PathBuf::from(p)))
+            .collect()
+    }
+}
+
 /// One code-generation command.
 #[derive(Clone, Debug)]
 pub struct Step {
+    /// An external generator, absent for compiler commands.
+    pub tool: Option<Tool>,
     /// Label shown while generating, such as `moc` or `rcc (QML)`.
-    pub tool: &'static str,
+    pub label: &'static str,
     pub stage: Stage,
     pub role: Role,
     /// The input named in progress output.
@@ -114,14 +134,26 @@ impl Step {
     /// Run `program` on `input` to write `output`. The input is also the first
     /// dependency; the step defaults to [`Stage::Prepare`] and [`Role::Other`].
     pub fn new(
-        tool: &'static str,
+        tool: Tool,
+        program: impl AsRef<OsStr>,
+        input: impl Into<PathBuf>,
+        output: impl Into<PathBuf>,
+    ) -> Self {
+        let mut step = Self::command(tool.name(), program, input, output);
+        step.tool = Some(tool);
+        step
+    }
+
+    pub fn command(
+        label: &'static str,
         program: impl AsRef<OsStr>,
         input: impl Into<PathBuf>,
         output: impl Into<PathBuf>,
     ) -> Self {
         let input = input.into();
         Self {
-            tool,
+            tool: None,
+            label,
             stage: Stage::Prepare,
             role: Role::Other,
             inputs: vec![input.clone()],
@@ -142,7 +174,7 @@ impl Step {
 
     /// Show another name than the tool's while generating.
     pub fn label(mut self, label: &'static str) -> Self {
-        self.tool = label;
+        self.label = label;
         self
     }
 
@@ -253,8 +285,8 @@ impl Plan {
         });
     }
 
-    pub fn uses(&self, tool: &str) -> bool {
-        self.steps.iter().any(|step| step.tool == tool)
+    pub fn uses(&self, tool: Tool) -> bool {
+        self.steps.iter().any(|step| step.tool == Some(tool))
     }
 
     pub fn stage(&self, stage: Stage) -> impl Iterator<Item = &Step> {
@@ -304,15 +336,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn generator_dependencies_preserve_literal_paths_and_handle_line_endings() {
+        for (tool, text) in [
+            (Tool::Protoc, "out: a #b\\\n dir/c \n"),
+            (Tool::Qsb, "out: \\\n  a #b \\\n  dir/c \n"),
+        ] {
+            for rule in [
+                text.to_owned(),
+                text.replace('\n', "\r\n"),
+                text.trim_end_matches('\n').to_owned(),
+            ] {
+                assert_eq!(
+                    tool.depfile_paths(&rule).unwrap(),
+                    [Path::new("a #b"), Path::new("dir/c ")]
+                );
+            }
+            assert!(tool.depfile_paths("out: \n").is_none());
+        }
+        assert_eq!(
+            Tool::Moc.depfile_paths("out: a\\ b.h\n").unwrap(),
+            [Path::new("a b.h")]
+        );
+    }
+
+    #[test]
     fn builds_commands_and_classifies_outputs() {
         let mut plan = Plan::default();
         plan.push(
-            Step::new("uic", "/qt/uic", "a/form.ui", "gen/ui_form.h")
+            Step::new(Tool::Uic, "/qt/uic", "a/form.ui", "gen/ui_form.h")
                 .arg("a/form.ui")
                 .args(["-o", "gen/ui_form.h"]),
         );
         plan.push(
-            Step::new("moc", "/qt/moc", Path::new("a/w.hpp"), "gen/moc_w.cpp")
+            Step::new(Tool::Moc, "/qt/moc", Path::new("a/w.hpp"), "gen/moc_w.cpp")
+                .label("header metadata")
                 .stage(Stage::Generate)
                 .role(Role::Source)
                 .depends_on("gen/predefs.h"),
@@ -335,6 +392,7 @@ mod tests {
             [Path::new("gen/loader.cpp")]
         );
         assert_eq!(plan.stage(Stage::Generate).count(), 1);
-        assert!(plan.uses("moc") && !plan.uses("rcc"));
+        assert_eq!(plan.steps[1].label, "header metadata");
+        assert!(plan.uses(Tool::Moc) && !plan.uses(Tool::Rcc));
     }
 }

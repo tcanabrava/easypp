@@ -2,6 +2,29 @@ use super::support::*;
 
 #[test]
 #[ignore = "requires Qt 6 base development tools"]
+fn qt_rejects_two_writers_for_one_moc_file_before_generation() {
+    let project = Project::temporary("qt-duplicate-output");
+    project.write("src/bin/demo/main.cpp", "int main() {}\n");
+    for name in ["Left", "Right"] {
+        project.write(
+            &format!("src/bin/demo/{name}/view.cpp"),
+            &format!("#include <QObject>\nclass {name} : public QObject {{\n    Q_OBJECT\n}};\n#include \"view.moc\"\n"),
+        );
+    }
+    let error = project.fails(&["build", "--release"]);
+    for part in [
+        "multiple generators",
+        "view.moc",
+        "Left/view.cpp",
+        "Right/view.cpp",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert!(!error.contains("Generating moc"), "{error}");
+}
+
+#[test]
+#[ignore = "requires Qt 6 base development tools"]
 fn qt_moc_regenerates_when_plugin_metadata_changes() {
     let project = Project::temporary("qt-plugin-metadata");
     let metadata = "src/libs/demo/demo.json";

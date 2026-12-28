@@ -407,3 +407,19 @@ macOS and Windows checks remain outstanding.
 | MEDIUM · ABI checks | [ABI selection](../crates/build/src/project/abi.rs) could interpret a directory named `-fshort-enums` as an ABI setting. Only standalone options and macro definitions participate now. |
 | HIGH · CMake rule paths | [Export](../crates/packaging/src/export.rs) left relative paths in long options and joined forced includes relative to the build directory. The [fixture](../tests/cli/editor_tools.rs) failed to find `extra/macros.h` before the fix. |
 | HIGH · Qt preprocessing | [moc](../crates/deps/src/qt.rs) emitted a signal C++ had excluded with `--undefine-macro`. The [fixture](../tests/cli/desktop.rs) also edits a nested header. AUTOMOC derives common definitions directly from parsed arguments. |
+
+### Generator execution after `b0cc454`
+
+- **MEDIUM · Step identity.** [Steps](../crates/deps/src/codegen.rs) keep
+  the tool separate from the progress label. Renaming a step no longer
+  changes CMake helper selection or native dependencies. The metadata
+  collection stage stays separate from preprocessing individual Qt inputs.
+- **HIGH · Dependency files.** The [build](../crates/build/src/builder/plan.rs)
+  delegated literal path parsing to the generator tool. The last path
+  could contain a newline, and CRLF continuations joined several inputs
+  into one name. Native and [exported](../crates/packaging/src/export/depfile_paths.cmake)
+  builds preserve spaces and handle both line endings.
+- **HIGH · Duplicate outputs.** Two [Qt sources](../tests/cli/desktop.rs)
+  wrote the same `view.moc`. Before the fix one compiled against the
+  other's class. Native builds now check primary and additional outputs
+  together with generated text files before launching built-in steps.

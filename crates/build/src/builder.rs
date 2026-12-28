@@ -616,7 +616,10 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
     if project.gsettings.is_some() {
         expected.insert(generated_share(opts).join(easypp_deps::gsettings::CACHE));
     }
-    if plan.components().any(|c| c.plan.uses(easypp_deps::qt::MOC)) {
+    if plan
+        .components()
+        .any(|c| c.plan.uses(easypp_deps::codegen::Tool::Moc))
+    {
         expected.insert(moc_predefines_path(opts));
     }
     for (src, _) in project.modules.standard_sources() {
