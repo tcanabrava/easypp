@@ -684,7 +684,7 @@ fn discover(
     discovery.expand_macros(scans.iter_mut().map(|(target, scan)| {
         let mut flags = Vec::new();
         if !scan.macro_sources.is_empty() {
-            let libraries = link_order(&scan.libs, &libs, &lib_order, true);
+            let libraries = link_order(&scan.libs, &libs, &lib_order, LinkMode::Probe).compile;
             let dependencies = libraries
                 .iter()
                 .flat_map(|name| libs[name].public_system().cloned())
@@ -722,8 +722,9 @@ fn discover(
         }
         let (mut deps, packages) = discovery.resolve(&target.entry, &target.name, build, scan)?;
         deps.extend(modules.libraries(&build.sources, None, |_, _| {})?);
-        build.libs = link_order(&deps, &libs, &lib_order, false);
-        build.compile_libs = link_order(&deps, &libs, &lib_order, true);
+        let links = link_order(&deps, &libs, &lib_order, LinkMode::Build);
+        build.libs = links.all;
+        build.compile_libs = links.compile;
         let own: Vec<_> = build
             .header_libraries
             .iter()
@@ -825,28 +826,36 @@ fn discover(
         };
     for name in &lib_order {
         let lib = &libs[name];
-        let closure = link_order(&lib.deps, &libs, &lib_order, false);
-        let visible = link_order(&lib.deps, &libs, &lib_order, true);
+        let mode = if !opts.shared && lib.private_libs().next().is_some() {
+            LinkMode::StaticPackage(&lib.visibility)
+        } else {
+            LinkMode::Build
+        };
+        let LinkOrder {
+            all,
+            compile,
+            hidden,
+        } = link_order(&lib.deps, &libs, &lib_order, mode);
         let compile_system = ordered_system(
             lib.build
                 .system
                 .iter()
-                .chain(visible.iter().flat_map(|name| libs[name].public_system())),
+                .chain(compile.iter().flat_map(|name| libs[name].public_system())),
         );
         let (private_link_flags, private_link_packages) = if opts.shared {
             Default::default()
         } else {
-            static_link_only(lib, &closure, &libs, &lib_order, &system)
+            static_link_only(lib, hidden, &system)
         };
         let abi = discovery
-            .abi_flags(&lib.build, &lib.build.system, &visible, &libs, &package_abi)
+            .abi_flags(&lib.build, &lib.build.system, &compile, &libs, &package_abi)
             .map_err(|e| format!("{name}: {e}"))?;
         let lib = libs.get_mut(name).unwrap();
         lib.abi_flags = abi;
         lib.private_link_flags = private_link_flags;
         lib.private_link_packages = private_link_packages;
-        lib.build.libs = closure;
-        lib.build.compile_libs = visible;
+        lib.build.libs = all;
+        lib.build.compile_libs = compile;
         lib.build.compile_system = compile_system;
         resolve_flags(&mut lib.build, &lib.dir, Some(name), &lib.abi_flags);
     }
@@ -1167,23 +1176,16 @@ pub fn test_names(root: &Path, opts: &Options, filter: &NameFilter) -> Result<Ve
 /// still propagate compiler flags, so flatten just the hidden link edges.
 fn static_link_only(
     lib: &Library,
-    closure: &[String],
-    libs: &BTreeMap<String, Library>,
-    order: &[String],
+    hidden: Vec<&Library>,
     system: &System,
 ) -> (Vec<String>, BTreeSet<String>) {
     let mut flags = Vec::new();
     let mut external: Vec<_> = lib.private_system().cloned().collect();
-    if lib.private_libs().next().is_some() {
-        let public = lib.public_libs().cloned().collect();
-        let exposed: HashSet<_> = link_order(&public, libs, order, true).into_iter().collect();
-        for name in closure.iter().filter(|name| !exposed.contains(*name)) {
-            let dep = &libs[name];
-            if dep.has_objects(false) {
-                flags.push(format!("-l{name}"));
-            }
-            external.extend(dep.build.system.iter().cloned());
+    for dep in hidden {
+        if dep.has_objects(false) {
+            flags.push(format!("-l{}", dep.name));
         }
+        external.extend(dep.build.system.iter().cloned());
     }
     flags.extend(
         system
@@ -1216,28 +1218,75 @@ fn system_dependencies_keep_first_use_across_distinct_providers() {
     );
 }
 
-/// All libraries reachable from `direct`, ordered dependents-first for the linker.
-fn link_order(
+enum LinkMode<'a> {
+    Probe,
+    Build,
+    StaticPackage(&'a Visibility),
+}
+
+#[derive(Default)]
+struct LinkOrder<'a> {
+    all: Vec<String>,
+    compile: Vec<String>,
+    hidden: Vec<&'a Library>,
+}
+
+/// Direct dependencies always participate in compilation. Beyond the first
+/// edge, crossing a private boundary only contributes to the final link.
+fn link_order<'a>(
     direct: &BTreeSet<String>,
-    libs: &BTreeMap<String, Library>,
+    libs: &'a BTreeMap<String, Library>,
     lib_order: &[String],
-    public_only: bool,
-) -> Vec<String> {
-    // In reverse build order each library is visited before its dependencies.
-    let mut needed: HashSet<_> = direct.iter().collect();
-    let mut order = Vec::new();
+    mode: LinkMode<'_>,
+) -> LinkOrder<'a> {
+    // When multiple paths converge, the strongest use wins.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Scope {
+        LinkOnly,
+        Compile,
+        Public,
+    }
+    let mut needed = HashMap::with_capacity(direct.len());
+    for name in direct {
+        let scope = match mode {
+            LinkMode::StaticPackage(v) if v.private_lib(name) => Scope::Compile,
+            _ => Scope::Public,
+        };
+        needed.insert(name, scope);
+    }
+    let mut links = LinkOrder::default();
+    // In reverse build order every incoming path is known before we emit a library.
     for name in lib_order.iter().rev() {
-        if needed.contains(name) {
-            let lib = &libs[name];
-            needed.extend(
-                lib.deps
-                    .iter()
-                    .filter(|dep| !public_only || !lib.visibility.private_lib(dep)),
-            );
-            order.push(name.clone());
+        if needed.is_empty() {
+            break;
+        }
+        let Some(scope) = needed.remove(name) else {
+            continue;
+        };
+        let lib = &libs[name];
+        if scope != Scope::LinkOnly {
+            links.compile.push(name.clone());
+        }
+        if !matches!(mode, LinkMode::Probe) {
+            links.all.push(name.clone());
+        }
+        if matches!(mode, LinkMode::StaticPackage(_)) && scope != Scope::Public {
+            links.hidden.push(lib);
+        }
+        for dep in &lib.deps {
+            let next = if lib.visibility.private_lib(dep) {
+                if matches!(mode, LinkMode::Probe) {
+                    continue;
+                }
+                Scope::LinkOnly
+            } else {
+                scope
+            };
+            let current = needed.entry(dep).or_insert(next);
+            *current = (*current).max(next);
         }
     }
-    order
+    links
 }
 
 /// Orders libraries so that dependencies come first; fails on cycles.

@@ -625,6 +625,68 @@ fn rejects_staging_destinations_that_escape_the_root() {
 }
 
 #[test]
+fn public_and_private_paths_to_one_library_keep_distinct_link_requirements() {
+    let p = Project::temporary("visibility-diamond");
+    // api reaches leaf publicly via front and privately via inner.
+    // Only inner uses back, so api needs it at static link time only.
+    p.write("src/libs/leaf/leaf.h", "int leaf(void);\n")
+        .write("src/libs/leaf/leaf.c", "int leaf(void) { return 20; }\n")
+        .write("src/libs/back/back.h", "int back(void);\n")
+        .write("src/libs/back/back.c", "int back(void) { return 2; }\n")
+        .write("src/libs/front/front.h", "#include <leaf/leaf.h>\nint front(void);\n")
+        .write("src/libs/front/front.c", "#include \"front.h\"\nint front(void) { return leaf(); }\n")
+        .write("src/libs/inner/inner.h", "#include <leaf/leaf.h>\nint inner(void);\n")
+        .write("src/libs/inner/inner.c", "#include \"inner.h\"\n#include <back/back.h>\nint inner(void) { return leaf() + back(); }\n")
+        .write("src/libs/api/api.h", "#include <front/front.h>\nint answer(void);\n")
+        .write("src/libs/api/api.c", "#include \"api.h\"\n#include <inner/inner.h>\nint answer(void) { return front() + inner(); }\n")
+        .write("src/bin/client.c", "#include <api/api.h>\nint main(void) { return answer() != 42; }\n");
+
+    for (linkage, dir, expected) in [
+        (
+            "static",
+            "build/release",
+            &["api", "inner", "back", "front", "leaf"][..],
+        ),
+        (
+            "shared",
+            "build/shared/release",
+            &["api", "front", "leaf"][..],
+        ),
+    ] {
+        p.ok(&["build", "--release", "--report", "--linkage", linkage]);
+        p.ok(&["run", "--release", "--linkage", linkage]);
+        let report = read_json(p.dir.join(dir).join("build-report.json"));
+        assert_eq!(
+            report["programs"][0]["project_libraries"],
+            serde_json::json!(expected)
+        );
+        if linkage == "shared" {
+            let api = report["libraries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|lib| lib["name"] == "api")
+                .unwrap();
+            assert_eq!(
+                api["project_libraries"],
+                serde_json::json!(["inner", "front", "leaf"])
+            );
+        }
+    }
+
+    let prefix = p.dir.join("prefix");
+    p.ok(&["install", "--release", "--prefix", prefix.to_str().unwrap()]);
+    let pc = fs::read_to_string(prefix.join("lib/pkgconfig/api.pc")).unwrap();
+    assert!(pc.lines().any(|line| line == "Requires: front"), "{pc}");
+    let libs = pc.lines().find(|line| line.starts_with("Libs:")).unwrap();
+    assert!(libs.contains("-linner") && libs.contains("-lback"), "{pc}");
+    assert!(
+        !libs.contains("-lleaf") && !libs.contains("-lfront"),
+        "{pc}"
+    );
+}
+
+#[test]
 fn visibility_keeps_private_flags_out_of_native_and_installed_clients() {
     if !["cmake", "ninja", "pkg-config", "ar"].into_iter().all(have) {
         return;
