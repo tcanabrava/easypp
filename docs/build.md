@@ -827,7 +827,9 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   clangd, VS Code and CLion look. `easypp watch` keeps it up to date while you
   edit: adding a file, a library or a system `#include` updates it within half
   a second, without building. In Qt projects it also runs moc, uic and rcc, so
-  a new `ui_form.h` exists as soon as `form.ui` is saved.
+  a new `ui_form.h` exists as soon as `form.ui` is saved. The watcher also
+  tracks generator inputs outside `src/`, including assets named in a Qt
+  resource manifest and files imported by SOAP schemas.
   Editing `.env` or the file selected with `--env` reloads the environment.
   Removing an override restores the project or shell value. If you save a
   file with an invalid assignment or misquoted flags, the watcher keeps

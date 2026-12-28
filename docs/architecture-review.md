@@ -423,3 +423,32 @@ macOS and Windows checks remain outstanding.
   wrote the same `view.moc`. Before the fix one compiled against the
   other's class. Native builds now check primary and additional outputs
   together with generated text files before launching built-in steps.
+
+### Export, installation and discovery after `fe1b9c0`
+
+- **HIGH · CMake literal checks** (`175bfa7`). Both the
+  [Flex](../tests/cli/grammar.rs) and [moc-only](../tests/cli/desktop.rs)
+  fixtures produced a CMake list from a single compiler argument containing
+  a semicolon. Export now checks compile rules for grammar and moc inputs
+  before writing files.
+- **MEDIUM · Generator inputs** (`c6fc01d`). [File enumeration](../crates/deps/src/codegen/generator.rs)
+  streams each primary path followed by its imports. CMake validation can
+  stop on a bad path without collecting later inputs of the same kind.
+- **MEDIUM · Published headers** (`c6fc01d`). [Installation](../crates/deps/src/codegen/inputs.rs)
+  checks the public directory once per generator and skips private outputs.
+  Protobuf and GDBus produce header paths on demand. A unit test checks
+  both ordinary and gRPC headers in declaration order.
+- **MEDIUM · Dependency ordering** (`8bfc16e`). [Discovery](../crates/build/src/project.rs)
+  resolves direct header companions once per executable. Libraries and
+  executables deduplicate borrowed dependencies by first use. Compile
+  and runtime lists still differ when a library has private dependencies.
+
+### Editor refresh after `8bfc16e`
+
+**HIGH · External generator inputs.** [Watch](../src/watch.rs) tracked
+external SOAP schemas explicitly. Editing a text file outside `src/`
+referenced through `../../../banner.txt` left the generated Qt resource
+unchanged. Watch now gets declared inputs from the [build plan](../crates/build/src/builder/plan.rs),
+including paths with parent components. It skips paths rooted in the build
+directory. The [regression](../tests/cli/desktop.rs) checks the generated
+C++ contents after editing only the asset.

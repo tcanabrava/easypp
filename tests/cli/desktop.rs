@@ -2,6 +2,28 @@ use super::support::*;
 
 #[test]
 #[ignore = "requires Qt 6 base development tools"]
+fn watch_regenerates_a_qt_resource_when_an_external_asset_changes() {
+    let project = Project::temporary("watch-qrc-input");
+    project
+        .write("src/bin/demo/main.cpp", "int main() {}\n")
+        .write(
+            "src/bin/demo/media.qrc",
+            r#"<RCC><qresource><file alias="banner">../../../banner.txt</file></qresource></RCC>"#,
+        )
+        .write("banner.txt", "first");
+    let mut watch = Watch::start(&project, Command::new(easypp()));
+    watch.until(|_| project.exists("compile_commands.json"));
+    let generated = project.dir.join("build/release/gen/bin/demo/qrc_media.cpp");
+    let before = fs::read(&generated).unwrap();
+    project.write("banner.txt", "second version");
+    watch.until(|log| {
+        log.matches("Generating rcc").count() >= 2
+            && fs::read(&generated).is_ok_and(|contents| !contents.is_empty() && contents != before)
+    });
+}
+
+#[test]
+#[ignore = "requires Qt 6 base development tools"]
 fn cmake_checks_definitions_from_a_moc_only_library() {
     let project = Project::temporary("qt-moc-definitions");
     project

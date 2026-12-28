@@ -273,6 +273,24 @@ impl<'a> BuildPlan<'a> {
             .chain(self.project.targets().map(|target| self.program(target)))
     }
 
+    /// Generator inputs that the editor's recursive src scan can miss.
+    /// Keep the original paths so the watcher sees symlink changes and
+    /// missing files. A manifest can reach outside src through `..`.
+    pub fn external_generator_inputs(&self) -> impl Iterator<Item = &Path> {
+        self.components()
+            .flat_map(|component| &component.plan.steps)
+            .flat_map(|step| &step.inputs)
+            .map(PathBuf::as_path)
+            .filter(|path| {
+                let relative = path.strip_prefix(&self.project.root).unwrap_or(path);
+                !relative.starts_with(BUILD_DIR)
+                    && (!relative.starts_with("src")
+                        || relative
+                            .components()
+                            .any(|c| c == std::path::Component::ParentDir))
+            })
+    }
+
     /// Generate framework sources and compile module providers for editor tools.
     pub fn generate(&self) -> Result<(), String> {
         let (project, opts) = (self.project, self.opts);

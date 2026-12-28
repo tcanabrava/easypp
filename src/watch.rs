@@ -12,7 +12,6 @@
 
 use easypp_build::{builder, project};
 use easypp_core::{layout::walk_all, options::Options, process, project_config, ui};
-use easypp_deps::codegen::Generator;
 use easypp_deps::dependency::{self, sources};
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -138,15 +137,8 @@ fn regenerate(
         project::Generation::Watch(inputs),
     )?;
     inputs.extend(project.response_files(opts, project.targets()).into_keys());
-    for schemas in project.codegen_inputs().map(|inputs| &inputs.soap) {
-        inputs.extend(
-            Generator::files(schemas)
-                .filter(|path| !path.starts_with("src"))
-                .map(Path::to_owned),
-        );
-    }
-    // Generated files go to build/, outside src/, so this cannot retrigger us.
     let plan = builder::BuildPlan::new(&project, opts);
+    inputs.extend(plan.external_generator_inputs().map(Path::to_owned));
     if let Err(e) = plan.generate() {
         ui::error(&e);
     }
