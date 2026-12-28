@@ -42,8 +42,8 @@ pub trait Input {
     fn path(&self) -> &Path;
 
     /// Other project files the generator reads.
-    fn imports(&self) -> Vec<&Path> {
-        Vec::new()
+    fn imports(&self) -> impl Iterator<Item = &Path> {
+        std::iter::empty()
     }
 
     fn tools(&self) -> impl Iterator<Item = Tool> {
@@ -55,8 +55,8 @@ pub trait Input {
     }
 
     /// Published headers inside [`Input::PUBLIC_DIR`].
-    fn headers(&self) -> Vec<PathBuf> {
-        Vec::new()
+    fn headers(&self) -> impl Iterator<Item = PathBuf> {
+        std::iter::empty()
     }
 
     fn label(&self) -> String {
@@ -68,7 +68,7 @@ pub trait Input {
 /// All inputs of one kind in a component. Unused without files.
 pub trait Generator {
     fn is_empty(&self) -> bool;
-    fn files(&self) -> Vec<&Path>;
+    fn files(&self) -> Box<dyn Iterator<Item = &Path> + '_>;
     /// Each required tool and the input to name if it is missing.
     fn needs(&self) -> Box<dyn Iterator<Item = Need<'_>> + '_>;
     fn packages(&self) -> Box<dyn Iterator<Item = (Package, &Path)> + '_>;
@@ -79,8 +79,8 @@ pub trait Generator {
         None
     }
 
-    fn headers(&self) -> Vec<PathBuf> {
-        Vec::new()
+    fn headers(&self) -> Box<dyn Iterator<Item = PathBuf> + '_> {
+        Box::new(std::iter::empty())
     }
 }
 
@@ -89,10 +89,11 @@ impl<T: Input> Generator for Vec<T> {
         Vec::is_empty(self)
     }
 
-    fn files(&self) -> Vec<&Path> {
-        self.iter()
-            .flat_map(|input| std::iter::once(input.path()).chain(input.imports()))
-            .collect()
+    fn files(&self) -> Box<dyn Iterator<Item = &Path> + '_> {
+        Box::new(
+            self.iter()
+                .flat_map(|input| std::iter::once(input.path()).chain(input.imports())),
+        )
     }
 
     fn needs(&self) -> Box<dyn Iterator<Item = Need<'_>> + '_> {
@@ -126,8 +127,8 @@ impl<T: Input> Generator for Vec<T> {
         T::PUBLIC_DIR
     }
 
-    fn headers(&self) -> Vec<PathBuf> {
-        self.iter().flat_map(Input::headers).collect()
+    fn headers(&self) -> Box<dyn Iterator<Item = PathBuf> + '_> {
+        Box::new(self.iter().flat_map(Input::headers))
     }
 }
 
@@ -189,12 +190,12 @@ mod tests {
             &self.0
         }
 
-        fn imports(&self) -> Vec<&Path> {
-            vec![&self.1]
+        fn imports(&self) -> impl Iterator<Item = &Path> {
+            std::iter::once(self.1.as_path())
         }
 
-        fn headers(&self) -> Vec<PathBuf> {
-            vec![self.0.with_extension("pb.h")]
+        fn headers(&self) -> impl Iterator<Item = PathBuf> {
+            std::iter::once(self.0.with_extension("pb.h"))
         }
     }
 
@@ -216,12 +217,12 @@ mod tests {
 
         let schemas = vec![Schema("m.proto".into(), "other.proto".into())];
         assert_eq!(
-            schemas.files(),
+            schemas.files().collect::<Vec<_>>(),
             [Path::new("m.proto"), Path::new("other.proto")]
         );
         assert!(schemas.produces(Role::Source));
         assert_eq!(schemas.summary(), ["protoc m.proto"]);
         assert_eq!(schemas.public_dir(), Some("protobuf"));
-        assert_eq!(schemas.headers(), [Path::new("m.pb.h")]);
+        assert_eq!(schemas.headers().collect::<Vec<_>>(), [Path::new("m.pb.h")]);
     }
 }

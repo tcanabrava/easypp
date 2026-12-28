@@ -184,10 +184,9 @@ impl Inputs {
 
     /// Generated headers to publish, paired with their path inside the library's include directory.
     pub fn install_headers(&self) -> impl Iterator<Item = (&'static str, PathBuf)> {
-        self.generators().flat_map(|generator| {
-            let headers = generator.headers().into_iter();
-            headers.filter_map(|header| Some((generator.public_dir()?, header)))
-        })
+        self.generators()
+            .filter_map(|generator| Some((generator.public_dir()?, generator)))
+            .flat_map(|(dir, generator)| generator.headers().map(move |header| (dir, header)))
     }
 
     /// Include flags the component's own sources compile with.
@@ -286,6 +285,12 @@ mod tests {
         assert!(inputs.uses(Tool::GrpcCppPlugin));
         assert!(!inputs.uses(Tool::ProtocGenC));
         assert!(!inputs.uses_qt());
+        assert_eq!(inputs.files().collect::<Vec<_>>(), files);
+        assert_eq!(
+            inputs.install_headers().collect::<Vec<_>>(),
+            ["message.pb.h", "service.pb.h", "service.grpc.pb.h"]
+                .map(|name| (protobuf::OUTPUT_DIR, PathBuf::from(name)))
+        );
         let needs: Vec<_> = inputs.needs().collect();
         assert_eq!(
             needs,

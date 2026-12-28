@@ -100,8 +100,8 @@ impl Generator for QtFiles {
         self.inputs().next().is_none()
     }
 
-    fn files(&self) -> Vec<&Path> {
-        self.inputs().collect()
+    fn files(&self) -> Box<dyn Iterator<Item = &Path> + '_> {
+        Box::new(self.inputs())
     }
 
     fn needs(&self) -> Box<dyn Iterator<Item = Need<'_>> + '_> {

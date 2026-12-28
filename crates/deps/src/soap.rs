@@ -326,8 +326,8 @@ impl codegen::Input for Input {
         &self.wsdl
     }
 
-    fn imports(&self) -> Vec<&Path> {
-        self.imports.iter().map(PathBuf::as_path).collect()
+    fn imports(&self) -> impl Iterator<Item = &Path> {
+        self.imports.iter().map(PathBuf::as_path)
     }
 
     fn tools(&self) -> impl Iterator<Item = Tool> {
@@ -351,12 +351,8 @@ impl codegen::Input for Input {
         }
     }
 
-    fn headers(&self) -> Vec<PathBuf> {
-        self.backend
-            .headers()
-            .into_iter()
-            .map(PathBuf::from)
-            .collect()
+    fn headers(&self) -> impl Iterator<Item = PathBuf> {
+        self.backend.headers().into_iter().map(PathBuf::from)
     }
 
     fn label(&self) -> String {

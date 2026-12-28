@@ -141,7 +141,6 @@ fn regenerate(
     for schemas in project.codegen_inputs().map(|inputs| &inputs.soap) {
         inputs.extend(
             Generator::files(schemas)
-                .into_iter()
                 .filter(|path| !path.starts_with("src"))
                 .map(Path::to_owned),
         );

@@ -57,8 +57,8 @@ impl Input for DbusInput {
         &self.path
     }
 
-    fn headers(&self) -> Vec<PathBuf> {
-        vec![self.header().into()]
+    fn headers(&self) -> impl Iterator<Item = PathBuf> {
+        std::iter::once(self.header().into())
     }
 }
 

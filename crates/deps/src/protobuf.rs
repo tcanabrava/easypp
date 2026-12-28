@@ -122,11 +122,10 @@ impl codegen::Input for Input {
         self.packages
     }
 
-    fn headers(&self) -> Vec<PathBuf> {
+    fn headers(&self) -> impl Iterator<Item = PathBuf> {
         std::iter::once(self.backend.header())
             .chain(self.grpc.then_some("grpc.pb.h"))
             .map(|extension| self.relative.with_extension(extension))
-            .collect()
     }
 }
 

@@ -140,13 +140,9 @@ impl codegen::Input for Input {
         &self.xml
     }
 
-    fn imports(&self) -> Vec<&Path> {
+    fn imports(&self) -> impl Iterator<Item = &Path> {
         let parent = self.adaptor.iter().map(|adaptor| &adaptor.header);
-        self.types
-            .iter()
-            .chain(parent)
-            .map(PathBuf::as_path)
-            .collect()
+        self.types.iter().chain(parent).map(PathBuf::as_path)
     }
 }
 
