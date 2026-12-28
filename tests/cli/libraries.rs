@@ -70,6 +70,32 @@ fn configured_include_root_resolves_the_owning_library() {
     p.ok(&["run", "--release"]);
 }
 
+#[test]
+fn shared_header_follows_each_sources_include_path() {
+    let p = Project::temporary("source-include-paths");
+    p.write(
+        "easypp.conf",
+        "[[compile]]\npath = 'src/bin/demo/a.c'\nflags = ['-Ileft']\n\
+         [[compile]]\npath = 'src/bin/demo/b.c'\nflags = ['-Iright']\n",
+    )
+    .write("src/bin/demo/shared.h", "#include <bridge.h>\n")
+    .write("left/bridge.h", "#include <one/value.h>\n")
+    .write("right/bridge.h", "#include <two/value.h>\n")
+    .write("src/libs/one/value.h", "int one(void);\n")
+    .write("src/libs/one/value.c", "int one(void) { return 1; }\n")
+    .write("src/libs/two/value.h", "int two(void);\n")
+    .write("src/libs/two/value.c", "int two(void) { return 2; }\n")
+    .write(
+        "src/bin/demo/a.c",
+        "#include \"shared.h\"\nint b(void);\nint main(void) { return one() + b() != 3; }\n",
+    )
+    .write(
+        "src/bin/demo/b.c",
+        "#include \"shared.h\"\nint b(void) { return two(); }\n",
+    );
+    p.ok(&["run", "--release"]);
+}
+
 /// The compiler searches the folders of a compile rule first, so discovery must
 /// not match their headers with an installed package that has the same names.
 #[test]

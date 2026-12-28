@@ -16,12 +16,25 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 pub(super) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
 const PRIVATE_CONFIG: &str = "config.h";
+
+#[derive(Default)]
+pub(super) struct RuleIncludes<'a>(HashMap<&'a Path, Rc<[PathBuf]>>);
+
+impl RuleIncludes<'_> {
+    pub(super) fn for_source(&self, source: &Path) -> &[PathBuf] {
+        self.0.get(source).map_or(&[], AsRef::as_ref)
+    }
+}
+
+// The same header can resolve an include differently in two translation units.
+type ScopedFile<'a> = (PathBuf, &'a [PathBuf]);
 
 impl Discovery<'_> {
     /// Finds the header the same way the compiler will: next to the including
@@ -73,19 +86,20 @@ impl Discovery<'_> {
             .and_then(|candidate| fs::canonicalize(candidate).ok())
     }
 
-    /// Include roots that `[[compile]]` rules add for a component's sources.
-    pub(super) fn rule_includes(&self, entry: &Path) -> Vec<PathBuf> {
-        let mut dirs = Vec::new();
+    /// Expand each distinct rule argument list once, keeping the roots in
+    /// compiler order for the source that selected them.
+    pub(super) fn rule_includes(&self, entry: &Path) -> RuleIncludes<'_> {
+        let mut dirs = RuleIncludes::default();
         if self.config.compile.is_empty() {
             return dirs;
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashMap::new();
         for source in &self.inventory[entry] {
             let options: Vec<_> = self
                 .generated
                 .compile_options(&self.config.compile, source)
                 .collect();
-            if options.is_empty() || seen.contains(&options) {
+            if options.is_empty() {
                 continue;
             }
             // Discovery precedes the generator plan. Include the rules that
@@ -100,12 +114,12 @@ impl Discovery<'_> {
             {
                 continue;
             }
-            let flags: Vec<_> = options.iter().copied().cloned().collect();
-            seen.insert(options);
-            for dir in toolchain::include_dirs(&flags) {
-                if !dirs.contains(&dir) {
-                    dirs.push(dir);
-                }
+            let roots = seen.entry(options).or_insert_with_key(|options| {
+                let flags: Vec<_> = options.iter().copied().cloned().collect();
+                Rc::<[PathBuf]>::from(toolchain::include_dirs(&flags))
+            });
+            if !roots.is_empty() {
+                dirs.0.insert(source, roots.clone());
             }
         }
         dirs
@@ -152,13 +166,15 @@ impl Discovery<'_> {
 
     /// Check reachable library headers for macro includes without expanding
     /// the conventional library edges that the regular scan collects.
-    fn has_macro_include(
+    fn has_macro_include<'a>(
         &self,
-        mut headers: Vec<PathBuf>,
-        visited: &mut HashSet<PathBuf>,
-        rule_dirs: &[PathBuf],
+        mut headers: Vec<ScopedFile<'a>>,
+        visited: &mut HashSet<ScopedFile<'a>>,
     ) -> bool {
-        while let Some(header) = headers.pop() {
+        while let Some((header, rule_dirs)) = headers.pop() {
+            if !visited.insert((header.clone(), rule_dirs)) {
+                continue;
+            }
             for token in self.file_includes(&header) {
                 if token == MACRO_INCLUDE {
                     return true;
@@ -169,9 +185,8 @@ impl Discovery<'_> {
                 let (include, search_here) = include_target(&token);
                 if let Some(next) =
                     self.resolve_include(&header, include, search_here, None, rule_dirs)
-                    && visited.insert(next.clone())
                 {
-                    headers.push(next);
+                    headers.push((next, rule_dirs));
                 }
             }
         }
@@ -292,17 +307,32 @@ impl Discovery<'_> {
         let check_header = build.and(self.check_header);
         let files = &self.inventory[entry];
         let generated = self.generated.include_dir(entry);
-        let rule_dirs = self.rule_includes(entry);
+        let rules = self.rule_includes(entry);
         let mut scan = Scan::default();
-        let mut visited: HashSet<PathBuf> = HashSet::new();
-        let mut work: Vec<PathBuf> = files.iter().map(|f| canonical(f)).collect();
-        visited.extend(work.iter().cloned());
-        // The component's own files, to report which of them need moc.
-        let own: HashMap<PathBuf, &PathBuf> = work.iter().cloned().zip(files).collect();
+        let mut visited = HashSet::new();
+        let mut work = Vec::new();
+        let mut standalone = BTreeMap::new();
+        let mut own = HashMap::new();
+        for source in files {
+            let path = canonical(source);
+            own.insert(path.clone(), source);
+            let dirs = rules.for_source(source);
+            // Follow headers with their includer's flags first. Also scan
+            // unreferenced headers, which may be part of a public interface.
+            if !rules.0.is_empty() && dirs.is_empty() && has_header_extension(source) {
+                standalone.insert(path, dirs);
+            } else {
+                work.push((path, dirs));
+            }
+        }
         let mut macro_include = false;
         let mut library_headers = Vec::new();
 
-        while let Some(file) = work.pop() {
+        while let Some((file, rule_dirs)) = work.pop().or_else(|| standalone.pop_last()) {
+            if !visited.insert((file.clone(), rule_dirs)) {
+                continue;
+            }
+            standalone.remove(&file);
             let source = own.get(&file).map_or(file.as_path(), |p| p.as_path());
             if is_markdown(source) {
                 continue;
@@ -342,7 +372,7 @@ impl Discovery<'_> {
                     continue;
                 }
                 let found = self
-                    .resolve_include(&file, include, search_here, generated, &rule_dirs)
+                    .resolve_include(&file, include, search_here, generated, rule_dirs)
                     .or_else(|| {
                         let (dir, header) =
                             self.component_header(entry, &file, source, include, search_here)?;
@@ -441,31 +471,27 @@ impl Discovery<'_> {
                                 scan.visibility.conservative = true;
                             }
                         }
-                        if build.is_some() && visited.insert(header.clone()) {
-                            library_headers.push(header);
+                        if own.contains_key(&header) {
+                            work.push((header, rule_dirs));
+                        } else if build.is_some() {
+                            library_headers.push((header, rule_dirs));
                         }
                     }
-                    None => {
-                        if visited.insert(header.clone()) {
-                            work.push(header);
-                        }
-                    }
+                    None => work.push((header, rule_dirs)),
                 }
             }
         }
         if let Some(build) = build
-            && (macro_include || self.has_macro_include(library_headers, &mut visited, &rule_dirs))
+            && (macro_include || self.has_macro_include(library_headers, &mut visited))
         {
             for src in &build.sources {
-                if matches!(Lang::of(src), Some(Lang::C | Lang::Cpp)) {
-                    let path = canonical(src);
-                    if self.has_macro_include(
-                        vec![path.clone()],
-                        &mut HashSet::from([path]),
-                        &rule_dirs,
-                    ) {
-                        scan.macro_sources.push(src.clone());
-                    }
+                if matches!(Lang::of(src), Some(Lang::C | Lang::Cpp))
+                    && self.has_macro_include(
+                        vec![(canonical(src), rules.for_source(src))],
+                        &mut HashSet::new(),
+                    )
+                {
+                    scan.macro_sources.push(src.clone());
                 }
             }
         }

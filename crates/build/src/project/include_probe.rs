@@ -81,18 +81,19 @@ impl Discovery<'_> {
         }
         let mut units = Vec::new();
         for (entry, files) in &self.inventory {
-            let include_dirs: Vec<_> = std::iter::once(PathBuf::from(LIBS_DIR))
+            let rules = self.rule_includes(entry);
+            let common = std::iter::once(PathBuf::from(LIBS_DIR))
                 .chain(self.generated.include_dir(entry).map(Path::to_owned))
                 .chain(self.generated_root.map(Path::to_owned))
-                .chain(self.configured_includes.iter().cloned())
-                .chain(self.rule_includes(entry))
-                .chain(self.system_includes.iter().cloned())
-                .collect();
-            units.extend(files.iter().map(|path| inactive::Unit {
-                path: path.clone(),
-                component: entry.clone(),
-                include_dirs: include_dirs.clone(),
-            }));
+                .chain(self.configured_includes.iter().cloned());
+            for path in files {
+                let extra = rules.for_source(path).iter().chain(self.system_includes);
+                units.push(inactive::Unit {
+                    path: path.clone(),
+                    component: entry.clone(),
+                    include_dirs: common.clone().chain(extra.cloned()).collect(),
+                });
+            }
         }
         inactive::headers(&units, self.opts, wanted, |unit, headers| {
             let packages = headers
