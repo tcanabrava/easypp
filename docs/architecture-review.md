@@ -452,3 +452,28 @@ unchanged. Watch now gets declared inputs from the [build plan](../crates/build/
 including paths with parent components. It skips paths rooted in the build
 directory. The [regression](../tests/cli/desktop.rs) checks the generated
 C++ contents after editing only the asset.
+
+### Linux verification through `61832fc`
+
+The thirteen findings after `93e4b43` address compiler options, generator
+execution, export, discovery and editor refresh. HPC and package generation
+remain supported. The shared parser and new validation increased the total
+slightly. Both measurements exclude the top-level `tests/` directory.
+
+| Scope in `src/` and `crates/` | `93e4b43` | `61832fc` | Change |
+| --- | ---: | ---: | ---: |
+| Production Rust, token counter | 40,040 | 40,061 | +21 |
+| Embedded Rust tests, token counter | 5,904 | 5,999 | +95 |
+| All tracked files, physical lines including comments and blanks | 52,507 | 52,635 | +128 |
+
+Formatting, release Clippy with warnings denied and all 223 release
+workspace unit tests passed. The combined release CLI run started before
+the final watcher change and reported 201 passes, including all 11 HPC
+and six package tests. All eight watcher tests passed separately on the
+updated code. The beginner walkthrough, seven native host tests on stable
+Rust and the installed student and Conan smoke checks also passed.
+
+LeakSanitizer required running the affected fixtures outside the sandbox.
+KD SOAP used `kdwsdl2cpp-qt6`. Missing `wsdl2h` limited gSOAP coverage.
+The full integration suite and native macOS and Windows runs remain
+unverified.
