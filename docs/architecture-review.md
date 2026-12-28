@@ -8,13 +8,13 @@ The [original checklist](#work-in-priority-order) is complete. Resume at
 
 ## Phase two. Structural simplification
 
-**Resume here — 1b, dependencies and visibility.** Start in
-[`discover`](../crates/build/src/project.rs). It calls `link_order` separately
-for full and compile-visible dependencies of targets and libraries. Trace both
-on a graph with both public and private paths to the same dependency.
-Compare them with the public-only starting set in `static_link_only`
-before deciding which work can be shared. Check the [link order and cycle
-tests](../tests/cli/libraries.rs) and [installed consumers](../tests/cli/install.rs).
+**Resume here — 1c, build preparation.** Start with the two calls to
+[`abi_flags`](../crates/build/src/project/abi.rs) and the [`resolve_flags`
+closure](../crates/build/src/project.rs). Trace a private SDK across a
+library and its executable under both linkages. Compare the compile, ABI and
+link inputs when [switching SDKs](../tests/cli/reports.rs) without cleaning.
+Check why static QML libraries need link flags for metatypes and Linux GTK
+executables need exported symbols in the [desktop tests](../tests/cli/desktop.rs).
 
 The baseline at `13dafe2` has 40,175 production Rust lines, 5,999 embedded test
 lines and 52,769 physical lines under `src/` and `crates/`. Exclude the
@@ -44,7 +44,7 @@ Change focus only for a blocking defect or a change in maintainer direction.
 - [x] **1a. Inventory.** Separate target enumeration from building the
   inventory. Check selection order, filters, duplicate names, exclusions,
   grammar inputs and declared generator outputs in previews and builds.
-- [ ] **1b. Dependencies and visibility.** Trace library and executable
+- [x] **1b. Dependencies and visibility.** Trace library and executable
   resolution in `discover`. Review repeated graph walks in `link_order`
   and `static_link_only`. Preserve private edges, stable link order, cycle
   diagnostics and test runners that supply `main`.
@@ -85,6 +85,35 @@ stable native host tests and installed student and Conan checks passed.
 The CLI selection included all 14 build selection, 11 HPC and six package
 tests. The complete integration suite and native Windows and macOS checks
 were not run.
+
+**1b · MEDIUM · Repeated dependency walks** (`3dfbc08`).
+[`link_order`](../crates/build/src/project.rs) now walks the build order once
+per resolved target or library. Previously it walked twice, with a third
+pass for static libraries with direct private dependencies. A public path
+wins when two paths reach the same library. A direct private dependency
+remains available to compile its owner. The static package uses the hidden
+dependencies from that walk. Macro probes still need an earlier pass because
+the final dependencies are unknown. Cycle checks remain in `topo_order`.
+
+The [mixed visibility test](../tests/cli/install.rs) passed before and after.
+It checks static and shared link order, runs both clients and verifies the
+installed static pkg-config metadata. A one-off comparison extracted both
+versions of `link_order` and enumerated all 59,049 graphs for four libraries
+and one consumer in a fixed build order. Each possible edge was absent,
+public or private. Full, compile, probe and hidden lists matched in order.
+For the static consumer the walks inspected 231,220 build order positions
+across these graphs, down from 661,932. This counts iterations only.
+Production Rust grew by 45 lines to 40,224 for explicit visibility states
+and results. Embedded tests stayed at 5,999 and physical lines in scope
+grew by 49 to 52,825.
+
+On Linux, formatting, release Clippy with warnings denied, all 223 workspace
+unit tests and 207 selected release CLI tests passed, including 11 HPC and
+six package tests. Both [visibility matrices](../paper/eval/visibility/README.md)
+passed with 30 successful builds and 12 expected rejections per backend.
+The beginner walkthrough, seven stable native host tests and installed
+student and Conan checks passed. The full integration suite and native
+Windows and macOS checks were not run.
 
 ## Scope
 
