@@ -8,12 +8,15 @@ The [original checklist](#work-in-priority-order) is complete. Resume at
 
 ## Phase two. Structural simplification
 
-**Resume here — 1a, project inventory.** Compare the work done by
-`test --list` and named debug selection with full discovery. Both previews
-currently build a complete target and a temporary file inventory to get a
-name. Keep one selection policy and measure what previews can skip.
+**Resume here — 1b, dependencies and visibility.** Start in
+[`discover`](../crates/build/src/project.rs). It calls `link_order` separately
+for full and compile-visible dependencies of targets and libraries. Trace both
+on a graph with both public and private paths to the same dependency.
+Compare them with the public-only starting set in `static_link_only`
+before deciding which work can be shared. Check the [link order and cycle
+tests](../tests/cli/libraries.rs) and [installed consumers](../tests/cli/install.rs).
 
-Start at `13dafe2` with 40,175 production Rust lines, 5,999 embedded test
+The baseline at `13dafe2` has 40,175 production Rust lines, 5,999 embedded test
 lines and 52,769 physical lines under `src/` and `crates/`. Exclude the
 top-level `tests/` directory. Preserve HPC, package generation and platform
 support. During the 1.0 freeze keep changes local and compatible. Record
@@ -38,7 +41,7 @@ Change focus only for a blocking defect or a change in maintainer direction.
 
 ### 1. Project discovery
 
-- [ ] **1a. Inventory.** Separate target enumeration from building the
+- [x] **1a. Inventory.** Separate target enumeration from building the
   inventory. Check selection order, filters, duplicate names, exclusions,
   grammar inputs and declared generator outputs in previews and builds.
 - [ ] **1b. Dependencies and visibility.** Trace library and executable
@@ -56,6 +59,32 @@ are necessary. A file split alone does not close an item. Record the
 commit, before and after measurements, regression coverage, checks run
 and limitations. Update the resume point with the next concrete action.
 Keep the [Linux verification history](#local-verification-on-linux) below.
+
+### Phase two results
+
+**1a · MEDIUM · Target previews** (`d766378`). [Discovery](../crates/build/src/project.rs)
+used to retain full targets and a temporary inventory for `test --list`
+and named debug selection. Both now keep names after the same validation
+used by builds. Only the build constructs targets and retains the files.
+Previews still enumerate the files in each selected component. The
+[new test](../tests/cli/build_selection.rs) passed before and after the
+change. It checks grammar-only entries and exclusions that prevent a
+duplicate name.
+
+On Linux, `src/tests/case0000` through `case2999` were directory symlinks
+to one fixture with `main.cpp` and 20 headers. Both release binaries printed
+the same 3,000 names in order. Across five measured `easypp test --list`
+runs per binary after warm-up, median peak resident memory from `wait4`
+fell from 21,564 KiB to 10,440 KiB. This measures a large listing only.
+Production Rust grew by four lines to 40,179. Embedded tests stayed at
+5,999 and physical lines in scope grew by seven to 52,776.
+
+Formatting, release Clippy with warnings denied, all 223 workspace unit
+tests, 133 selected release CLI tests, the beginner walkthrough, seven
+stable native host tests and installed student and Conan checks passed.
+The CLI selection included all 14 build selection, 11 HPC and six package
+tests. The complete integration suite and native Windows and macOS checks
+were not run.
 
 ## Scope
 
