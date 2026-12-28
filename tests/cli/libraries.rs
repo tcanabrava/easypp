@@ -94,6 +94,13 @@ fn shared_header_follows_each_sources_include_path() {
         "#include \"shared.h\"\nint b(void) { return two(); }\n",
     );
     p.ok(&["run", "--release"]);
+
+    // Only the second search path now requires a compiler probe.
+    p.write(
+        "right/bridge.h",
+        "#define VALUE_HEADER <two/value.h>\n#include VALUE_HEADER\n",
+    );
+    p.ok(&["run", "--release"]);
 }
 
 /// The compiler searches the folders of a compile rule first, so discovery must
