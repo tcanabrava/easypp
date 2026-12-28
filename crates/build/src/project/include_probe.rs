@@ -5,7 +5,7 @@ use super::{
     includes::{Scan, canonical, record},
     shared_export_symbol,
 };
-use crate::builder;
+use crate::{builder, cache::CompilePaths};
 use easypp_core::source::{CUDA_RUNTIME_HEADERS, Lang, include_target};
 use easypp_core::{
     depfile, generated, inactive, layout::LIBS_DIR, options::Options, parallel, process, ui,
@@ -304,8 +304,8 @@ impl Discovery<'_> {
         for (index, request) in requests.iter().enumerate() {
             let src = request.source.as_path();
             let args = &request.args;
-            let roots = crate::cache::include_dirs(args, None);
-            let key = cache.as_mut().map(|cache| cache.key(args, &roots));
+            let paths = CompilePaths::for_command(args, None);
+            let key = cache.as_mut().map(|cache| cache.key(args, &paths));
             if let Some(entry) = cache.as_ref().and_then(|cache| cache.entries.get(src))
                 && Some(entry.key) == key
                 && entry.inputs.iter().all(|input| {
@@ -314,7 +314,7 @@ impl Discovery<'_> {
                         .or_insert_with(|| Input::read(&input.path));
                     actual.as_ref() == Some(input)
                 })
-                && !entry.search_changed(&roots, &self.index.borrow(), &mut directories)
+                && !entry.search_changed(&paths.roots, &self.index.borrow(), &mut directories)
             {
                 headers[index].extend(entry.inputs.iter().map(|input| input.resolved.clone()));
             } else {
@@ -506,19 +506,19 @@ impl ProbeCache {
         }
     }
 
-    fn key(&mut self, args: &[String], roots: &[PathBuf]) -> u64 {
+    fn key(&mut self, args: &[String], paths: &CompilePaths) -> u64 {
         let mut key = DefaultHasher::new();
         self.context.hash(&mut key);
         args.hash(&mut key);
         easypp_core::toolchain::response_files(args).hash(&mut key);
-        if let Some(stamp) = crate::cache::forced_include_stamp(args, roots) {
+        if let Some(stamp) = paths.forced_stamp() {
             stamp.hash(&mut key);
         }
         self.toolchains
             .entry(args[0].clone())
             .or_insert_with(|| process::program_identity(&args[0]))
             .hash(&mut key);
-        for path in roots {
+        for path in &paths.roots {
             self.directories
                 .entry(path.clone())
                 .or_insert_with_key(|path| process::file_stamp(Some(path)))

@@ -1,6 +1,7 @@
 //! A record of a successful user-space build for comparing build environments.
 
 use crate::{
+    cache::CompilePaths,
     cuda,
     project::{BuildInputs, Kind, Project, Target},
 };
@@ -11,7 +12,7 @@ use easypp_deps::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -238,21 +239,10 @@ pub fn write(
 /// Keep the report's search root, sysroot, forced header order. Read
 /// response files only once for all three groups.
 fn compile_paths(args: &[String]) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    let mut sysroots = Vec::new();
-    let mut forced = Vec::new();
-    for (kind, path) in toolchain::compile_args(&toolchain::expanded_compile_flags(args)) {
-        if kind.is_directory() {
-            paths.push(PathBuf::from(path));
-        } else if kind == toolchain::Flag::Sysroot && !path.is_empty() {
-            sysroots.push(PathBuf::from(path));
-        } else if kind.is_forced() {
-            forced.push(PathBuf::from(path));
-        }
-    }
-    paths.extend(sysroots);
-    paths.extend(forced);
-    paths
+    let mut paths = CompilePaths::parse(args);
+    paths.roots.extend(paths.sysroots);
+    paths.roots.extend(paths.forced);
+    paths.roots
 }
 
 #[test]
@@ -274,11 +264,7 @@ fn report_groups_compile_paths_without_reinterpreting_operands() {
 
 fn link_paths(args: &[String]) -> Vec<PathBuf> {
     let mut paths = system::reported_link_dirs(args);
-    paths.extend(
-        toolchain::compile_args(&toolchain::expanded_compile_flags(args))
-            .filter(|(kind, path)| *kind == toolchain::Flag::Sysroot && !path.is_empty())
-            .map(|(_, path)| PathBuf::from(path)),
-    );
+    paths.extend(CompilePaths::parse(args).sysroots);
     paths
 }
 
@@ -310,8 +296,14 @@ fn search_paths(project: &Project, opts: &Options, targets: &[&Target]) -> Searc
     for build in project.selected_inputs(targets.iter().copied()) {
         dirs.extend(compile_paths(&build.cflags));
         dirs.extend(link_paths(&build.link_flags));
+        // The search paths depend on the language and flags, not the filename.
+        let mut seen = HashSet::new();
         for (source, lang) in build.compile_inputs() {
-            let mut flags = project.compile_options(source).cloned().collect::<Vec<_>>();
+            let options: Vec<_> = project.compile_options(source).collect();
+            if !seen.insert((lang, options.clone())) {
+                continue;
+            }
+            let mut flags: Vec<_> = options.into_iter().cloned().collect();
             dirs.extend(compile_paths(&flags));
             // A forced include and its search root can come from different
             // layers, for example CFLAGS and a per-source compile rule.
@@ -322,8 +314,7 @@ fn search_paths(project: &Project, opts: &Options, targets: &[&Target]) -> Searc
                 &build.cflags,
             );
             args.append(&mut flags);
-            let roots = crate::cache::include_dirs(&args, Some(lang));
-            dirs.extend(crate::cache::forced_include_paths(&args, &roots));
+            dirs.extend(CompilePaths::for_command(&args, Some(lang)).forced_paths());
         }
     }
     // Keep first-use order. Sorting absolute paths can reorder entries when

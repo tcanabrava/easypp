@@ -40,59 +40,77 @@ pub(crate) fn hash_scan_context(snapshot: &Snapshot, key: &mut impl std::hash::H
     environment.hash(key);
 }
 
-/// Forced headers are looked up in the working directory first. If absent,
-/// track candidates under the search roots too, including symlinks below them.
-pub(crate) fn forced_include_paths(args: &[String], roots: &[PathBuf]) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    let expanded = toolchain::expanded_compile_flags(args);
-    for (_, file) in toolchain::compile_args(&expanded).filter(|(kind, _)| kind.is_forced()) {
-        let file = PathBuf::from(file);
-        let search = file.is_relative() && !file.is_file();
-        paths.push(file.clone());
-        if search {
-            paths.extend(roots.iter().map(|root| root.join(&file)));
-        }
-    }
-    paths
+/// Keep the three kinds of paths from one expansion of a compiler command.
+#[derive(Default)]
+pub(crate) struct CompilePaths {
+    pub roots: Vec<PathBuf>,
+    pub sysroots: Vec<PathBuf>,
+    pub forced: Vec<PathBuf>,
 }
 
-pub(crate) fn forced_include_stamp(args: &[String], roots: &[PathBuf]) -> Option<u64> {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let paths = forced_include_paths(args, roots);
-    if paths.is_empty() {
-        return None;
-    }
-    let mut hash = DefaultHasher::new();
-    for path in paths {
-        path.canonicalize().ok().hash(&mut hash);
-    }
-    Some(hash.finish())
-}
-
-/// Track directories that can start providing a header absent from the depfile.
-/// For header probes without a known source language, check both sets of paths.
-pub(crate) fn include_dirs(args: &[String], lang: Option<Lang>) -> Vec<PathBuf> {
-    let mut dirs: Vec<_> = toolchain::compile_args(&toolchain::expanded_compile_flags(args))
-        .filter(|(kind, _)| kind.is_directory())
-        .map(|(_, dir)| PathBuf::from(dir))
-        .collect();
-    let variables: &[&str] = match lang {
-        Some(Lang::C) => &["CPATH", "C_INCLUDE_PATH"],
-        Some(Lang::Cpp) => &["CPATH", "CPLUS_INCLUDE_PATH"],
-        _ => &["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"],
-    };
-    for key in variables {
-        if let Some(paths) = std::env::var_os(key).filter(|paths| !paths.is_empty()) {
-            dirs.extend(std::env::split_paths(&paths).map(|path| {
-                if path.as_os_str().is_empty() {
-                    PathBuf::from(".")
-                } else {
-                    path
-                }
-            }));
+impl CompilePaths {
+    pub fn parse(args: &[String]) -> Self {
+        let mut paths = Self::default();
+        for (kind, path) in toolchain::compile_args(&toolchain::expanded_compile_flags(args)) {
+            if kind.is_directory() {
+                paths.roots.push(path.into());
+            } else if kind == toolchain::Flag::Sysroot && !path.is_empty() {
+                paths.sysroots.push(path.into());
+            } else if kind.is_forced() {
+                paths.forced.push(path.into());
+            }
         }
+        paths
     }
-    dirs
+
+    /// Header probes without a known source language check both sets of paths.
+    pub fn for_command(args: &[String], lang: Option<Lang>) -> Self {
+        let mut paths = Self::parse(args);
+        let variables: &[&str] = match lang {
+            Some(Lang::C) => &["CPATH", "C_INCLUDE_PATH"],
+            Some(Lang::Cpp) => &["CPATH", "CPLUS_INCLUDE_PATH"],
+            _ => &["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"],
+        };
+        for key in variables {
+            if let Some(value) = std::env::var_os(key).filter(|paths| !paths.is_empty()) {
+                paths
+                    .roots
+                    .extend(std::env::split_paths(&value).map(|path| {
+                        if path.as_os_str().is_empty() {
+                            PathBuf::from(".")
+                        } else {
+                            path
+                        }
+                    }));
+            }
+        }
+        paths
+    }
+
+    /// A relative forced header is looked up in the working directory first.
+    /// Track candidates below the search roots only when it is absent there.
+    pub fn forced_paths(&self) -> impl Iterator<Item = PathBuf> {
+        self.forced.iter().flat_map(|file| {
+            let roots = if file.is_relative() && !file.is_file() {
+                self.roots.as_slice()
+            } else {
+                &[]
+            };
+            std::iter::once(file.clone()).chain(roots.iter().map(move |root| root.join(file)))
+        })
+    }
+
+    pub fn forced_stamp(&self) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if self.forced.is_empty() {
+            return None;
+        }
+        let mut hash = DefaultHasher::new();
+        for path in self.forced_paths() {
+            path.canonicalize().ok().hash(&mut hash);
+        }
+        Some(hash.finish())
+    }
 }
 
 /// Search paths can be absent or dangling. Keep their observations separate

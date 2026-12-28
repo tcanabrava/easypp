@@ -1418,14 +1418,15 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
         .map(|arg| arg.as_ref().to_string_lossy().into_owned())
         .collect();
     let tree = build_tree();
-    let roots = crate::cache::include_dirs(&args, None);
-    if let Some(hash) = crate::cache::forced_include_stamp(&args, &roots) {
+    let paths = crate::cache::CompilePaths::for_command(&args, None);
+    if let Some(hash) = paths.forced_stamp() {
         stamp.push_str(&format!("\nforced-includes={hash:016x}"));
     }
     let mut missing = Vec::new();
     let mut shared = Vec::new();
     let mut local = Vec::new();
-    for dir in roots
+    for dir in paths
+        .roots
         .iter()
         .filter(|dir| !in_build_tree(dir, tree.as_deref()))
     {
@@ -1677,7 +1678,7 @@ impl<'a> Freshness<'a> {
         // Quoted includes also search the including file's own directory.
         let project = self.project;
         let lang = inputs.first().and_then(|path| Lang::of(path));
-        let roots = crate::cache::include_dirs(cmd, lang);
+        let roots = crate::cache::CompilePaths::for_command(cmd, lang).roots;
         // An earlier search root can start shadowing a depfile input.
         // Ignore missing roots, which the compiler also skips.
         let existing = roots

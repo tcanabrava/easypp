@@ -523,7 +523,9 @@ fn scan_fingerprint(
     }
     let include_dirs: BTreeSet<_> = entries
         .iter()
-        .flat_map(|entry| crate::cache::include_dirs(&entry.arguments, Some(Lang::Cpp)))
+        .flat_map(|entry| {
+            crate::cache::CompilePaths::for_command(&entry.arguments, Some(Lang::Cpp)).roots
+        })
         .collect();
     let mut additional_trees = BTreeSet::new();
     for dir in include_dirs.iter().chain(&system.include_dirs) {
