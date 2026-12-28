@@ -526,3 +526,36 @@ walkthrough, seven stable native host tests and installed student and
 Conan smoke checks passed. KD SOAP used `kdwsdl2cpp-qt6`. The gSOAP
 fixture skipped generation because `wsdl2h` was missing. The full
 integration suite and native Windows and macOS runs remain unverified.
+
+### Compiler search order after `97486d0`
+
+- **HIGH · Generated source flags** (`509a4ea`). A Flex scanner and a Qt
+  slot compiled against a different header from the one selected during
+  discovery. The [build plan](../crates/build/src/builder/plan.rs) had
+  copied scoped options into component flags, ahead of environment flags.
+  Each [compile unit](../crates/build/src/builder/compile.rs) now carries
+  the path that selects its rules. Generated and handwritten sources apply
+  those rules at the same point. The [Flex](../tests/cli/grammar.rs) and
+  [Qt](../tests/cli/desktop.rs) tests put an error in the lower-priority header.
+- **HIGH · Missing libraries** (`98c3910`). In a mixed C and C++ program,
+  both files compiled but neither library linked. [Discovery](../crates/build/src/project/includes.rs)
+  now follows the applicable driver and language options through shared
+  headers. [Two tests](../tests/cli/libraries.rs) cover separate C and C++
+  search paths, response files and a driver path ahead of `src/libs`.
+- **MEDIUM · Unnecessary module loads** (`98c3910`). The
+  [HPC scan](../crates/deps/src/requirements.rs) loaded `io/Archive/1`
+  with archive support disabled when only `CXXFLAGS` located the header.
+  Both scans now use the [toolchain's include directories](../crates/core/src/toolchain.rs).
+  The [Lmod fixture](../tests/cli/hpc.rs) checks disabled and enabled builds.
+
+Through `98c3910`, production Rust grew from 40,105 to 40,175 lines (+70).
+Embedded tests stayed at 5,999. Physical lines in `src/` and `crates/`
+grew from 52,695 to 52,769 (+74). The 32-source check above still measured
+97 response-file opens without a report and 100 with one.
+
+Linux checks passed for formatting, release Clippy, all 223 workspace
+unit tests, 255 selected release CLI tests, the beginner walkthrough,
+seven stable native host tests and both installed smoke tests. The CLI
+selection included all 11 HPC and six package tests. Missing `wsdl2h`
+limited gSOAP coverage. The complete integration suite and native Windows
+and macOS runs remain unverified.
