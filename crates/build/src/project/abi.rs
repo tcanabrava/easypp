@@ -1,9 +1,8 @@
 //! ABI options have to agree even when the SDK that supplied them is private.
-use super::{Discovery, Library};
+use super::{BuildInputs, Discovery, Library};
 use easypp_core::{source::Lang, toolchain};
 use easypp_deps::system::{SysDep, System};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
 // Undefining the macro delegates the ABI choice to the local libstdc++ headers.
 // Check for conflicts, but do not undefine a downstream client's macro.
@@ -134,7 +133,7 @@ impl Requirements {
 impl Discovery<'_> {
     pub(super) fn abi_flags(
         &self,
-        sources: &[PathBuf],
+        build: &BuildInputs,
         deps: &[SysDep],
         libraries: &[String],
         libs: &BTreeMap<String, Library>,
@@ -162,7 +161,7 @@ impl Discovery<'_> {
             return Ok(Vec::new());
         }
         for lang in [Lang::C, Lang::Cpp] {
-            if !sources.iter().any(|src| Lang::of(src) == Some(lang)) {
+            if !build.compile_inputs().any(|(_, language)| language == lang) {
                 continue;
             }
             abi.check_overrides(
@@ -173,7 +172,7 @@ impl Discovery<'_> {
                 abi.check_overrides(toolchain::compile_flags(lang), "environment")?;
             }
         }
-        for source in sources {
+        for (source, _) in build.compile_inputs() {
             abi.check_overrides(
                 self.generated.compile_options(&self.config.compile, source),
                 &source.display().to_string(),

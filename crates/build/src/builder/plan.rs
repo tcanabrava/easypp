@@ -11,6 +11,7 @@ use easypp_core::{
     generated,
     layout::{BUILD_DIR, ExecutableSelection},
     options::Options,
+    source::Lang,
     toolchain,
 };
 use easypp_deps::{
@@ -473,7 +474,7 @@ fn write_database(
 /// The step that records the compiler's predefined macros for moc.
 pub(super) fn moc_predefines(opts: &Options) -> CodegenStep {
     let output = moc_predefines_path(opts);
-    let mut cmd = source_flags(opts, Path::new("predefines.cpp"), &[], &["-fPIC".into()]);
+    let mut cmd = source_flags(opts, CompileClass::plain(Lang::Cpp), &[], &["-fPIC".into()]);
     // The build runner supplies an empty stdin. Ask the same compiler as
     // the library so moc sees its platform and C++ feature macros.
     cmd.extend(["-dM", "-E", "-x", "c++", "-", "-o"].map(String::from));

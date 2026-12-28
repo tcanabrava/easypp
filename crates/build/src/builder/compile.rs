@@ -263,7 +263,7 @@ pub fn generated_c_flags(src: &Path) -> &'static [&'static str] {
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub(super) struct CompileClass {
+pub(crate) struct CompileClass {
     lang: Lang,
     unrecognized: bool,
     third_party: bool,
@@ -273,7 +273,19 @@ pub(super) struct CompileClass {
 }
 
 impl CompileClass {
-    pub(super) fn of(src: &Path, generated_dir: &Path) -> Self {
+    /// A language-only invocation has no source-specific warning or dialect rules.
+    pub(crate) fn plain(lang: Lang) -> Self {
+        Self {
+            lang,
+            unrecognized: false,
+            third_party: false,
+            grammar: false,
+            c_flags: &[],
+            generated_binding: false,
+        }
+    }
+
+    pub(crate) fn of(src: &Path, generated_dir: &Path) -> Self {
         let lang = Lang::of(src).expect("only sources are compiled");
         use easypp_deps::{glib, protobuf, soap};
         let generated = src.strip_prefix(generated_dir).ok();
@@ -360,17 +372,11 @@ pub(super) fn compile_flags(
 
 pub(crate) fn source_flags(
     opts: &Options,
-    src: &Path,
+    class: CompileClass,
     system_includes: &[PathBuf],
     system_cflags: &[String],
 ) -> Vec<String> {
-    source_class_flags(
-        opts,
-        CompileClass::of(src, &opts.dir().join("gen")),
-        system_includes,
-        system_cflags,
-        false,
-    )
+    source_class_flags(opts, class, system_includes, system_cflags, false)
 }
 
 fn source_class_flags(

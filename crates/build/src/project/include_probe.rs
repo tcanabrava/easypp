@@ -48,7 +48,8 @@ impl Discovery<'_> {
     }
 
     pub(super) fn source_flags(&self, src: &Path, flags: &[String]) -> Vec<String> {
-        let mut args = builder::source_flags(self.opts, src, self.system_includes, flags);
+        let class = builder::CompileClass::of(src, &self.opts.dir().join("gen"));
+        let mut args = builder::source_flags(self.opts, class, self.system_includes, flags);
         args.extend(
             self.generated
                 .compile_options(&self.config.compile, src)
@@ -153,15 +154,15 @@ impl Discovery<'_> {
             let c_only = files.iter().any(|f| Lang::of(f) == Some(Lang::C))
                 && !files.iter().any(|f| Lang::of(f) == Some(Lang::Cpp));
             for header in scan.consumer_headers.keys() {
-                let (sample, language) =
-                    if c_only && header.extension().is_some_and(|ext| ext == "h") {
-                        ("client.c", "c-header")
-                    } else {
-                        ("client.cpp", "c++-header")
-                    };
+                let (lang, language) = if c_only && header.extension().is_some_and(|ext| ext == "h")
+                {
+                    (Lang::C, "c-header")
+                } else {
+                    (Lang::Cpp, "c++-header")
+                };
                 let mut args = builder::source_flags(
                     self.opts,
-                    Path::new(sample),
+                    builder::CompileClass::plain(lang),
                     self.system_includes,
                     &flags,
                 );

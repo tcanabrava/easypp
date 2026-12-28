@@ -2,6 +2,42 @@ use super::support::*;
 
 #[test]
 #[ignore = "requires Qt 6 base development tools"]
+fn watch_and_frozen_build_follow_a_moc_headers_response_file() {
+    let project = Project::temporary("moc-response");
+    project
+        .write("src/libs/demo/demo.hpp", "#pragma once\n#include <QObject>\nclass Demo : public QObject {\n    Q_OBJECT\n#ifdef EXTRA\nQ_SIGNALS:\n    void extraSignal();\n#endif\n};\n")
+        .write("easypp.conf", "[[compile]]\npath = 'src/libs/demo/demo.hpp'\nflags = ['@moc.rsp']\n")
+        .write("moc.rsp", "-DEXTRA\n");
+    project.ok(&["build", "--release", "--report"]);
+    let generated = project.dir.join("build/release/gen/libs/demo/moc_demo.cpp");
+    assert!(
+        fs::read_to_string(&generated)
+            .unwrap()
+            .contains("extraSignal")
+    );
+    project.write("moc.rsp", "-UEXTRA\n");
+    let message = project.fails(&[
+        "build",
+        "--release",
+        "--frozen",
+        "build/release/build-report.json",
+    ]);
+    assert!(
+        message.contains("response_files") && !message.contains("Generating"),
+        "{message}"
+    );
+    let mut watch = Watch::start(&project, Command::new(easypp()));
+    let has_signal = |expected| {
+        fs::read_to_string(&generated)
+            .is_ok_and(|s| s.contains("extraSignal") == expected && s.contains("staticMetaObject"))
+    };
+    watch.until(|_| has_signal(false));
+    project.write("moc.rsp", "-DEXTRA\n");
+    watch.until(|_| has_signal(true));
+}
+
+#[test]
+#[ignore = "requires Qt 6 base development tools"]
 fn watch_regenerates_a_qt_resource_when_an_external_asset_changes() {
     let project = Project::temporary("watch-qrc-input");
     project

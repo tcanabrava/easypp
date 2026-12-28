@@ -98,6 +98,21 @@ pub struct BuildInputs {
 }
 
 impl BuildInputs {
+    /// Paths that select compile rules, paired with the language of their output.
+    /// A source with an inline moc include already occurs in `sources`.
+    pub fn compile_inputs(&self) -> impl Iterator<Item = (&Path, Lang)> {
+        self.sources
+            .iter()
+            .map(|src| (src.as_path(), Lang::of(src).expect("translation unit")))
+            .chain(self.codegen.qt.moc_headers().map(|path| (path, Lang::Cpp)))
+            .chain(
+                self.codegen
+                    .grammar
+                    .iter()
+                    .map(|g| (g.path.as_path(), g.lang)),
+            )
+    }
+
     pub fn linked_libs(&self, shared: bool) -> &[String] {
         if shared {
             &self.compile_libs
@@ -292,19 +307,15 @@ impl Project {
                     .flat_map(|lang| toolchain::driver(opts, lang).args()),
             )
         };
-        let components = self
-            .libs
-            .values()
-            .map(|lib| &lib.build)
-            .chain(targets.into_iter().map(|t| &t.build));
-        responses.extend(toolchain::response_files(components.flat_map(|build| {
-            build.cflags.iter().chain(&build.link_flags).chain(
-                build
-                    .sources
-                    .iter()
-                    .flat_map(|src| self.compile_options(src)),
-            )
-        })));
+        responses.extend(toolchain::response_files(
+            self.selected_inputs(targets).flat_map(|build| {
+                build.cflags.iter().chain(&build.link_flags).chain(
+                    build
+                        .compile_inputs()
+                        .flat_map(|(src, _)| self.compile_options(src)),
+                )
+            }),
+        ));
         responses
     }
 
@@ -332,11 +343,18 @@ impl Project {
         self.bins.iter().chain(&self.tests)
     }
 
-    pub fn build_inputs(&self) -> impl Iterator<Item = &BuildInputs> {
+    pub(crate) fn selected_inputs<'a>(
+        &'a self,
+        targets: impl IntoIterator<Item = &'a Target>,
+    ) -> impl Iterator<Item = &'a BuildInputs> {
         self.libs
             .values()
             .map(|lib| &lib.build)
-            .chain(self.targets().map(|t| &t.build))
+            .chain(targets.into_iter().map(|target| &target.build))
+    }
+
+    pub fn build_inputs(&self) -> impl Iterator<Item = &BuildInputs> {
+        self.selected_inputs(self.targets())
     }
 
     pub fn codegen_inputs(&self) -> impl Iterator<Item = &codegen::Inputs> {
@@ -828,13 +846,7 @@ fn discover(
             static_link_only(lib, &closure, &libs, &lib_order, &system)
         };
         let abi = discovery
-            .abi_flags(
-                &lib.build.sources,
-                &lib.build.system,
-                &visible,
-                &libs,
-                &package_abi,
-            )
+            .abi_flags(&lib.build, &lib.build.system, &visible, &libs, &package_abi)
             .map_err(|e| format!("{name}: {e}"))?;
         let lib = libs.get_mut(name).unwrap();
         lib.abi_flags = abi;
@@ -848,7 +860,7 @@ fn discover(
     for target in bins.iter_mut().chain(&mut tests) {
         let abi = discovery
             .abi_flags(
-                &target.build.sources,
+                &target.build,
                 &target.build.compile_system,
                 &target.build.compile_libs,
                 &libs,

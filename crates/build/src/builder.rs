@@ -13,8 +13,8 @@ mod library_identity;
 mod plan;
 mod shared;
 
-pub(crate) use self::compile::source_flags;
 pub use self::compile::{C_STD, CPP_STD, NO_FUNCTION_CHECK, WARNINGS, generated_c_flags};
+pub(crate) use self::compile::{CompileClass, source_flags};
 use self::compile::{CompileMode, compile_units, header_unit};
 pub use self::library_identity::{MachOPaths, runtime_dlls};
 pub use self::plan::{BuildPlan, COMPILE_DB, FirmwareCommands, qml_typeinfo_path};

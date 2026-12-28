@@ -1,6 +1,88 @@
 use super::support::*;
 
 #[test]
+fn frozen_build_checks_the_grammar_rule_and_its_response_files() {
+    use std::os::unix::fs::symlink;
+    if !have("flex") {
+        return;
+    }
+    let project = Project::temporary("grammar-report");
+    let config = |extra: &str| {
+        format!(
+            "[[compile]]\npath = 'src/bin/demo/lexer.l'\nflags = ['@flags.rsp', '-Icurrent'{extra}]\n"
+        )
+    };
+    project
+        .write(
+            "src/bin/demo/lexer.l",
+            "%option noyywrap\n%%\n. ;\n%%\nint main(void) { return CHOICE; }\n",
+        )
+        .write("easypp.conf", &config(""))
+        .write("flags.rsp", "@nested.rsp\n")
+        .write("nested.rsp", "-DCHOICE=1\n")
+        .write("first/sdk.h", "")
+        .write("second/sdk.h", "");
+    let link = project.dir.join("current");
+    symlink("first", &link).unwrap();
+    project.ok(&["build", "--release", "--report"]);
+    let frozen = [
+        "build",
+        "--release",
+        "--frozen",
+        "build/release/build-report.json",
+    ];
+    project.ok(&frozen);
+    let rejected = |field: &str| {
+        let message = project.fails(&frozen);
+        assert!(
+            message.contains(field) && !message.contains("Compiling"),
+            "{message}"
+        );
+    };
+    project.write("nested.rsp", "-DCHOICE=2\n");
+    rejected("response_files");
+    project.write("nested.rsp", "-DCHOICE=1\n");
+    fs::remove_file(&link).unwrap();
+    symlink("second", &link).unwrap();
+    rejected("redirected_search_paths");
+    fs::remove_file(&link).unwrap();
+    symlink("first", &link).unwrap();
+    project.write("easypp.conf", &config(", '-DEXTRA'"));
+    rejected("source_compile_flags");
+}
+
+#[test]
+fn generated_parser_cannot_override_the_package_abi() {
+    if !have("flex") || !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("grammar-abi");
+    p.write("src/bin/demo/use.c", "#include <choicesdk/codec.h>\n")
+        .write("src/bin/demo/lexer.l", "%option noyywrap\n%%\n. ;\n%%\nint main(void) { return 0; }\n")
+        .write("sdk/include/choicesdk/codec.h", "int sdk(void);\n")
+        .write("sdk/pc/choicesdk.pc", "Name: choicesdk\nDescription: enum ABI\nVersion: 1\nCflags: -I${pcfiledir}/../include -fshort-enums\n")
+        .write("easypp.conf", "[[compile]]\npath = 'src/bin/demo/lexer.l'\nflags = ['@flags.rsp']\n")
+        .write("flags.rsp", "-fno-short-enums\n");
+    let out = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env("PKG_CONFIG_PATH", p.dir.join("sdk/pc"))
+        .args(["build", "--release"])
+        .output()
+        .unwrap();
+    let message = text(&out);
+    assert!(!out.status.success(), "{message}");
+    for expected in [
+        "incompatible ABI settings",
+        "choicesdk",
+        "lexer.l",
+        "-fno-short-enums",
+    ] {
+        assert!(message.contains(expected), "{message}");
+    }
+    assert!(!message.contains("Compiling"), "{message}");
+}
+
+#[test]
 fn export_checks_compile_rules_on_grammar_inputs_before_writing_files() {
     if !have("flex") {
         return;

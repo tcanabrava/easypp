@@ -116,10 +116,8 @@ pub fn check(
         && cuda.architecture().is_none()
         && cuda::contains_sources(
             project
-                .libs
-                .values()
-                .flat_map(|lib| &lib.build.sources)
-                .chain(targets.iter().flat_map(|target| &target.build.sources)),
+                .selected_inputs(targets.iter().copied())
+                .flat_map(|build| &build.sources),
         )
     {
         return Err("frozen build: select the recorded CUDA architecture with `easypp cuda-arch` before building".into());
@@ -309,30 +307,23 @@ fn search_paths(project: &Project, opts: &Options, targets: &[&Target]) -> Searc
     if opts.cross.is_none() {
         dirs.extend(link_paths(toolchain::link_flags()));
     }
-    let components = project
-        .libs
-        .values()
-        .map(|lib| &lib.build)
-        .chain(targets.iter().map(|target| &target.build));
-    for build in components {
+    for build in project.selected_inputs(targets.iter().copied()) {
         dirs.extend(compile_paths(&build.cflags));
         dirs.extend(link_paths(&build.link_flags));
-        for source in &build.sources {
+        for (source, lang) in build.compile_inputs() {
             let mut flags = project.compile_options(source).cloned().collect::<Vec<_>>();
             dirs.extend(compile_paths(&flags));
             // A forced include and its search root can come from different
             // layers, for example CFLAGS and a per-source compile rule.
-            if let Some(lang) = Lang::of(source) {
-                let mut args = crate::builder::source_flags(
-                    opts,
-                    source,
-                    &project.system_includes,
-                    &build.cflags,
-                );
-                args.append(&mut flags);
-                let roots = crate::cache::include_dirs(&args, Some(lang));
-                dirs.extend(crate::cache::forced_include_paths(&args, &roots));
-            }
+            let mut args = crate::builder::source_flags(
+                opts,
+                crate::builder::CompileClass::plain(lang),
+                &project.system_includes,
+                &build.cflags,
+            );
+            args.append(&mut flags);
+            let roots = crate::cache::include_dirs(&args, Some(lang));
+            dirs.extend(crate::cache::forced_include_paths(&args, &roots));
         }
     }
     // Keep first-use order. Sorting absolute paths can reorder entries when
@@ -374,7 +365,7 @@ pub fn snapshot(
             "compile_flags": build.cflags,
             "link_flags": build.link_flags,
         });
-        for source in &build.sources {
+        for (source, _) in build.compile_inputs() {
             let options: Vec<_> = project.compile_options(source).collect();
             if !options.is_empty() {
                 entry["source_compile_flags"][source.to_string_lossy().as_ref()] = json!(options);
@@ -390,10 +381,8 @@ pub fn snapshot(
             .collect()
     };
     let dependencies: BTreeSet<_> = project
-        .libs
-        .values()
-        .flat_map(|library| &library.build.system)
-        .chain(targets.iter().flat_map(|target| &target.build.system))
+        .selected_inputs(targets.iter().copied())
+        .flat_map(|build| &build.system)
         .collect();
     let modules = std::env::var("LOADEDMODULES").unwrap_or_default();
     let environment: BTreeMap<_, _> = toolchain::ENVIRONMENT_VARIABLES
