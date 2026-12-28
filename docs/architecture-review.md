@@ -397,3 +397,13 @@ walkthrough, seven native host tests and both installed smoke tests passed
 on Linux. The targeted release CLI run reported 74 passes. Missing
 `wsdl2h` limited gSOAP coverage. The full integration suite and native
 macOS and Windows checks remain outstanding.
+
+### Compiler options after `93e4b43`
+
+| Finding | Evidence and change |
+| --- | --- |
+| MEDIUM · Header discovery and cache | Separate scanners could count the filename in `--include -Ifile` as a directory. [Core](../crates/core/src/toolchain.rs) consumes operands once. Discovery keeps ordinary include directories and the [cache](../crates/build/src/cache.rs) also tracks system and framework paths. |
+| MEDIUM · Frozen reports | [Reports](../crates/build/src/report.rs) expanded response files three times and could report a forced filename as a sysroot. One pass keeps the previous order of the three path groups. |
+| MEDIUM · ABI checks | [ABI selection](../crates/build/src/project/abi.rs) could interpret a directory named `-fshort-enums` as an ABI setting. Only standalone options and macro definitions participate now. |
+| HIGH · CMake rule paths | [Export](../crates/packaging/src/export.rs) left relative paths in long options and joined forced includes relative to the build directory. The [fixture](../tests/cli/editor_tools.rs) failed to find `extra/macros.h` before the fix. |
+| HIGH · Qt preprocessing | [moc](../crates/deps/src/qt.rs) emitted a signal C++ had excluded with `--undefine-macro`. The [fixture](../tests/cli/desktop.rs) also edits a nested header. AUTOMOC derives common definitions directly from parsed arguments. |

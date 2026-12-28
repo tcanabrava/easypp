@@ -671,7 +671,9 @@ fn cmake_export_resolves_relative_paths_in_compile_rules() {
         "easypp.conf",
         r#"[[compile]]
 path = "src/bin"
-flags = ["-Iextra/joined", "-I", "extra/split", "-isystem", "extra/system", "-iquote./extra/quote", "-include", "extra/forced.h", "-include", "limit.h", "-DNAME=\"src/bin\""]
+flags = ["-Iextra/joined", "-I", "extra/split", "-isystem", "extra/system", "-iquote./extra/quote", "-include", "extra/forced.h", "-include", "limit.h",
+         "--include-directory=extra/long", "--include-directory-after", "extra/after",
+         "-includeextra/joined.h", "--include=extra/long.h", "--imacros", "extra/macros.h", "-DNAME=\"src/bin\""]
 "#,
     )
     .write("extra/joined/joined.h", "#define JOINED 1\n")
@@ -679,10 +681,15 @@ flags = ["-Iextra/joined", "-I", "extra/split", "-isystem", "extra/system", "-iq
     .write("extra/split/split.h", "#define SPLIT 2\n")
     .write("extra/system/system.h", "#define SYSTEM 4\n")
     .write("extra/quote/quote.h", "#define QUOTE 8\n")
+    .write("extra/long/longdir.h", "#define LONGDIR 64\n")
+    .write("extra/after/after.h", "#define AFTER 128\n")
+    .write("extra/joined.h", "#define JOINED_HEADER 256\n")
+    .write("extra/long.h", "#define LONG_HEADER 512\n")
+    .write("extra/macros.h", "#define MACROS 1024\n")
     .write("extra/forced.h", "#define FORCED 32\n")
     .write(
         "src/bin/sum.c",
-        "#include <joined.h>\n#include <split.h>\n#include <system.h>\n#include \"quote.h\"\n#include <string.h>\nint main(void) { return JOINED + SPLIT + SYSTEM + QUOTE + LIMIT + FORCED != 63 || strcmp(NAME, \"src/bin\") != 0; }\n",
+        "#include <joined.h>\n#include <split.h>\n#include <system.h>\n#include \"quote.h\"\n#include <longdir.h>\n#include <after.h>\n#include <string.h>\nint main(void) { return JOINED + SPLIT + SYSTEM + QUOTE + LIMIT + FORCED + LONGDIR + AFTER + JOINED_HEADER + LONG_HEADER + MACROS != 2047 || strcmp(NAME, \"src/bin\") != 0; }\n",
     );
     p.ok(&["run"]);
     if !have("cmake") {

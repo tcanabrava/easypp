@@ -251,32 +251,88 @@ pub fn preprocessor_include_dirs() -> Vec<std::path::PathBuf> {
     include_dirs(&flags[0])
 }
 
-/// The `-I` directories among compiler flags.
-pub fn include_dirs(flags: &[String]) -> Vec<std::path::PathBuf> {
-    let flags = expanded_compile_flags(flags);
-    let mut args = flags.iter().peekable();
-    let mut directories = Vec::new();
-    while let Some(flag) = args.next() {
-        // Clang and GCC also accept --include-directory as a spelling of -I.
-        let path = match flag.split_once('=') {
-            Some(("--include-directory", path)) => Some(path),
-            _ if flag == "--include-directory" => Some(""),
-            _ => flag.strip_prefix("-I"),
-        };
-        if let Some(path) = path {
-            let path = if path.is_empty() {
-                args.next_if(|next| !next.starts_with('-'))
-                    .map(String::as_str)
-            } else {
-                Some(path)
-            };
-            directories.extend(
-                path.filter(|path| !path.is_empty())
-                    .map(std::path::PathBuf::from),
-            );
-        }
+/// Preprocessor options used by discovery, build stamps, moc and CMake.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Flag {
+    Include,
+    Search,
+    Framework,
+    Header,
+    Macros,
+    Sysroot,
+    Define,
+    Undefine,
+    Other,
+}
+
+impl Flag {
+    pub fn is_directory(self) -> bool {
+        matches!(self, Self::Include | Self::Search | Self::Framework)
     }
-    directories
+
+    pub fn is_forced(self) -> bool {
+        matches!(self, Self::Header | Self::Macros)
+    }
+
+    /// The value is absent when the option takes the next argument.
+    pub fn parse(arg: &str) -> Option<(Self, Option<&str>)> {
+        if arg.starts_with("--") {
+            let (name, value) = arg
+                .split_once('=')
+                .map_or((arg, None), |(n, v)| (n, Some(v)));
+            let kind = match name {
+                "--include-directory" => Self::Include,
+                "--include-directory-after" => Self::Search,
+                "--include" => Self::Header,
+                "--imacros" => Self::Macros,
+                "--sysroot" => Self::Sysroot,
+                "--define-macro" => Self::Define,
+                "--undefine-macro" => Self::Undefine,
+                _ => return None,
+            };
+            return Some((kind, value));
+        }
+        if matches!(arg, "-include-pch" | "-include-pth") {
+            return None;
+        }
+        [
+            ("-I", Self::Include),
+            ("-isystem", Self::Search),
+            ("-iquote", Self::Search),
+            ("-idirafter", Self::Search),
+            ("-F", Self::Framework),
+            ("-include", Self::Header),
+            ("-imacros", Self::Macros),
+            ("-isysroot", Self::Sysroot),
+            ("-D", Self::Define),
+            ("-U", Self::Undefine),
+        ]
+        .into_iter()
+        .find_map(|(prefix, kind)| {
+            let value = arg.strip_prefix(prefix)?;
+            Some((kind, (!value.is_empty()).then_some(value)))
+        })
+    }
+}
+
+/// Read expanded options in order, consuming split values only once.
+pub fn compile_args(flags: &[String]) -> impl Iterator<Item = (Flag, &str)> {
+    let mut args = flags.iter().map(String::as_str);
+    std::iter::from_fn(move || {
+        let arg = args.next()?;
+        match Flag::parse(arg) {
+            Some((kind, value)) => Some((kind, value.or_else(|| args.next())?)),
+            None => Some((Flag::Other, arg)),
+        }
+    })
+}
+
+/// The `-I` directories among compiler flags.
+pub fn include_dirs(flags: &[String]) -> Vec<PathBuf> {
+    compile_args(&expanded_compile_flags(flags))
+        .filter(|(kind, path)| *kind == Flag::Include && !path.is_empty())
+        .map(|(_, path)| PathBuf::from(path))
+        .collect()
 }
 
 pub fn link_flags() -> &'static [String] {
@@ -550,6 +606,27 @@ pub fn environment_identity() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_only_uses_include_directories_and_consumes_operands_once() {
+        let args = [
+            "--include",
+            "-Ifile",
+            "-isystem/sys",
+            "-I",
+            "inc",
+            "--include-directory=dir",
+            "--include-directory-after",
+            "late",
+            "-include-pch",
+            "foo.pch",
+            "-I",
+        ]
+        .map(str::to_owned);
+        assert_eq!(include_dirs(&args), ["inc", "dir"].map(PathBuf::from));
+        assert_eq!(compile_args(&args).next(), Some((Flag::Header, "-Ifile")));
+        assert_eq!(Flag::parse("-include-pch"), None);
+    }
 
     #[test]
     fn the_compiler_command_selects_the_platform() {

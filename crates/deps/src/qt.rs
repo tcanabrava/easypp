@@ -783,21 +783,16 @@ pub fn component_identifier(gen_dir: &Path) -> String {
 
 /// The preprocessor flags among `compile_flags`, in the spelling moc accepts.
 pub fn moc_flags(compile_flags: &[String]) -> Vec<String> {
+    use easypp_core::toolchain::{Flag, compile_args};
     let mut out = Vec::new();
-    let mut it = compile_flags.iter();
-    while let Some(flag) = it.next() {
-        match flag.as_str() {
-            "-isystem" => out.extend(it.next().map(|dir| format!("-I{dir}"))),
-            "-I" | "-D" | "-U" => out.extend(it.next().map(|value| format!("{flag}{value}"))),
-            "-include" => {
-                if let Some(file) = it.next() {
-                    out.extend(["--include".into(), file.clone()]);
-                }
-            }
-            _ if ["-I", "-D", "-U"].iter().any(|name| flag.starts_with(name)) => {
-                out.push(flag.clone());
-            }
-            _ => {}
+    for (kind, value) in compile_args(compile_flags) {
+        match kind {
+            Flag::Include | Flag::Search => out.push(format!("-I{value}")),
+            Flag::Framework => out.push(format!("-F{value}")),
+            Flag::Define => out.push(format!("-D{value}")),
+            Flag::Undefine => out.push(format!("-U{value}")),
+            Flag::Header | Flag::Macros => out.extend(["--include".into(), value.into()]),
+            Flag::Other | Flag::Sysroot => {}
         }
     }
     out
@@ -961,6 +956,11 @@ mod tests {
                 "B",
                 "-include",
                 "config.h",
+                "--define-macro=WITH_QT",
+                "--undefine-macro",
+                "B",
+                "-Fframework",
+                "--imacros=build.h",
             ])),
             [
                 "-I/q",
@@ -969,7 +969,12 @@ mod tests {
                 "-UA",
                 "-DB",
                 "--include",
-                "config.h"
+                "config.h",
+                "-DWITH_QT",
+                "-UB",
+                "-Fframework",
+                "--include",
+                "build.h",
             ]
         );
     }

@@ -709,7 +709,9 @@ that Flex, Bison or `easypp/generate.py` make for that path. Compilation databas
 include the scoped flags and omit excluded sources.
 
 For Qt classes, moc reads the preprocessor flags of the rules that match its
-input, so it sees the same declarations as the compiler. In a CMake export,
+input. Easypp translates long options such as `--define-macro` and
+`--include-directory` to moc's short forms. moc treats header search paths
+as ordinary includes and reads `-imacros` files as headers. In a CMake export,
 moc only gets definitions that apply to every source and moc input of a target.
 
 A library can put its own `[[compile]]` rules in an `easypp.conf` at the

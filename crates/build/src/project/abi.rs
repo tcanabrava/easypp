@@ -53,40 +53,17 @@ pub fn recognized_abi_flags() -> impl Iterator<Item = &'static str> {
 /// Extract the same canonical options from SDK declarations and local overrides.
 /// Keep the original arguments for compilation, including unrelated -Wp flags.
 fn abi_options(flags: &[String]) -> Vec<String> {
+    use toolchain::Flag;
     let expanded = toolchain::expanded_compile_flags(flags);
-    let mut args = expanded.iter().map(String::as_str);
-    let mut options = Vec::new();
-    while let Some(mut arg) = args.next() {
-        let joined;
-        // Clang and GCC accept --define-macro and --undefine-macro, with the
-        // value after = or in the next argument.
-        let (name, value) = arg
-            .split_once('=')
-            .map_or((arg, None), |(n, v)| (n, Some(v)));
-        let short = match name {
-            "--define-macro" => Some("-D"),
-            "--undefine-macro" => Some("-U"),
+    toolchain::compile_args(&expanded)
+        .filter_map(|(kind, value)| match (kind, value) {
+            (Flag::Define, "_GLIBCXX_USE_CXX11_ABI") => Some("-D_GLIBCXX_USE_CXX11_ABI=1".into()),
+            (Flag::Define, v) if v.starts_with("_GLIBCXX_USE_CXX11_ABI=") => Some(format!("-D{v}")),
+            (Flag::Undefine, "_GLIBCXX_USE_CXX11_ABI") => Some(UNDEFINE_ABI.into()),
+            (Flag::Other, v) if option(v).is_some() => Some(v.to_owned()),
             _ => None,
-        };
-        if let Some(short) = short {
-            let Some(value) = value.or_else(|| args.next()) else {
-                break;
-            };
-            joined = format!("{short}{value}");
-            arg = &joined;
-        } else if matches!(arg, "-D" | "-U") {
-            let Some(value) = args.next() else { break };
-            joined = format!("{arg}{value}");
-            arg = &joined;
-        }
-        if arg == "-D_GLIBCXX_USE_CXX11_ABI" {
-            arg = "-D_GLIBCXX_USE_CXX11_ABI=1";
-        }
-        if option(arg).is_some() {
-            options.push(arg.to_owned());
-        }
-    }
-    options
+        })
+        .collect()
 }
 
 /// Keep the declared ABI settings with the package that supplied them.
@@ -214,6 +191,17 @@ impl Discovery<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_operands_cannot_select_an_abi() {
+        let args = [
+            "-include",
+            "-D_GLIBCXX_USE_CXX11_ABI=0",
+            "-I",
+            "-fshort-enums",
+        ];
+        assert!(abi_options(&args.map(str::to_owned)).is_empty());
+    }
 
     #[test]
     fn package_options_keep_only_the_abi_definition_from_forwarded_flags() {

@@ -261,8 +261,6 @@ fn generated_options(w: &mut String, source: &Path, flags: &[&str]) {
 /// compiles in the project root and CMake in its build folder, so relative
 /// paths need the root in front.
 fn rule_options(project: &Project, source: &Path) -> Vec<String> {
-    const FOLDERS: [&str; 5] = ["-I", "-isystem", "-iquote", "-idirafter", "-F"];
-    const FILES: [&str; 2] = ["-include", "-imacros"];
     // `=` and `$SYSROOT` stand for the compiler's system root.
     let folder = |dir: &str| match dir {
         "" => String::new(),
@@ -281,19 +279,25 @@ fn rule_options(project: &Project, source: &Path) -> Vec<String> {
     let mut out = Vec::new();
     while let Some(flag) = flags.next() {
         let flag = flag.as_str();
-        if FILES.contains(&flag) {
-            out.push(flag.to_owned());
-            out.extend(flags.next().map(|name| file(name)));
-        } else if FOLDERS.contains(&flag) {
-            out.push(flag.to_owned());
-            out.extend(flags.next().map(|dir| folder(dir)));
-        } else if let Some((option, dir)) = FOLDERS
-            .iter()
-            .find_map(|option| Some((option, flag.strip_prefix(option)?)))
-        {
-            out.push(format!("{option}{}", folder(dir)));
-        } else {
+        let Some((kind, joined)) = toolchain::Flag::parse(flag) else {
             out.push(quoted_body(flag));
+            continue;
+        };
+        let rebase = |value: &str| {
+            if kind.is_directory() {
+                folder(value)
+            } else if kind.is_forced() {
+                file(value)
+            } else {
+                quoted_body(value)
+            }
+        };
+        if let Some(value) = joined {
+            let prefix = &flag[..flag.len() - value.len()];
+            out.push(format!("{prefix}{}", rebase(value)));
+        } else {
+            out.push(flag.to_owned());
+            out.extend(flags.next().map(|value| rebase(value)));
         }
     }
     out
@@ -945,17 +949,21 @@ fn moc_definitions(project: &Project, build: &BuildInputs) -> Vec<String> {
     }
     let definitions = |source: &PathBuf| {
         let options: Vec<_> = project.compile_options(source).cloned().collect();
-        let name = |flag: &str| flag[2..].split('=').next().unwrap().to_owned();
-        let mut out: Vec<String> = Vec::new();
-        for flag in qt::moc_flags(&toolchain::expanded_compile_flags(&options)) {
-            if flag.starts_with("-D") || flag.starts_with("-U") {
-                out.retain(|previous| name(previous) != name(&flag));
-            }
-            if flag.starts_with("-D") {
-                out.push(flag);
+        let expanded = toolchain::expanded_compile_flags(&options);
+        let mut out: Vec<&str> = Vec::new();
+        for (kind, value) in toolchain::compile_args(&expanded) {
+            use toolchain::Flag;
+            if matches!(kind, Flag::Define | Flag::Undefine) {
+                let name = value.split('=').next();
+                out.retain(|previous| previous.split('=').next() != name);
+                if kind == Flag::Define {
+                    out.push(value);
+                }
             }
         }
-        out
+        out.into_iter()
+            .map(|value| format!("-D{value}"))
+            .collect::<Vec<_>>()
     };
     let mut files = moc.iter().chain(&build.sources).map(definitions);
     let mut common = files.next().unwrap_or_default();

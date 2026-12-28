@@ -237,36 +237,50 @@ pub fn write(
     Ok(())
 }
 
-/// Sysroots passed to the driver, which resolve the default search paths.
-fn sysroots(args: &[String]) -> Vec<PathBuf> {
-    let expanded = toolchain::expanded_compile_flags(args);
-    let mut args = expanded.iter().map(String::as_str);
-    let mut dirs = Vec::new();
-    while let Some(arg) = args.next() {
-        let dir = if let Some(dir) = arg.strip_prefix("--sysroot=") {
-            Some(dir)
-        } else if arg == "--sysroot" || arg == "-isysroot" {
-            args.next()
-        } else {
-            arg.strip_prefix("-isysroot")
-        };
-        dirs.extend(dir.filter(|dir| !dir.is_empty()).map(PathBuf::from));
+/// Keep the report's search root, sysroot, forced header order. Read
+/// response files only once for all three groups.
+fn compile_paths(args: &[String]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut sysroots = Vec::new();
+    let mut forced = Vec::new();
+    for (kind, path) in toolchain::compile_args(&toolchain::expanded_compile_flags(args)) {
+        if kind.is_directory() {
+            paths.push(PathBuf::from(path));
+        } else if kind == toolchain::Flag::Sysroot && !path.is_empty() {
+            sysroots.push(PathBuf::from(path));
+        } else if kind.is_forced() {
+            forced.push(PathBuf::from(path));
+        }
     }
-    dirs
+    paths.extend(sysroots);
+    paths.extend(forced);
+    paths
 }
 
-/// Search roots, sysroots and forced includes. The compiler reads through
-/// each of them without the flag text revealing where it points.
-fn compile_paths(args: &[String]) -> Vec<PathBuf> {
-    let mut paths = crate::cache::explicit_include_dirs(args);
-    paths.extend(sysroots(args));
-    paths.extend(crate::cache::forced_includes(args));
-    paths
+#[test]
+fn report_groups_compile_paths_without_reinterpreting_operands() {
+    let args = [
+        "-include",
+        "--sysroot=header",
+        "-isysroot/sdk",
+        "--imacros=macros",
+        "-Iinc",
+        "-F",
+        "lib",
+    ];
+    assert_eq!(
+        compile_paths(&args.map(str::to_owned)),
+        ["inc", "lib", "/sdk", "--sysroot=header", "macros"].map(PathBuf::from)
+    );
 }
 
 fn link_paths(args: &[String]) -> Vec<PathBuf> {
     let mut paths = system::reported_link_dirs(args);
-    paths.extend(sysroots(args));
+    paths.extend(
+        toolchain::compile_args(&toolchain::expanded_compile_flags(args))
+            .filter(|(kind, path)| *kind == toolchain::Flag::Sysroot && !path.is_empty())
+            .map(|(_, path)| PathBuf::from(path)),
+    );
     paths
 }
 

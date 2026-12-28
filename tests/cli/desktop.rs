@@ -782,6 +782,19 @@ fn qt_moc_uses_the_flags_of_compile_rules() {
     let changed = project.ok(&build);
     assert!(changed.contains("signals: 1"), "{changed}");
 
+    // Long driver options must select the same signals in moc and C++.
+    project.write(
+        "src/libs/counter/easypp.conf",
+        "[[compile]]\npath = '**'\nflags = ['--undefine-macro=DROPPED', '--include-directory=extra', '--include=extra/force.h']\n",
+    )
+    .write("extra/force.h", "#include <features_for_moc.h>\n")
+    .write("extra/features_for_moc.h", "#define RESETS 1\n");
+    let long = project.ok(&build);
+    assert!(long.contains("signals: 2"), "{long}");
+    project.write("extra/features_for_moc.h", "#pragma once\n");
+    let edited = project.ok(&build);
+    assert!(edited.contains("signals: 1"), "{edited}");
+
     if have("cmake") && have("ninja") {
         project.write(
             "src/libs/counter/easypp.conf",

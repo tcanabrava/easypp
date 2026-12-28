@@ -40,53 +40,13 @@ pub(crate) fn hash_scan_context(snapshot: &Snapshot, key: &mut impl std::hash::H
     environment.hash(key);
 }
 
-pub(crate) fn explicit_include_dirs(args: &[String]) -> Vec<PathBuf> {
-    // Clang and GCC accept these long spellings of -I and -idirafter.
-    const LONG: [&str; 2] = ["--include-directory", "--include-directory-after"];
-    let expanded = toolchain::expanded_compile_flags(args);
-    let mut args = expanded.iter().map(String::as_str);
-    let mut dirs = Vec::new();
-    while let Some(arg) = args.next() {
-        let dir = match arg.split_once('=') {
-            Some((name, value)) if LONG.contains(&name) => Some(value),
-            _ if LONG.contains(&arg) => args.next(),
-            _ => match ["-I", "-isystem", "-iquote", "-idirafter", "-F"]
-                .iter()
-                .find_map(|prefix| arg.strip_prefix(prefix))
-            {
-                Some("") => Some(args.next().unwrap_or(".")),
-                Some(dir) => Some(dir),
-                None => continue,
-            },
-        };
-        dirs.extend(dir.map(PathBuf::from));
-    }
-    dirs
-}
-
-/// Files that `-include` and `-imacros` read before the main source.
-pub(crate) fn forced_includes(args: &[String]) -> Vec<PathBuf> {
-    let expanded = toolchain::expanded_compile_flags(args);
-    let mut args = expanded.iter().map(String::as_str);
-    let mut files = Vec::new();
-    while let Some(arg) = args.next() {
-        let file = match arg {
-            "-include" | "-imacros" | "--include" | "--imacros" => args.next(),
-            "-include-pch" => continue,
-            _ => ["-include", "-imacros", "--include=", "--imacros="]
-                .iter()
-                .find_map(|prefix| arg.strip_prefix(prefix)),
-        };
-        files.extend(file.map(PathBuf::from));
-    }
-    files
-}
-
 /// Forced headers are looked up in the working directory first. If absent,
 /// track candidates under the search roots too, including symlinks below them.
 pub(crate) fn forced_include_paths(args: &[String], roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    for file in forced_includes(args) {
+    let expanded = toolchain::expanded_compile_flags(args);
+    for (_, file) in toolchain::compile_args(&expanded).filter(|(kind, _)| kind.is_forced()) {
+        let file = PathBuf::from(file);
         let search = file.is_relative() && !file.is_file();
         paths.push(file.clone());
         if search {
@@ -112,7 +72,10 @@ pub(crate) fn forced_include_stamp(args: &[String], roots: &[PathBuf]) -> Option
 /// Track directories that can start providing a header absent from the depfile.
 /// For header probes without a known source language, check both sets of paths.
 pub(crate) fn include_dirs(args: &[String], lang: Option<Lang>) -> Vec<PathBuf> {
-    let mut dirs = explicit_include_dirs(args);
+    let mut dirs: Vec<_> = toolchain::compile_args(&toolchain::expanded_compile_flags(args))
+        .filter(|(kind, _)| kind.is_directory())
+        .map(|(_, dir)| PathBuf::from(dir))
+        .collect();
     let variables: &[&str] = match lang {
         Some(Lang::C) => &["CPATH", "C_INCLUDE_PATH"],
         Some(Lang::Cpp) => &["CPATH", "CPLUS_INCLUDE_PATH"],
