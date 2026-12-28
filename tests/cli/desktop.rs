@@ -2,6 +2,24 @@ use super::support::*;
 
 #[test]
 #[ignore = "requires Qt 6 base development tools"]
+fn cmake_checks_definitions_from_a_moc_only_library() {
+    let project = Project::temporary("qt-moc-definitions");
+    project
+        .write(
+            "src/libs/counter/counter.hpp",
+            "#pragma once\n#include <QObject>\nclass Counter : public QObject {\n    Q_OBJECT\n};\n",
+        )
+        .write("easypp.conf", "[[compile]]\npath = 'src/libs/counter/counter.hpp'\nflags = ['-DCOUNT=one;two']\n");
+    let error = project.fails(&["export-cmake"]);
+    assert!(
+        error.contains("cannot export \"-DCOUNT=one;two\" as a literal CMake argument"),
+        "{error}"
+    );
+    assert!(!project.exists("CMakeLists.txt"));
+}
+
+#[test]
+#[ignore = "requires Qt 6 base development tools"]
 fn qt_rejects_two_writers_for_one_moc_file_before_generation() {
     let project = Project::temporary("qt-duplicate-output");
     project.write("src/bin/demo/main.cpp", "int main() {}\n");

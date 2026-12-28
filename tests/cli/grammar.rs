@@ -1,6 +1,27 @@
 use super::support::*;
 
 #[test]
+fn export_checks_compile_rules_on_grammar_inputs_before_writing_files() {
+    if !have("flex") {
+        return;
+    }
+    let project = Project::temporary("grammar-options");
+    project
+        .write("src/bin/demo/main.c", "int main(void) {}\n")
+        .write("src/bin/demo/lexer.l", "%option noyywrap\n%%\n. ;\n%%\n")
+        .write(
+            "easypp.conf",
+            "[[compile]]\npath = 'src/bin/demo/lexer.l'\nflags = ['-DLEX=foo;bar']\n",
+        );
+    let error = project.fails(&["export-cmake"]);
+    assert!(
+        error.contains("cannot export \"-DLEX=foo;bar\" as a literal CMake argument"),
+        "{error}"
+    );
+    assert!(!project.exists("CMakeLists.txt"));
+}
+
+#[test]
 fn flex_and_bison_build_and_regenerate_an_expression_parser() {
     if !have("flex") || !have("bison") {
         return;

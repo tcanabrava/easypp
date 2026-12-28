@@ -150,11 +150,15 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
         check_path(dir)?;
         let (sources, inputs) = (&build.sources, &build.codegen);
         check_name(name)?;
-        for flag in sources
+        // Compile rules also feed generated parser sources and AUTOMOC.
+        for source in sources
             .iter()
-            .flat_map(|source| project.compile_options(source))
+            .chain(&inputs.qt.moc)
+            .chain(inputs.grammar.iter().map(|g| &g.path))
         {
-            check_literal(flag)?;
+            for flag in project.compile_options(source) {
+                check_literal(flag)?;
+            }
         }
         for source in sources.iter().map(PathBuf::as_path).chain(inputs.files()) {
             check_path(source)?;
