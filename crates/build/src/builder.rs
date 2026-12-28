@@ -15,7 +15,7 @@ mod shared;
 
 pub use self::compile::{C_STD, CPP_STD, NO_FUNCTION_CHECK, WARNINGS, generated_c_flags};
 pub(crate) use self::compile::{CompileClass, source_flags};
-use self::compile::{CompileMode, compile_units, header_unit};
+use self::compile::{CompileMode, CompileUnit, compile_units, header_unit};
 pub use self::library_identity::{MachOPaths, runtime_dlls};
 pub use self::plan::{BuildPlan, COMPILE_DB, FirmwareCommands, qml_typeinfo_path};
 use self::plan::{Component, moc_predefines_path, run_codegen};
@@ -220,16 +220,18 @@ fn build_targets<'a>(
     // 2. Compile (in parallel) everything that is out of date.
     let units = plans
         .iter()
-        .flat_map(|c| c.all_sources().map(move |src| (src, c.cflags(src))));
+        .flat_map(|c| c.all_sources().map(move |src| c.unit(src)));
     let required_standard = project
         .modules
-        .required_standard_sources(units.clone().map(|(src, _)| src));
+        .required_standard_sources(units.clone().map(|unit| unit.source));
     let sanitizer = sanitizer_defaults_source(opts);
     if opts.sanitizers() {
         generated::write_if_changed(&sanitizer, SANITIZER_DEFAULTS)
             .map_err(|e| format!("cannot write {}: {e}", sanitizer.display()))?;
     }
-    let sanitizer_unit = opts.sanitizers().then_some((sanitizer.as_path(), &[][..]));
+    let sanitizer_unit = opts
+        .sanitizers()
+        .then_some(CompileUnit::plain(&sanitizer, &[]));
     work.compiler_jobs = compile_units(
         project,
         opts,
@@ -238,7 +240,8 @@ fn build_targets<'a>(
             project
                 .modules
                 .standard_sources()
-                .filter(|(path, _)| required_standard.contains(path)),
+                .filter(|(path, _)| required_standard.contains(path))
+                .map(|(src, flags)| CompileUnit::plain(src, flags)),
         ),
     )?;
 
@@ -632,7 +635,7 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
             for header in project.modules.headers(src) {
                 expect_compiled(
                     &mut expected,
-                    header_unit(project, opts, src, c.cflags(src), header).0,
+                    header_unit(project, opts, c.unit(src), header).0,
                 );
             }
             if project.modules.provides(src) {

@@ -15,14 +15,32 @@ pub const WARNINGS: [&str; 4] = ["-Wall", "-Wextra", "-pedantic", "-Werror"];
 
 pub use easypp_core::toolchain::{C_STD, CPP_STD};
 
+/// Generated sources take their compile rules from the input that produced them.
+#[derive(Clone, Copy)]
+pub(super) struct CompileUnit<'a> {
+    pub source: &'a Path,
+    pub input: &'a Path,
+    pub flags: &'a [String],
+}
+
+impl<'a> CompileUnit<'a> {
+    pub fn plain(source: &'a Path, flags: &'a [String]) -> Self {
+        Self {
+            source,
+            input: source,
+            flags,
+        }
+    }
+}
+
 pub(super) fn header_unit(
     project: &Project,
     opts: &Options,
-    src: &Path,
-    flags: &[String],
+    unit: CompileUnit<'_>,
     header: &crate::modules::HeaderUnit,
 ) -> (PathBuf, Vec<String>) {
-    let mut cmd = compile_flags(project, opts, src, flags);
+    let src = unit.source;
+    let mut cmd = compile_flags(project, opts, unit);
     let mut search = cmd.clone();
     let language = if header.quoted {
         let parent = src.parent().unwrap();
@@ -118,13 +136,13 @@ fn compiler_job(
 fn source_job(
     project: &Project,
     opts: &Options,
-    src: &Path,
-    cflags: &[String],
+    unit: CompileUnit<'_>,
     compiler: Option<&Path>,
     freshness: &mut super::Freshness,
 ) -> Option<Job> {
+    let src = unit.source;
     let obj = object_path(opts, src);
-    let (cmd, mut imports) = compile_command(project, opts, src, &obj, cflags, CompileMode::Build);
+    let (cmd, mut imports) = compile_command(project, opts, unit, &obj, CompileMode::Build);
     if project.modules.plan(src).is_some() {
         imports.extend(compiler.map(Path::to_path_buf));
     }
@@ -143,7 +161,7 @@ pub(super) fn compile_units<'a>(
     project: &Project,
     opts: &Options,
     mode: CompileMode,
-    units: impl Iterator<Item = (&'a Path, &'a [String])>,
+    units: impl Iterator<Item = CompileUnit<'a>>,
 ) -> Result<usize, String> {
     if project.modules.is_empty() {
         if matches!(mode, CompileMode::Editor) {
@@ -151,42 +169,44 @@ pub(super) fn compile_units<'a>(
         }
         let mut freshness = super::Freshness::for_project(project, opts);
         let jobs = units
-            .filter_map(|(src, flags)| source_job(project, opts, src, flags, None, &mut freshness))
+            .filter_map(|unit| source_job(project, opts, unit, None, &mut freshness))
             .collect();
         return run_jobs(jobs, opts, Some(project));
     }
     let compiler = module_compiler_stamp(opts)?;
     // Editor tools need every imported header, but only module providers need objects.
-    let (units, headers_only): (Vec<_>, Vec<_>) = units
-        .partition(|(src, _)| matches!(mode, CompileMode::Build) || project.modules.provides(src));
+    let (units, headers_only): (Vec<_>, Vec<_>) = units.partition(|unit| {
+        matches!(mode, CompileMode::Build) || project.modules.provides(unit.source)
+    });
     let unit_ids: HashMap<_, _> = units
         .iter()
         .enumerate()
-        .map(|(i, &(src, _))| (src, i))
+        .map(|(i, unit)| (unit.source, i))
         .collect();
 
     enum Task<'a> {
-        Compile(&'a Path, &'a [String]),
+        Compile(CompileUnit<'a>),
         Precompile(Job),
     }
 
     let mut tasks: Vec<_> = units
         .iter()
-        .map(|&(src, flags)| {
+        .map(|&unit| {
             let prerequisites = project
                 .modules
-                .plan(src)
+                .plan(unit.source)
                 .into_iter()
                 .flat_map(|plan| &plan.imports)
                 .filter_map(|name| unit_ids.get(project.modules.provider(name)).copied())
                 .collect();
-            (Task::Compile(src, flags), prerequisites)
+            (Task::Compile(unit), prerequisites)
         })
         .collect();
     let mut header_ids = HashMap::new();
-    for (index, &(src, flags)) in units.iter().chain(&headers_only).enumerate() {
+    for (index, &unit) in units.iter().chain(&headers_only).enumerate() {
+        let src = unit.source;
         for header in project.modules.headers(src) {
-            let (output, cmd) = header_unit(project, opts, src, flags, header);
+            let (output, cmd) = header_unit(project, opts, unit, header);
             let id = header_ids.entry(output.clone()).or_insert_with(|| {
                 let job = compiler_job(
                     opts,
@@ -220,11 +240,10 @@ pub(super) fn compile_units<'a>(
         // Check timestamps after the producers have finished. Any BMI they
         // rebuilt is now visible to the importer's freshness check.
         let job = match task {
-            Task::Compile(src, flags) => source_job(
+            Task::Compile(unit) => source_job(
                 project,
                 opts,
-                src,
-                flags,
+                unit,
                 Some(&compiler),
                 &mut super::Freshness::for_project(project, opts),
             ),
@@ -348,17 +367,17 @@ pub(super) fn compile_class_flags(
 pub(super) fn compile_flags(
     project: &Project,
     opts: &Options,
-    src: &Path,
-    cflags: &[String],
+    unit: CompileUnit<'_>,
 ) -> Vec<String> {
+    let src = unit.source;
     let mut flags = compile_class_flags(
         project,
         opts,
         CompileClass::of(src, &opts.dir().join("gen")),
-        cflags,
+        unit.flags,
         project.modules.is_standard_source(src),
     );
-    flags.extend(project.compile_options(src).cloned());
+    flags.extend(project.compile_options(unit.input).cloned());
     // The last standard counts, but compiler wrappers can mix up several.
     let is_standard = |flag: &String| flag.starts_with("-std=") || flag.starts_with("--std=");
     let last = flags.iter().rposition(is_standard);
@@ -455,18 +474,18 @@ fn source_class_flags(
 pub(super) fn compile_command(
     project: &Project,
     opts: &Options,
-    src: &Path,
+    unit: CompileUnit<'_>,
     obj: &Path,
-    cflags: &[String],
     mode: CompileMode,
 ) -> (Vec<String>, Vec<PathBuf>) {
     let mut imports = Vec::new();
-    let mut cmd = compile_flags(project, opts, src, cflags);
+    let src = unit.source;
+    let mut cmd = compile_flags(project, opts, unit);
     if project.modules.headers(src).next().is_some() {
         cmd.push("-Wno-experimental-header-units".into());
     }
     for header in project.modules.headers(src) {
-        let (path, _) = header_unit(project, opts, src, cflags, header);
+        let (path, _) = header_unit(project, opts, unit, header);
         cmd.push(format!("-fmodule-file={}", path.display()));
         imports.push(path);
     }

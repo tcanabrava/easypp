@@ -1,8 +1,8 @@
 //! Build inputs, code generation, and the editor compilation database.
 
 use super::compile::{
-    CompileClass, CompileMode, base_includes, compile_class_flags, compile_command, compile_units,
-    source_flags,
+    CompileClass, CompileMode, CompileUnit, base_includes, compile_class_flags, compile_command,
+    compile_units, source_flags,
 };
 use super::jobs::{Job, auxiliary_outputs, run_jobs};
 use super::{object_path, path_str};
@@ -81,8 +81,8 @@ pub(super) struct Component<'a> {
     originals: &'a [PathBuf],
     /// Compiler flags for the component, including generated include paths.
     cflags: Vec<String>,
-    /// Compiler flags of generated files whose input matches a compile rule.
-    input_cflags: HashMap<PathBuf, Vec<String>>,
+    /// Original rule selectors for generated translation units.
+    inputs: HashMap<PathBuf, PathBuf>,
     pub(super) plan: codegen::Plan,
 }
 
@@ -99,8 +99,12 @@ impl Component<'_> {
         self.sources().chain(self.plan.resources())
     }
 
-    pub(super) fn cflags(&self, source: &Path) -> &[String] {
-        self.input_cflags.get(source).unwrap_or(&self.cflags)
+    pub(super) fn unit<'a>(&'a self, source: &'a Path) -> CompileUnit<'a> {
+        CompileUnit {
+            source,
+            input: self.inputs.get(source).map_or(source, PathBuf::as_path),
+            flags: &self.cflags,
+        }
     }
 
     pub(super) fn produces_library(&self, opts: &Options) -> bool {
@@ -186,26 +190,23 @@ fn component<'a>(
     }
     // moc has to see the same declarations as the compiler, and its output
     // includes the header it was made from. Grammars contain code of their own.
-    let mut input_cflags = HashMap::new();
+    let mut inputs = HashMap::new();
     for step in plan.steps.iter_mut() {
         let moc = step.tool == Some(Tool::Moc) && step.stage != Stage::Collect;
         if !moc && grammar::Kind::from_path(&step.input).is_none() {
             continue;
         }
-        let options: Vec<_> = project.compile_options(&step.input).cloned().collect();
-        if options.is_empty() {
-            continue;
-        }
         if moc {
+            let options: Vec<_> = project.compile_options(&step.input).cloned().collect();
             step.cmd
                 .extend(qt::moc_flags(&toolchain::expanded_compile_flags(&options)));
         }
-        input_cflags.insert(step.output.clone(), [cflags.as_slice(), &options].concat());
+        inputs.insert(step.output.clone(), step.input.clone());
     }
     Component {
         originals: &build.sources,
         cflags,
-        input_cflags,
+        inputs,
         plan,
     }
 }
@@ -300,12 +301,17 @@ impl<'a> BuildPlan<'a> {
 
         let units = plans
             .iter()
-            .flat_map(|c| c.sources().map(move |src| (src, c.cflags(src))));
+            .flat_map(|c| c.sources().map(move |src| c.unit(src)));
         compile_units(
             project,
             opts,
             CompileMode::Editor,
-            units.chain(project.modules.standard_sources()),
+            units.chain(
+                project
+                    .modules
+                    .standard_sources()
+                    .map(|(src, flags)| CompileUnit::plain(src, flags)),
+            ),
         )
         .map(drop)
     }
@@ -318,9 +324,8 @@ impl<'a> BuildPlan<'a> {
                     let (arguments, _) = compile_command(
                         self.project,
                         self.opts,
-                        src,
+                        component.unit(src),
                         &obj,
-                        &component.cflags,
                         CompileMode::Editor,
                     );
                     CompileEntry {

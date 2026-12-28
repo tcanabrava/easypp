@@ -9,7 +9,7 @@ use std::sync::Mutex;
 fn lto_archiver(plan: &BuildPlan<'_>, library: &str) -> Option<String> {
     let component = &plan.libs[library];
     plan.archive_sources(library).find_map(|source| {
-        let flags = compile_flags(plan.project, plan.opts, source, component.cflags(source));
+        let flags = compile_flags(plan.project, plan.opts, component.unit(source));
         let lto = toolchain::expanded_compile_flags(&flags)
             .iter()
             .rfind(|flag| *flag == "-flto" || *flag == "-fno-lto" || flag.starts_with("-flto="))

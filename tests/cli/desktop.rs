@@ -15,6 +15,13 @@ fn moc_header_rules_discover_libraries_used_by_slots() {
             "#pragma once\n#include <QObject>\n#include <bridge.h>\nclass Window : public QObject {\n    Q_OBJECT\npublic Q_SLOTS:\n    int result() { return answer(); }\n};\n",
         );
     project.ok(&["run", "--release"]);
+
+    // The generated C++ unit must use the same search order as discovery.
+    project
+        .write("preferred/bridge.h", "inline int answer() { return 21; }\n")
+        .write("extra/bridge.h", "#error scoped path came first\n")
+        .write(".env", "CXXFLAGS=-Ipreferred\n");
+    project.ok(&["run", "--release"]);
 }
 
 #[test]
