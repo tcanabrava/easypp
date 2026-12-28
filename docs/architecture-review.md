@@ -3,7 +3,59 @@
 Baseline on 26 December 2026 at `189fe39` on `review/1.0-interrupts`.
 See the [release review tracker](../REVIEW-PLAN.md), [code map](../CODEMAP.md)
 and [compatibility contract](compatibility.md). Keep the 1.0 freeze in place.
-Fix demonstrated defects first. Schedule broader restructuring separately.
+The [original checklist](#work-in-priority-order) is complete. Resume at
+[phase two](#phase-two-structural-simplification).
+
+## Phase two. Structural simplification
+
+**Resume here — 1a, project inventory.** Compare the work done by
+`test --list` and named debug selection with full discovery. Both previews
+currently build a complete target and a temporary file inventory to get a
+name. Keep one selection policy and measure what previews can skip.
+
+Start at `13dafe2` with 40,175 production Rust lines, 5,999 embedded test
+lines and 52,769 physical lines under `src/` and `crates/`. Exclude the
+top-level `tests/` directory. Preserve HPC, package generation and platform
+support. During the 1.0 freeze keep changes local and compatible. Record
+larger interface changes for separate review.
+
+Work in order and keep one item active. When asked to continue, read the
+resume point first. Record unrelated findings against their own item.
+Change focus only for a blocking defect or a change in maintainer direction.
+
+| Order | Priority | Area | What to establish before closing |
+| --- | --- | --- | --- |
+| 1 | HIGH | [Project discovery](../crates/build/src/project.rs) | Separate inventory, dependency resolution, visibility and flag preparation. Complete 1a–1c below. |
+| 2 | HIGH | [Build execution](../crates/build/src/builder.rs) | Trace planning, scheduling, linking and artifact cleanup. Compare expected outputs with the actual plan for selective and incremental builds. |
+| 3 | HIGH | [System dependencies](../crates/deps/src/system.rs) | Trace provider selection, probing, caching and flag generation. Verify consistent results for pinned, ambiguous and missing providers. |
+| 4 | HIGH | [CMake export](../crates/packaging/src/export.rs) | Compare native and exported targets, generated inputs, compile rules and link visibility. Document intentional backend differences. |
+| 5 | HIGH | [CLI orchestration](../src/main.rs) | Trace command selection, environment loading, locks and dispatch. Check that inspection commands avoid build side effects. |
+| 6 | MEDIUM | [Cache infrastructure](../crates/build/src/cache.rs) | Map the inputs to each fingerprint and invalidation decision. Compare incremental and clean results after edits and redirects. |
+| 7 | MEDIUM | [Installation](../crates/packaging/src/install.rs) | Trace staging, ownership, publication and rollback. Verify failure recovery, upgrades and uninstall. |
+| 8 | MEDIUM | [HPC](../crates/hpc/src) and [experiments](../crates/experiments/src) | Compare environment, dependency and process handling. Preserve module replay, Slurm and provenance. |
+| 9 | MEDIUM | [Crate boundaries](../CODEMAP.md#crate-dependencies) | Trace public APIs to callers. Identify misplaced decisions, redundant exports and avoidable dependencies. |
+| 10 | LOW | Dead code and duplication | Verify suspected duplicates against platform and feature variants before removal. Reconcile final counts and deferred work with this baseline. |
+
+### 1. Project discovery
+
+- [ ] **1a. Inventory.** Separate target enumeration from building the
+  inventory. Check selection order, filters, duplicate names, exclusions,
+  grammar inputs and declared generator outputs in previews and builds.
+- [ ] **1b. Dependencies and visibility.** Trace library and executable
+  resolution in `discover`. Review repeated graph walks in `link_order`
+  and `static_link_only`. Preserve private edges, stable link order, cycle
+  diagnostics and test runners that supply `main`.
+- [ ] **1c. Build preparation.** Review how resolved dependencies become
+  compile, ABI and link flags. Verify static and shared consumers, generated
+  headers and platform-only builds. Record which decisions belong to the
+  later build execution and system dependency reviews.
+
+For each item, identify the callers and the decision they share. Remove
+redundant work when supported by evidence, or explain why separate paths
+are necessary. A file split alone does not close an item. Record the
+commit, before and after measurements, regression coverage, checks run
+and limitations. Update the resume point with the next concrete action.
+Keep the [Linux verification history](#local-verification-on-linux) below.
 
 ## Scope
 
