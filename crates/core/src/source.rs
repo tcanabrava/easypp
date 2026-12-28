@@ -98,12 +98,25 @@ pub fn include_presence_tests(text: &str) -> Vec<String> {
     if !text.contains("__has_include") {
         return Vec::new();
     }
-    directive_text(text)
-        .lines()
+    presence_operands(&directive_text(text))
+        .flatten()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A macro operand could expand to any watched path.
+pub fn may_test_header(text: &str, path: &Path) -> bool {
+    presence_operands(&directive_text(text))
+        .any(|token| token.is_none_or(|t| Path::new(include_target(t).0) == path))
+}
+
+fn presence_operands(text: &str) -> impl Iterator<Item = Option<&str>> {
+    text.lines()
         .filter_map(directive)
         .flat_map(|line| line.split("__has_include").skip(1))
-        .filter_map(|rest| {
-            let operand = rest.trim_start().strip_prefix('(')?.trim_start();
+        .filter_map(|rest| rest.trim_start().strip_prefix('('))
+        .map(|operand| {
+            let operand = operand.trim_start();
             let end = match operand.as_bytes().first()? {
                 b'"' => '"',
                 b'<' => '>',
@@ -112,9 +125,8 @@ pub fn include_presence_tests(text: &str) -> Vec<String> {
             let (name, tail) = operand[1..].split_once(end)?;
             tail.trim_start()
                 .starts_with(')')
-                .then(|| operand[..1 + name.len()].to_owned())
+                .then_some(&operand[..1 + name.len()])
         })
-        .collect()
 }
 
 /// Extracts the targets of `#include "..."` and `#include <...>` lines,
@@ -690,6 +702,12 @@ const char* description = R"example(
 "#;
         assert_eq!(include_presence_tests(text), ["\"pkg/one.h", "<pkg/two.h"]);
         assert_eq!(include_tokens(text, Platform::Linux), ["<real.h"]);
+        assert!(may_test_header(text, Path::new("pkg/one.h")));
+        assert!(!may_test_header(text, Path::new("comment.h")));
+        assert!(may_test_header(
+            "#if __has_include(HEADER)",
+            Path::new("pkg/value.h")
+        ));
     }
 
     #[test]

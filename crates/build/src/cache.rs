@@ -116,10 +116,17 @@ impl CompilePaths {
 /// Search paths can be absent or dangling. Keep their observations separate
 /// from mandatory depfile inputs, where either case requires a rebuild.
 #[derive(Default)]
-pub(crate) struct IncludeTimes(HashMap<PathBuf, io::Result<SystemTime>>);
+pub(crate) struct IncludeTimes(HashMap<PathBuf, HashMap<PathBuf, SearchTime>>);
 
-impl IncludeTimes {
-    pub(crate) fn changed(&mut self, path: &Path, cutoff: SystemTime) -> bool {
+#[derive(Clone, Copy)]
+enum SearchTime {
+    Known(SystemTime),
+    Missing(SystemTime),
+    Unknown,
+}
+
+impl SearchTime {
+    fn extend(self, root: &Path, prefix: &Path) -> Self {
         fn observe(path: &Path) -> io::Result<SystemTime> {
             use easypp_core::process::{input_time, symlink_time};
             let entry = fs::symlink_metadata(path)?;
@@ -133,23 +140,58 @@ impl IncludeTimes {
                 Err(e) => Err(e),
             }
         }
-        match self
-            .0
-            .entry(path.to_owned())
-            .or_insert_with(|| observe(path))
-        {
-            Ok(time) => *time > cutoff,
-            Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+        let Self::Known(previous) = self else {
+            return self;
+        };
+        // Joining an empty prefix adds a slash, which follows a symlink root
+        // before symlink_metadata can inspect the link itself.
+        let candidate = if prefix.as_os_str().is_empty() {
+            root.to_owned()
+        } else {
+            root.join(prefix)
+        };
+        match observe(&candidate) {
+            Ok(time) => Self::Known(previous.max(time)),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                // Unix resolves each component before "..". Windows can
+                // normalize it away. An empty root denotes the current directory.
+                if cfg!(unix) && !candidate.as_os_str().is_empty() {
+                    Self::Missing(previous)
+                } else {
+                    self
+                }
+            }
+            Err(_) => Self::Unknown,
         }
-    }
-
-    pub(crate) fn path_changed(&mut self, root: &Path, path: &Path, cutoff: SystemTime) -> bool {
-        component_changed(root, path, |candidate| self.changed(candidate, cutoff))
     }
 }
 
-fn component_changed(root: &Path, subdir: &Path, mut changed: impl FnMut(&Path) -> bool) -> bool {
-    subdir.ancestors().any(|dir| changed(&root.join(dir)))
+impl IncludeTimes {
+    pub(crate) fn path_changed(&mut self, root: &Path, path: &Path, cutoff: SystemTime) -> bool {
+        // Cache the newest timestamp from the search root through each prefix.
+        // Translation units share these paths but have different build times.
+        let paths = match self.0.get_mut(root) {
+            Some(paths) => paths,
+            None => self.0.entry(root.to_owned()).or_default(),
+        };
+        let mut missing = Vec::new();
+        let mut newest = SearchTime::Known(UNIX_EPOCH);
+        for prefix in path.ancestors() {
+            if let Some(time) = paths.get(prefix) {
+                newest = *time;
+                break;
+            }
+            missing.push(prefix);
+        }
+        for prefix in missing.into_iter().rev() {
+            newest = newest.extend(root, prefix);
+            paths.insert(prefix.to_owned(), newest);
+        }
+        match newest {
+            SearchTime::Known(t) | SearchTime::Missing(t) => t > cutoff,
+            SearchTime::Unknown => true,
+        }
+    }
 }
 
 /// Whether two paths name the same directory entry. Generated moc files reach
@@ -169,8 +211,8 @@ fn same_entry(left: &Path, right: &Path) -> bool {
 /// its target appears elsewhere, leaving every directory on the path unchanged.
 pub(crate) fn shadowing_header<'a>(
     inputs: impl Iterator<Item = &'a Path> + Clone,
-    roots: &[PathBuf],
-    mut changed: impl FnMut(&Path) -> bool,
+    roots: &'a [PathBuf],
+    mut changed: impl FnMut(&Path, &Path) -> bool,
 ) -> Option<PathBuf> {
     if roots.is_empty() {
         return None;
@@ -181,29 +223,30 @@ pub(crate) fn shadowing_header<'a>(
         path.strip_prefix(".").unwrap_or(path)
     }
     let inputs = inputs.map(without_dot);
-    let mut local = None;
+    // Repeated -I flags and quoted search directories can name the same root.
+    let mut seen = HashSet::new();
+    let mut search: Vec<_> = roots
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|dir| seen.insert(*dir))
+        .collect();
+    let origins = search.len();
+    search.extend(
+        inputs
+            .clone()
+            .filter_map(Path::parent)
+            .filter(|dir| seen.insert(*dir)),
+    );
     for input in inputs.clone() {
-        for origin in roots {
+        for &origin in &search[..origins] {
             let Ok(relative) = input.strip_prefix(without_dot(origin)) else {
                 continue;
             };
             if !relative.is_relative() || relative.as_os_str().is_empty() {
                 continue;
             }
-            let local = local.get_or_insert_with(|| {
-                let mut seen = HashSet::new();
-                inputs
-                    .clone()
-                    .filter_map(Path::parent)
-                    .filter(|dir| seen.insert(*dir))
-                    .collect::<Vec<_>>()
-            });
-            for root in roots
-                .iter()
-                .map(PathBuf::as_path)
-                .chain(local.iter().copied())
-            {
-                if root == origin || !component_changed(root, relative, &mut changed) {
+            for &root in &search {
+                if root == origin || !changed(root, relative) {
                     continue;
                 }
                 let candidate = root.join(relative);
@@ -705,6 +748,46 @@ mod tests {
     }
 
     #[test]
+    fn shadow_checks_visit_each_search_directory_once_per_suffix() {
+        let inputs = [Path::new("sdk/value.h"), Path::new("local/main.c")];
+        let roots = ["sdk", "local", "sdk", "local"].map(PathBuf::from);
+        let mut probes = Vec::new();
+        let shadow = shadowing_header(inputs.into_iter(), &roots, |root, path| {
+            probes.push(root.join(path));
+            false
+        });
+        assert_eq!(shadow, None);
+        assert_eq!(
+            probes,
+            [Path::new("local/value.h"), Path::new("sdk/main.c")]
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn cached_header_search_times_respect_each_compile_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut times = IncludeTimes::default();
+        let root = dir.path();
+        let path = Path::new("missing/pkg/header.h");
+        let after = SystemTime::now() + Duration::from_secs(2);
+        assert!(!times.path_changed(root, path, after));
+        assert!(times.path_changed(root, path, UNIX_EPOCH));
+        assert!(!times.path_changed(root, path, after));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn a_dangling_search_root_retains_its_own_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("link");
+        std::os::unix::fs::symlink("missing", &root).unwrap();
+        let mut times = IncludeTimes::default();
+        assert!(times.path_changed(&root, Path::new("pkg/header.h"), UNIX_EPOCH));
+    }
+
+    #[test]
     #[cfg(unix)]
     #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
     fn another_spelling_of_the_selected_header_does_not_shadow_it() {
@@ -717,7 +800,7 @@ mod tests {
         fs::write(root.join("src/a.h"), "").unwrap();
         let input = root.join("gen/one/../../src/a.h");
         let roots = [root.join("gen/one"), root.join("gen/two")];
-        let shadow = || shadowing_header(std::iter::once(input.as_path()), &roots, |_| true);
+        let shadow = || shadowing_header(std::iter::once(input.as_path()), &roots, |_, _| true);
         assert_eq!(shadow(), None);
         // The same path through a link leads to another folder.
         fs::remove_dir(&roots[1]).unwrap();

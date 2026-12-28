@@ -176,6 +176,40 @@ fn nested_headers_shadow_compiler_selected_dependencies_without_a_clean_build() 
 }
 
 #[test]
+fn unrelated_parent_change_does_not_invalidate_a_different_presence_test() {
+    let p = Project::temporary("parent-presence");
+    p.write(".env", "CPPFLAGS=-Isdk -Isdk -Isdk\n")
+        .write("sdk/feature/config.h", "#define BASE 11\n")
+        .write(
+            "sdk/feature/internal/wrapper.h",
+            r#"#include "../config.h"
+#if defined(__has_include)
+#if __has_include(<optional/value.h>)
+#define VALUE 42
+#endif
+#endif
+#ifndef VALUE
+#define VALUE BASE
+#endif
+"#,
+        )
+        .write("sdk/optional/placeholder", "")
+        .write(
+            "src/bin/main.c",
+            "#include <feature/internal/wrapper.h>\n#include <stdio.h>\nint main(void) { printf(\"%d\\n\", VALUE); }\n",
+        );
+    let run = || p.ok(&["run", "--release"]);
+    assert!(run().contains("11\n"));
+    p.write("profile.dat", "unrelated\n");
+    let unchanged = p.ok(&["build", "--release", "--explain"]);
+    assert!(!unchanged.contains("Compiling"), "{unchanged}");
+    p.write("sdk/optional/value.h", "");
+    assert!(run().contains("42\n"));
+    p.remove("sdk/optional/value.h");
+    assert!(run().contains("11\n"));
+}
+
+#[test]
 fn nested_header_presence_without_an_include_changes_the_result() {
     for cc in ["clang", "gcc"].into_iter().filter(|cc| have(cc)) {
         let p = Project::temporary("header-presence");

@@ -1620,26 +1620,28 @@ fn header_may_have_changed(
     inputs: &[PathBuf],
     platform: Platform,
 ) -> bool {
-    use easypp_core::source::{MACRO_INCLUDE, include_target, include_tokens};
+    use easypp_core::source::{MACRO_INCLUDE, include_target, include_tokens, may_test_header};
     let Ok(text) = generated::open_regular(input).and_then(std::io::read_to_string) else {
         return true;
     };
-    text.contains("__has_include")
-        || include_tokens(&text, platform).iter().any(|token| {
-            if token == MACRO_INCLUDE {
-                return true;
-            }
-            let (name, quoted) = include_target(token);
-            let relevant = match nested {
-                Some(dir) => Path::new(name).parent() == Some(dir),
-                None => quoted,
-            };
-            // Existing depfile inputs already passed the timestamp check.
-            relevant && {
-                let candidate = root.join(name);
-                !inputs.contains(&candidate) && candidate.is_file()
-            }
-        })
+    if text.contains("__has_include") && nested.is_none_or(|path| may_test_header(&text, path)) {
+        return true;
+    }
+    include_tokens(&text, platform).iter().any(|token| {
+        if token == MACRO_INCLUDE {
+            return true;
+        }
+        let (name, quoted) = include_target(token);
+        let relevant = match nested {
+            Some(dir) => Path::new(name).parent() == Some(dir),
+            None => quoted,
+        };
+        // Existing depfile inputs already passed the timestamp check.
+        relevant && {
+            let candidate = root.join(name);
+            !inputs.contains(&candidate) && candidate.is_file()
+        }
+    })
 }
 
 impl<'a> Freshness<'a> {
@@ -1736,11 +1738,11 @@ impl<'a> Freshness<'a> {
             );
             return false;
         }
-        if let Some(header) =
-            crate::cache::shadowing_header(inputs.iter().map(PathBuf::as_path), &roots, |dir| {
-                self.include_times.changed(dir, cutoff)
-            })
-        {
+        if let Some(header) = crate::cache::shadowing_header(
+            inputs.iter().map(PathBuf::as_path),
+            &roots,
+            |root, path| self.include_times.path_changed(root, path, cutoff),
+        ) {
             opts.explain_rebuild(
                 output,
                 format_args!("new header candidate: {}", header.display()),

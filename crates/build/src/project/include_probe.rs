@@ -467,7 +467,7 @@ impl Entry {
         crate::cache::shadowing_header(
             self.inputs.iter().map(|input| input.path.as_path()),
             roots,
-            |dir| directories.changed(dir, self.started),
+            |root, path| directories.path_changed(root, path, self.started),
         )
         .is_some()
     }
