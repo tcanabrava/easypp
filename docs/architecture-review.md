@@ -8,13 +8,13 @@ The [original checklist](#work-in-priority-order) is complete. Resume at
 
 ## Phase two. Structural simplification
 
-**Resume here — 1c, build preparation.** Start with the two calls to
-[`abi_flags`](../crates/build/src/project/abi.rs) and the [`resolve_flags`
-closure](../crates/build/src/project.rs). Trace a private SDK across a
-library and its executable under both linkages. Compare the compile, ABI and
-link inputs when [switching SDKs](../tests/cli/reports.rs) without cleaning.
-Check why static QML libraries need link flags for metatypes and Linux GTK
-executables need exported symbols in the [desktop tests](../tests/cli/desktop.rs).
+**Resume here — 2, build execution.** Compare the components in
+[`BuildPlan::new`](../crates/build/src/builder/plan.rs) with the subset
+[`build_targets`](../crates/build/src/builder.rs) schedules and the outputs
+`prune` protects. Start with the [selective cleanup and compile database
+tests](../tests/cli/build_selection.rs). After a full build, remove a source
+and rebuild one target. Trace generated files, objects, link outputs and the
+unselected targets through an incremental rebuild under both linkages.
 
 The baseline at `13dafe2` has 40,175 production Rust lines, 5,999 embedded test
 lines and 52,769 physical lines under `src/` and `crates/`. Exclude the
@@ -48,7 +48,7 @@ Change focus only for a blocking defect or a change in maintainer direction.
   resolution in `discover`. Review repeated graph walks in `link_order`
   and `static_link_only`. Preserve private edges, stable link order, cycle
   diagnostics and test runners that supply `main`.
-- [ ] **1c. Build preparation.** Review how resolved dependencies become
+- [x] **1c. Build preparation.** Review how resolved dependencies become
   compile, ABI and link flags. Verify static and shared consumers, generated
   headers and platform-only builds. Record which decisions belong to the
   later build execution and system dependency reviews.
@@ -114,6 +114,37 @@ passed with 30 successful builds and 12 expected rejections per backend.
 The beginner walkthrough, seven stable native host tests and installed
 student and Conan checks passed. The full integration suite and native
 Windows and macOS checks were not run.
+
+**1c · MEDIUM · Build preparation** (`0b80cd1`).
+[`Discovery::prepare_flags`](../crates/build/src/project.rs) and the
+[builder's SDK check](../crates/build/src/builder.rs) now use the same
+system dependency selection. Shared links use compile-visible dependencies.
+Static executables also link private dependencies. Static QML libraries use
+Qt module names for metatype discovery without storing linker flags.
+Linux GTK executables still export symbols for GtkBuilder callbacks.
+Keep command assembly and output validation in item 2 and provider flag
+generation in item 3.
+
+The [ABI checks](../crates/build/src/project/abi.rs) skip the per-source
+walk when no compile rules exist. Driver and environment checks still run.
+In a one-off project with a private SDK, 64 C++ library sources and one
+client, this removes 65 empty rule lookups per discovery. Both release
+binaries produced identical compile commands and matching library and
+program report entries for each linkage. All four clients ran. In a separate
+fixture both binaries rejected a conflicting host ABI rule and built the
+selected ARM firmware. The expanded [SDK switch test](../tests/cli/reports.rs)
+passed before and after the change. It checks private definitions, ABI
+propagation and replacement of link flags without cleaning.
+
+Production Rust grew by 12 lines to 40,236. Embedded tests stayed at 5,999
+and physical lines in scope grew by 17 to 52,842. On Linux, formatting,
+release Clippy with warnings denied, all 223 workspace unit tests and 268
+selected release CLI tests passed, including desktop, generated headers,
+platforms, HPC and packaging. Both visibility matrices passed all 84 cases
+combined, including 24 expected rejections. The beginner walkthrough,
+seven stable native host tests and installed student and Conan checks
+passed. The full integration suite and native Windows and macOS checks
+were not run.
 
 ## Scope
 
