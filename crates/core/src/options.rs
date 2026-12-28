@@ -1,9 +1,10 @@
 //! Build options and the process state shared by one invocation.
 
 use crate::compiler_cache::{CompilerCaches, Launcher};
-use crate::cond::Platform;
+use crate::cond::{Known, Platform};
 use crate::cross;
 use crate::layout::{self, BUILD_DIR};
+use crate::project_config;
 use std::ffi::OsStr;
 use std::fs::File;
 #[cfg(unix)]
@@ -28,6 +29,12 @@ pub struct Options {
     pub cross: Option<cross::Target>,
     pub kernel_build: Option<PathBuf>,
     pub board: Option<String>,
+    /// `--with` and `--without`, as given.
+    pub with: Vec<String>,
+    pub without: Vec<String>,
+    known: OnceLock<Known>,
+    /// The options that differ from their defaults, for messages.
+    pub changed_options: Vec<String>,
     project_lock: Option<Arc<layout::ProjectLock>>,
     compiler_caches: OnceLock<CompilerCaches>,
 }
@@ -47,6 +54,10 @@ impl Default for Options {
             cross: None,
             kernel_build: None,
             board: None,
+            with: Vec::new(),
+            without: Vec::new(),
+            known: OnceLock::new(),
+            changed_options: Vec::new(),
             project_lock: None,
             compiler_caches: OnceLock::new(),
         }
@@ -130,6 +141,22 @@ impl Options {
             Some(target) => Platform::named_in(&target.triple).unwrap_or_default(),
             None => crate::toolchain::host_platform(),
         }
+    }
+
+    /// Reads the options that the project declares and applies the requested choices.
+    pub fn select_options(&mut self, root: &Path) -> Result<(), String> {
+        let selected = project_config::select_for(root, &self.with, &self.without)?;
+        self.known = OnceLock::from(Known {
+            platform: self.platform(),
+            options: selected.macros,
+        });
+        self.changed_options = selected.changed;
+        Ok(())
+    }
+
+    /// What the include scan can assume about macros in this build.
+    pub fn known(&self) -> &Known {
+        self.known.get_or_init(|| self.platform().into())
     }
 
     pub fn cache_dir(&self) -> PathBuf {

@@ -2,7 +2,7 @@
 mod cache;
 
 use easypp_core::{
-    cond::{Conditions, Platform},
+    cond::{Conditions, Known},
     depfile,
     options::Options,
     process,
@@ -643,7 +643,7 @@ fn visit(
     Ok(())
 }
 
-fn parse(text: &str, platform: Platform) -> Unit {
+fn parse(text: &str, known: &Known) -> Unit {
     // Skip ordinary sources quickly, then mask comments and literals before
     // looking at statements. Like include discovery, this is not a preprocessor.
     if !text.contains("module") && !text.contains("import") {
@@ -653,7 +653,7 @@ fn parse(text: &str, platform: Platform) -> Unit {
         .replace("\\\r\n", "")
         .replace("\\\n", "");
     let text = mask_comments_and_literals(&spliced);
-    let mut conditions = Conditions::new(platform);
+    let mut conditions = Conditions::new(known);
     let mut code = String::new();
     for line in text.lines() {
         if let Some(directive) = line.trim_start().strip_prefix('#') {
@@ -762,13 +762,16 @@ mod tests {
     #[test]
     fn declarations_follow_byte_order_marks_and_stray_quotes() {
         assert!(
-            parse("\u{feff}import score;\n", Platform::Linux)
-                .imports
-                .contains("score")
+            parse(
+                "\u{feff}import score;\n",
+                &easypp_core::cond::Platform::Linux.into()
+            )
+            .imports
+            .contains("score")
         );
         let unit = parse(
             "module;\n#if 0\ndon't\n#endif\nexport module score;\n",
-            Platform::Linux,
+            &easypp_core::cond::Platform::Linux.into(),
         );
         assert_eq!(unit.provides.as_deref(), Some("score"));
     }

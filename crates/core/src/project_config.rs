@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
+mod options;
 mod sources;
+pub use options::{Selected, select_for};
 pub use sources::{Sources, read_with_libraries};
 
 pub const FILE: &str = "easypp.conf";
@@ -34,6 +36,8 @@ pub struct Configuration {
     pub exclude: Vec<SourcePattern>,
     #[serde(default)]
     pub compile: Vec<CompileRule>,
+    #[serde(default)]
+    options: toml::Table,
 }
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
@@ -413,6 +417,7 @@ pub fn read(root: &Path) -> Result<Configuration, String> {
     let path = root.join(FILE);
     let configuration: Configuration = read_file(&path)?;
     validate_sources(&path, &configuration.dependencies)?;
+    options::validate(&configuration.options).map_err(|e| format!("{}: {e}", path.display()))?;
     for (name, profile) in &configuration.environment {
         if !is_source_name(name) || name == "local" {
             return Err(format!(

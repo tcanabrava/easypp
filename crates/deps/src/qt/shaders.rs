@@ -2,7 +2,7 @@
 
 use super::Manifest;
 use crate::codegen::{self, Context, Host, Inputs, Package, Plan, Role, Step, Tool};
-use easypp_core::cond::Platform;
+use easypp_core::cond::Known;
 use easypp_core::process;
 use easypp_core::source::{include_target, include_tokens};
 use std::collections::BTreeSet;
@@ -131,7 +131,7 @@ fn shader_dependencies(source: &Path) -> Vec<PathBuf> {
         }
         if let (Some(dir), Ok(text)) = (path.parent(), fs::read_to_string(&path)) {
             pending.extend(
-                include_tokens(&text, Platform::Other)
+                include_tokens(&text, &Known::default())
                     .iter()
                     .map(|token| dir.join(include_target(token).0)),
             );

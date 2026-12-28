@@ -19,7 +19,7 @@ use crate::codegen::{
 };
 use crate::system::SysDep;
 use easypp_core::{
-    cond::Platform,
+    cond::Known,
     foreground::Foreground,
     layout,
     source::{Lang, has_header_extension, include_target, include_tokens},
@@ -196,7 +196,7 @@ impl QtFiles {
         files: &[PathBuf],
         mut moc: Vec<PathBuf>,
         unresolved: &BTreeSet<String>,
-        platform: Platform,
+        known: &Known,
     ) -> Result<Self, String> {
         let with_ext = |ext: &str| -> Vec<PathBuf> {
             files
@@ -264,7 +264,7 @@ impl QtFiles {
         } else {
             None
         };
-        let included_moc = included_moc_headers(files, &moc, unresolved, platform)?;
+        let included_moc = included_moc_headers(files, &moc, unresolved, known)?;
         for header in included_moc.keys() {
             if !moc.contains(header) {
                 moc.push(header.clone());
@@ -310,7 +310,7 @@ fn included_moc_headers(
     files: &[PathBuf],
     needs_moc: &[PathBuf],
     unresolved: &BTreeSet<String>,
-    platform: Platform,
+    known: &Known,
 ) -> Result<HashMap<PathBuf, String>, String> {
     let mut included = HashMap::new();
     if !unresolved.iter().any(|name| moc_header(name).is_some()) {
@@ -327,7 +327,7 @@ fn included_moc_headers(
     {
         let text = fs::read_to_string(source)
             .map_err(|error| format!("cannot read {}: {error}", source.display()))?;
-        for token in include_tokens(&text, platform) {
+        for token in include_tokens(&text, known) {
             let (include, _) = include_target(&token);
             let Some((folder, stem)) = moc_header(include).filter(|_| unresolved.contains(include))
             else {

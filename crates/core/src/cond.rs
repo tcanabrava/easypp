@@ -5,9 +5,10 @@
 //! the platform is true, one known not to be is false, anything else is
 //! unknown. Only a block that is *certainly* false is skipped; unknown blocks
 //! are scanned as before, so header guards and feature macros keep working.
+//! The macros of the options that a project declares are always known.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The system a source file is compiled for.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -97,6 +98,12 @@ pub enum Truth {
     Unknown,
 }
 
+impl From<bool> for Truth {
+    fn from(value: bool) -> Self {
+        if value { Truth::True } else { Truth::False }
+    }
+}
+
 impl Truth {
     fn not(self) -> Truth {
         match self {
@@ -123,19 +130,55 @@ impl Truth {
     }
 }
 
-/// The macros known for a platform, except those that the file changes itself.
-#[derive(Default)]
-struct Macros {
-    platform: Platform,
+/// What is known about macros before reading a file.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Known {
+    pub platform: Platform,
+    /// The macros of the project's options, with their values if defined.
+    pub options: BTreeMap<String, Option<String>>,
+}
+
+impl From<Platform> for Known {
+    fn from(platform: Platform) -> Self {
+        Self {
+            platform,
+            options: BTreeMap::new(),
+        }
+    }
+}
+
+impl Known {
+    fn defines(&self, name: &str) -> Truth {
+        match self.options.get(name) {
+            Some(value) => Truth::from(value.is_some()),
+            None => self.platform.defines(name),
+        }
+    }
+}
+
+/// The known macros, except those that the file changes itself.
+struct Macros<'a> {
+    known: &'a Known,
     changed: BTreeSet<String>,
 }
 
-impl Macros {
+impl Macros<'_> {
     fn defined(&self, name: &str) -> Truth {
         if self.changed.contains(name) {
             Truth::Unknown
         } else {
-            self.platform.defines(name)
+            self.known.defines(name)
+        }
+    }
+
+    /// The number that an option's macro stands for in `#if`.
+    fn number(&self, name: &str) -> Option<i64> {
+        if self.changed.contains(name) {
+            return None;
+        }
+        match self.known.options.get(name)? {
+            Some(value) => value.parse().ok(),
+            None => Some(0),
         }
     }
 
@@ -146,14 +189,15 @@ impl Macros {
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .next()
             .unwrap_or_default();
-        if self.platform.defines(name) != Truth::Unknown {
+        if self.known.defines(name) != Truth::Unknown {
             self.changed.insert(name.to_owned());
         }
     }
 
     /// Evaluates an `#if` expression: `defined(X)`, `defined X`, `!`, `&&`,
-    /// `||`, parentheses, integer literals and macro names. Anything else
-    /// (comparisons, arithmetic) makes the whole expression unknown.
+    /// `||`, parentheses, integer literals and macro names, and `==` or `!=`
+    /// between numbers and options. Anything else (other comparisons,
+    /// arithmetic) makes the whole expression unknown.
     fn eval(&self, expr: &str) -> Truth {
         let mut parser = Parser {
             input: expr.split("//").next().unwrap_or_default(),
@@ -176,7 +220,7 @@ impl Macros {
 /// in the input so `Macros::eval` treats the whole expression as unknown.
 struct Parser<'a> {
     input: &'a str,
-    macros: &'a Macros,
+    macros: &'a Macros<'a>,
 }
 
 impl<'a> Parser<'a> {
@@ -232,39 +276,52 @@ impl<'a> Parser<'a> {
             }
             return Some(self.macros.defined(name));
         }
-        if let Ok(number) = token.trim_end_matches(['L', 'l', 'U', 'u']).parse::<i64>() {
-            return Some(if number != 0 {
-                Truth::True
-            } else {
-                Truth::False
-            });
+        if let Some(number) = self.number(token) {
+            let equal = self.eat("==");
+            if equal || self.eat("!=") {
+                let other = self.word()?;
+                let options = &self.macros.known.options;
+                return (options.contains_key(token) || options.contains_key(other))
+                    .then_some((number == self.number(other)?) == equal)
+                    .map(Truth::from);
+            }
+            return Some(Truth::from(number != 0));
+        }
+        // An option can stand for a word, whose own value is not known.
+        if self.macros.known.options.contains_key(token) {
+            return Some(Truth::Unknown);
         }
         token
             .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             .then(|| self.macros.defined(token))
     }
+
+    fn number(&self, token: &str) -> Option<i64> {
+        let literal = token.trim_end_matches(['L', 'l', 'U', 'u']).parse().ok();
+        literal.or_else(|| self.macros.number(token))
+    }
 }
 
 /// Tracks nested `#if` blocks while reading a file line by line.
-pub struct Conditions {
+pub struct Conditions<'a> {
     /// Per open `#if`: (this branch's truth, some earlier branch was certainly taken).
     stack: Vec<(Truth, bool)>,
     /// Depth of the outermost open `#if` that must not count as undecided,
     /// because its answer changes with installed packages or the profile.
     varies: Option<usize>,
-    macros: Macros,
+    macros: Macros<'a>,
     /// The macro of an outermost `#ifndef X` just before its `#define X`.
     guard: Option<String>,
     guarded: bool,
 }
 
-impl Conditions {
-    pub fn new(platform: Platform) -> Self {
+impl<'a> Conditions<'a> {
+    pub fn new(known: &'a Known) -> Self {
         Self {
             stack: Vec::new(),
             varies: None,
             macros: Macros {
-                platform,
+                known,
                 changed: BTreeSet::new(),
             },
             guard: None,
@@ -382,8 +439,8 @@ mod tests {
     #[test]
     fn evaluates_expressions() {
         let macros = Macros {
-            platform: Platform::Linux,
-            ..Macros::default()
+            known: &Platform::Linux.into(),
+            changed: BTreeSet::new(),
         };
         let eval = |expr| macros.eval(expr);
         assert_eq!(eval("0"), Truth::False);
@@ -406,7 +463,8 @@ mod tests {
 
     #[test]
     fn tracks_branches() {
-        let mut c = Conditions::new(Platform::Linux);
+        let known = Platform::Linux.into();
+        let mut c = Conditions::new(&known);
         c.directive("ifdef _WIN32");
         assert!(!c.active());
         c.directive("elif defined(__APPLE__)");
@@ -431,8 +489,59 @@ mod tests {
         assert!(c.active());
     }
 
+    #[test]
+    fn declared_options_are_always_known() {
+        let options = [
+            ("WITH_SSL", Some("1")),
+            ("WITH_GUI", None),
+            ("BACKEND", Some("2")),
+            ("NAME", Some("lite")),
+        ];
+        let known = Known {
+            platform: Platform::Linux,
+            options: options
+                .map(|(name, value)| (name.to_owned(), value.map(str::to_owned)))
+                .into(),
+        };
+        let active = |lines: &[&str]| {
+            let mut conditions = Conditions::new(&known);
+            for line in lines {
+                conditions.directive(line);
+            }
+            (conditions.active(), conditions.undecided())
+        };
+        for (condition, on) in [
+            ("ifdef WITH_SSL", true),
+            ("ifdef WITH_GUI", false),
+            ("if WITH_SSL && !WITH_GUI", true),
+            ("if defined(WITH_GUI) || defined WITH_SSL", true),
+            ("if WITH_GUI", false),
+            ("if BACKEND == 2", true),
+            ("if BACKEND != 2", false),
+            ("if 1 == BACKEND", false),
+            ("if WITH_GUI == 0", true),
+            ("if defined(NAME)", true),
+        ] {
+            assert_eq!(active(&[condition]), (on, false), "{condition}");
+            assert_eq!(active(&[condition, "else"]), (!on, false), "{condition}");
+        }
+        // What easypp cannot evaluate stays undecided.
+        for condition in [
+            "if BACKEND > 1",
+            "if NAME",
+            "if NAME == lite",
+            "if BACKEND == X",
+        ] {
+            assert_eq!(active(&[condition]), (true, true), "{condition}");
+        }
+        // The file can still set the macro itself.
+        let own = ["ifndef WITH_GUI", "define WITH_GUI 1", "endif"];
+        assert!(active(&[&own[..], &["if WITH_GUI"]].concat()).0);
+    }
+
     fn active(platform: Platform, lines: &[&str]) -> bool {
-        let mut conditions = Conditions::new(platform);
+        let known = platform.into();
+        let mut conditions = Conditions::new(&known);
         for line in lines {
             conditions.directive(line);
         }
@@ -442,7 +551,8 @@ mod tests {
     #[test]
     fn a_header_guard_is_not_an_undecided_condition() {
         let undecided = |lines: &[&str]| {
-            let mut conditions = Conditions::new(Platform::Linux);
+            let known = Platform::Linux.into();
+            let mut conditions = Conditions::new(&known);
             for line in lines {
                 conditions.directive(line);
             }

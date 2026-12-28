@@ -26,6 +26,7 @@ mod incremental;
 mod install;
 mod libraries;
 mod modules;
+mod options;
 mod package;
 mod platforms;
 mod random_edits;

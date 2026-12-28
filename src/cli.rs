@@ -74,6 +74,7 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
                     "board" => matches!(name, "build" | "run" | "info"),
                     "kernel_build" => matches!(name, "build" | "test" | "info"),
                     "target" | "sysroot" => !matches!(name, "debug" | "export-cmake" | "submit"),
+                    "with" | "without" => !matches!(name, "deps" | "submit"),
                     _ => true,
                 };
                 let heading = match flag {
@@ -145,9 +146,13 @@ impl Cli {
         let (mut current, mut selected) = (&cmd, &matches);
         let mut seen = std::collections::HashSet::new();
         loop {
-            if let Some(mut flags) = selected.get_many::<clap::Id>("global_flags")
-                && let Some(id) = flags.find(|id| !seen.insert(*id))
-            {
+            // Options that take several values repeat within one level.
+            let flags: std::collections::BTreeSet<_> = selected
+                .get_many::<clap::Id>("global_flags")
+                .into_iter()
+                .flatten()
+                .collect();
+            if let Some(id) = flags.into_iter().find(|id| !seen.insert(*id)) {
                 let arg = current
                     .get_arguments()
                     .find(|arg| arg.get_id() == id)
@@ -298,6 +303,12 @@ pub struct BuildArgs {
     /// Select a built-in or project firmware board.
     #[arg(long, global = true, value_name = "BOARD")]
     board: Option<String>,
+    /// Turn on a project option, or pick one of its choices with NAME=CHOICE.
+    #[arg(long, global = true, value_name = "OPTION", value_delimiter = ',')]
+    with: Vec<String>,
+    /// Turn off a project option.
+    #[arg(long, global = true, value_name = "OPTION", value_delimiter = ',')]
+    without: Vec<String>,
 }
 
 impl BuildArgs {
@@ -423,6 +434,8 @@ impl TryFrom<BuildArgs> for Options {
         options.sanitize &= !args.no_sanitize;
         options.shared = matches!(args.linkage, Some(Linkage::Shared));
         options.board = args.board;
+        options.with = args.with;
+        options.without = args.without;
         options.kernel_build = args
             .kernel_build
             .map(|path| {

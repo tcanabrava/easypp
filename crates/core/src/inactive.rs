@@ -4,7 +4,7 @@
 //! not know, such as `HAVE_CUDA`. Where an unused package would become a
 //! requirement, the compiler can tell which of these blocks are really on.
 
-use crate::cond::Platform;
+use crate::cond::Known;
 use crate::options::Options;
 use crate::source::{
     Lang, OPENMP_PRAGMA, conditional_includes, include_target, include_tokens, is_header,
@@ -31,14 +31,14 @@ struct File {
     external: BTreeMap<String, bool>,
 }
 
-fn read(path: &Path, dirs: &[PathBuf], platform: Platform) -> File {
+fn read(path: &Path, dirs: &[PathBuf], known: &Known) -> File {
     let mut file = File::default();
     let Ok(bytes) = fs::read(path) else {
         return file;
     };
     let text = String::from_utf8_lossy(&bytes);
-    let conditional = conditional_includes(&text, platform);
-    for token in include_tokens(&text, platform) {
+    let conditional = conditional_includes(&text, known);
+    for token in include_tokens(&text, known) {
         if token == OPENMP_PRAGMA {
             file.external.insert(token, false);
             continue;
@@ -74,7 +74,7 @@ pub fn headers(
     candidate: impl Fn(&str) -> bool,
     command: impl Fn(&Unit, &BTreeSet<&str>) -> Vec<String>,
 ) -> BTreeSet<String> {
-    let platform = opts.platform();
+    let known = opts.known();
     let mut files: HashMap<(&[PathBuf], PathBuf), File> = HashMap::new();
     let mut reached = HashSet::new();
     let mut certain = BTreeSet::new();
@@ -114,7 +114,7 @@ pub fn headers(
             };
             let file = files
                 .entry((&unit.include_dirs, path.clone()))
-                .or_insert_with(|| read(&path, &unit.include_dirs, platform));
+                .or_insert_with(|| read(&path, &unit.include_dirs, known));
             for (name, maybe) in &file.external {
                 *external.entry(name.clone()).or_insert(true) &= conditional || *maybe;
             }

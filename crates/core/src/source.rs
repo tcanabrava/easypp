@@ -1,6 +1,6 @@
 //! Source classification and lightweight scanning for project conventions.
 
-use crate::cond::{Conditions, Platform};
+use crate::cond::{Conditions, Known};
 use crate::layout::{
     ExecutableSelection, LIBS_DIR, NameFilter, THIRDPARTY_DIR, sorted_entries, walk,
 };
@@ -130,20 +130,20 @@ fn presence_operands(text: &str) -> impl Iterator<Item = Option<&str>> {
 }
 
 /// Extracts the targets of `#include "..."` and `#include <...>` lines,
-/// skipping blocks that are certainly off on `platform` (`#ifdef _WIN32`,
+/// skipping blocks that are certainly off with these `known` macros (`#ifdef _WIN32`,
 /// `#if 0`; see [`crate::cond`]). Also reports, once per file each: a
 /// `#pragma omp` line as [`OPENMP_PRAGMA`], a Q_OBJECT-style line as
 /// [`MOC_MARKER`], and `#include MACRO` as [`MACRO_INCLUDE`].
 ///
 /// Keep the opening delimiter so cached scans retain the include search mode.
-pub fn include_tokens(text: &str, platform: Platform) -> Vec<String> {
-    scan_includes(text, platform).0
+pub fn include_tokens(text: &str, known: &Known) -> Vec<String> {
+    scan_includes(text, known).0
 }
 
 /// The includes that appear only in `#if` blocks whose condition is unknown,
 /// spelled like in `include_tokens()`.
-pub fn conditional_includes(text: &str, platform: Platform) -> BTreeSet<String> {
-    let (tokens, certain) = scan_includes(text, platform);
+pub fn conditional_includes(text: &str, known: &Known) -> BTreeSet<String> {
+    let (tokens, certain) = scan_includes(text, known);
     tokens
         .into_iter()
         .filter(|token| !token.starts_with('#') && !certain.contains(token))
@@ -151,10 +151,10 @@ pub fn conditional_includes(text: &str, platform: Platform) -> BTreeSet<String> 
 }
 
 /// All tokens, and the includes that are certainly compiled.
-fn scan_includes(text: &str, platform: Platform) -> (Vec<String>, BTreeSet<String>) {
+fn scan_includes(text: &str, known: &Known) -> (Vec<String>, BTreeSet<String>) {
     let mut certain = BTreeSet::new();
     let text = directive_text(text);
-    let mut conditions = Conditions::new(platform);
+    let mut conditions = Conditions::new(known);
     let (mut openmp, mut moc, mut macro_include, mut main) = (false, false, false, false);
     let mut out = Vec::new();
     for line in text.lines() {
@@ -331,7 +331,7 @@ pub fn project_dependencies(
     root: &Path,
     executables: &ExecutableSelection,
     config: &Configuration,
-    platform: Platform,
+    known: &Known,
 ) -> ProjectDependencies {
     let thirdparty = root.join(THIRDPARTY_DIR);
     let vendors = config.vendors(root);
@@ -352,7 +352,7 @@ pub fn project_dependencies(
     for file in files {
         deps.uses_cuda |= Lang::of(&file) == Some(Lang::Cuda);
         if let (Ok(text), Some(parent)) = (fs::read_to_string(&file), file.parent()) {
-            for token in include_tokens(&text, platform) {
+            for token in include_tokens(&text, known) {
                 let (name, quoted) = include_target(&token);
                 if !(token.starts_with('#') || quoted && parent.join(name).is_file()) {
                     deps.headers.insert(name.to_owned());
@@ -476,7 +476,7 @@ fn mask_source(mut text: &str, keep_includes: bool) -> String {
 #[cfg(test)]
 mod tests {
     fn includes(text: &str) -> Vec<String> {
-        include_tokens(text, Platform::Linux)
+        include_tokens(text, &crate::cond::Platform::Linux.into())
             .into_iter()
             .map(|token| include_target(&token).0.to_owned())
             .collect()
@@ -502,7 +502,7 @@ mod tests {
                 project.path(),
                 &ExecutableSelection::ALL,
                 &Configuration::default(),
-                Platform::Linux,
+                &crate::cond::Platform::Linux.into(),
             )
         };
         assert_eq!(scan().headers, BTreeSet::from(["local.h".into()]));
@@ -528,7 +528,7 @@ mod tests {
             project.path(),
             &selection,
             &Configuration::default(),
-            Platform::Linux,
+            &crate::cond::Platform::Linux.into(),
         );
         assert_eq!(
             deps.headers,
@@ -554,7 +554,12 @@ mod tests {
         )
         .unwrap();
         let config = crate::project_config::read(root).unwrap();
-        let deps = project_dependencies(root, &ExecutableSelection::ALL, &config, Platform::Linux);
+        let deps = project_dependencies(
+            root,
+            &ExecutableSelection::ALL,
+            &config,
+            &crate::cond::Platform::Linux.into(),
+        );
         assert_eq!(deps.headers, BTreeSet::from(["external.h".into()]));
         assert!(!deps.uses_cuda);
     }
@@ -583,7 +588,7 @@ mod tests {
                 project.path(),
                 &executables,
                 &Configuration::default(),
-                Platform::Linux,
+                &crate::cond::Platform::Linux.into(),
             )
         };
         let deps = scan();
@@ -703,7 +708,10 @@ const char* description = R"example(
 #endif
 "#;
         assert_eq!(include_presence_tests(text), ["\"pkg/one.h", "<pkg/two.h"]);
-        assert_eq!(include_tokens(text, Platform::Linux), ["<real.h"]);
+        assert_eq!(
+            include_tokens(text, &crate::cond::Platform::Linux.into()),
+            ["<real.h"]
+        );
         assert!(may_test_header(text, Path::new("pkg/one.h")));
         assert!(!may_test_header(text, Path::new("comment.h")));
         assert!(may_test_header(

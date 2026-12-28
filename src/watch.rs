@@ -100,6 +100,7 @@ pub fn run(root: &Path, opts: &mut Options, requested: Option<&str>) {
                     if let Err(e) = project_config::select_environment(root, requested, false)
                         .and_then(|name| {
                             opts.environment = name;
+                            opts.select_options(root)?;
                             regenerate(root, opts, last.is_none(), &mut inputs)
                         })
                     {

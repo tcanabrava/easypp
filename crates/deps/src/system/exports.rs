@@ -160,7 +160,7 @@ impl System {
                 let Ok(bytes) = fs::read(path) else { continue };
                 let text = String::from_utf8_lossy(&bytes);
                 let Some(found) = names_in(&text) else {
-                    let tokens = include_tokens(&text, host_platform());
+                    let tokens = include_tokens(&text, &host_platform().into());
                     next.extend(tokens.iter().filter_map(|token| {
                         let (name, quoted) = include_target(token);
                         let beside = path.with_file_name(name);

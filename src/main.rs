@@ -224,7 +224,7 @@ fn run_action(
         {
             ui::status("Environment", name);
         }
-        Ok(())
+        opts.select_options(root)
     };
     if let Actions::Test(args) = &action
         && args.list
@@ -551,6 +551,9 @@ fn run_action(
     }
     if let Some(targets) = &mut selection.userspace {
         resolve_debug(targets)?;
+    }
+    if builds_project && !opts.changed_options.is_empty() {
+        ui::status("Options", &opts.changed_options.join(", "));
     }
     let project =
         project::load_selected(&root, &opts, &selection, generation).map_err(|error| {

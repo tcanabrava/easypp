@@ -521,7 +521,8 @@ fn discover(
     exports: bool,
 ) -> Result<Project, String> {
     // Libraries.
-    let configuration = project_config::read_with_libraries(root, selection.userspace.is_some())?;
+    let mut configuration =
+        project_config::read_with_libraries(root, selection.userspace.is_some())?;
     if !exports {
         for path in project_config::unmatched_paths(&configuration.compile, root) {
             ui::warn(&format!(
@@ -533,6 +534,7 @@ fn discover(
             .chain(project_config::joined_flags(&configuration.compile))
             .for_each(|advice| ui::warn(&advice));
     }
+    configuration.define_options(opts.known())?;
     let mut entries = Vec::new();
     if selection.userspace.is_some() || selection.firmware {
         entries = sorted_entries(Path::new(LIBS_DIR));
@@ -1027,7 +1029,7 @@ impl Discovery<'_> {
             &mut scan.external,
             self.system,
             &self.config.soap,
-            self.opts.platform(),
+            self.opts.known(),
         )?;
         build.codegen.quote_dirs = scan.quote_dirs;
         build.codegen.angle_dirs = scan.angle_dirs;

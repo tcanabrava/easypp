@@ -30,6 +30,7 @@ own builds may make additional decisions that easypp cannot report.
   `#ifdef _WIN32` in a Linux build. The target comes from `--target`, or from
   the compiler that `CC` and `CXX` select. Other macros, such as `HAVE_HDF5`,
   can come from anywhere, so easypp still links the packages of those blocks.
+  Declare them as [project options](#project-options) to link only what is selected.
   The build ignores the CUDA runtime and NCCL, and `export-cmake` and recipes ignore every
   package, when the compiler finds that the current flags switch its blocks off.
   Blocks that depend on `__has_include` or `NDEBUG` always count.
@@ -726,6 +727,54 @@ of `CC` or `CXX` before `src/libs`. For native C and C++ builds it then
 checks `CPPFLAGS`, the language's `CFLAGS` or `CXXFLAGS`, and matching
 compile rules in that order. These project headers take precedence over
 installed packages with the same header name.
+
+### Project options
+
+Declare the choices that your program offers in `[options]` in `easypp.conf`:
+
+```toml
+[options]
+ssl = false              # a switch and its default
+ui = ["qt", "gtk"]       # pick exactly one, the first is the default
+```
+
+```sh
+easypp build --with ssl --with ui=gtk
+easypp run --with ssl,ui=gtk
+```
+
+A switch `ssl` defines `WITH_SSL=1` in every C, C++ and CUDA file when it is on. The
+choice `ui=gtk` defines `WITH_UI_GTK=1`. Nothing is defined for the others. Test the
+macros with `#ifdef`, `#if` or `#if NAME == 2`:
+
+```cpp
+#ifdef WITH_UI_GTK
+#include "ui_gtk/window.h"
+#else
+#include "ui_qt/window.h"
+#endif
+```
+
+easypp links only the libraries and packages that the selected side includes. It still
+builds every library in `src/libs`, so their packages must be installed. The selection
+applies to one command. A build prints the options that differ from their defaults.
+Use `--without ssl` to turn a switch off.
+
+A table adds a description, or the macro that an existing project already uses:
+
+```toml
+[options]
+tls = { define = "OUR_TLS", default = true, about = "Encrypt connections" }
+zip = { define = "!NO_ZIP" }        # NO_ZIP is defined while zip is off
+
+[options.crypto]
+default = "openssl"
+choices.openssl = { define = "CRYPTO=1" }
+choices.mbedtls = { define = "CRYPTO=2" }
+```
+
+Do not set the macro of an option in `[[compile]]`, `CPPFLAGS`, `CFLAGS` or `CXXFLAGS`
+too. easypp stops with an error if you do. Only the `easypp.conf` at the project root can declare options.
 
 ### Environment files
 

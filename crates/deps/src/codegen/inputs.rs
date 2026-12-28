@@ -4,7 +4,7 @@ use super::{Generator, Host, Input, Need, Plan, Role, Step, Tool, Tools};
 use crate::qt::{self, QtFiles, dbus, shaders, translations, wayland};
 use crate::system::{SysDep, System};
 use crate::{glib, grammar, kde, protobuf, soap};
-use easypp_core::{cond::Platform, project_config::SoapBinding};
+use easypp_core::{cond::Known, project_config::SoapBinding};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -79,14 +79,14 @@ impl Inputs {
         unresolved: &mut BTreeSet<String>,
         system: &System,
         soap_bindings: &[SoapBinding],
-        platform: Platform,
+        known: &Known,
     ) -> Result<Self, String> {
         Ok(Self {
             quote_dirs: BTreeSet::new(),
             angle_dirs: BTreeSet::new(),
             kconfig: kde::discover(files)?,
-            qt: QtFiles::from_files(base, files, moc, unresolved, platform)?,
-            dbus: dbus::discover(base, files, platform)?,
+            qt: QtFiles::from_files(base, files, moc, unresolved, known)?,
+            dbus: dbus::discover(base, files, known)?,
             translations: translations::discover(base, files)?,
             wayland: wayland::discover(files, unresolved, system)?,
             shaders: shaders::discover(base, files),

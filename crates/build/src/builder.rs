@@ -26,7 +26,7 @@ use crate::hints;
 use crate::project::{BuildInputs, Library, Project, Target};
 use easypp_core::{
     compiler_cache,
-    cond::Platform,
+    cond::{Known, Platform},
     generated,
     layout::{ExecutableSelection, NameFilter},
     options::Options,
@@ -1479,7 +1479,7 @@ pub fn up_to_date(
 #[derive(Default)]
 pub struct Freshness<'a> {
     project: Option<&'a Project>,
-    platform: Platform,
+    known: Known,
     include_times: crate::cache::IncludeTimes,
     programs: HashMap<OsString, String>,
     inputs: HashMap<PathBuf, Option<(SystemTime, Option<FileId>)>>,
@@ -1618,7 +1618,7 @@ fn header_may_have_changed(
     root: &Path,
     nested: Option<&Path>,
     inputs: &[PathBuf],
-    platform: Platform,
+    known: &Known,
 ) -> bool {
     use easypp_core::source::{MACRO_INCLUDE, include_target, include_tokens, may_test_header};
     let Ok(text) = generated::open_regular(input).and_then(std::io::read_to_string) else {
@@ -1627,7 +1627,7 @@ fn header_may_have_changed(
     if text.contains("__has_include") && nested.is_none_or(|path| may_test_header(&text, path)) {
         return true;
     }
-    include_tokens(&text, platform).iter().any(|token| {
+    include_tokens(&text, known).iter().any(|token| {
         if token == MACRO_INCLUDE {
             return true;
         }
@@ -1648,7 +1648,7 @@ impl<'a> Freshness<'a> {
     fn for_project(project: &'a Project, opts: &Options) -> Self {
         Self {
             project: Some(project),
-            platform: opts.platform(),
+            known: opts.known().clone(),
             ..Self::default()
         }
     }
@@ -1702,7 +1702,7 @@ impl<'a> Freshness<'a> {
             inputs.iter().find_map(|input| {
                 let dir = input.parent()?;
                 if self.modified(dir).is_some_and(|time| time > cutoff)
-                    && header_may_have_changed(input, dir, None, inputs, self.platform)
+                    && header_may_have_changed(input, dir, None, inputs, &self.known)
                 {
                     return Some(dir.to_owned());
                 }
@@ -1724,7 +1724,7 @@ impl<'a> Freshness<'a> {
                                     root,
                                     Some(path),
                                     inputs,
-                                    self.platform,
+                                    &self.known,
                                 ))
                             .then(|| root.join(path))
                         })

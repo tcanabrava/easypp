@@ -33,8 +33,9 @@ pub fn for_project(
     executables: &ExecutableSelection,
     opts: &Options,
 ) -> Result<Vec<Requirement>, String> {
-    let config = project_config::read_with_libraries(root, true)?;
-    let dependencies = source::project_dependencies(root, executables, &config, opts.platform());
+    let mut config = project_config::read_with_libraries(root, true)?;
+    config.define_options(opts.known())?;
+    let dependencies = source::project_dependencies(root, executables, &config, opts.known());
     let inactive = inactive_headers(root, &config, &dependencies, opts);
     let ProjectDependencies {
         mut headers,
