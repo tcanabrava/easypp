@@ -98,6 +98,17 @@ pub struct BuildInputs {
 }
 
 impl BuildInputs {
+    fn from_files(files: &[PathBuf]) -> Self {
+        Self {
+            sources: files
+                .iter()
+                .filter(|file| Lang::of(file).is_some())
+                .cloned()
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     /// Paths that select compile rules, paired with the language of their output.
     /// A source with an inline moc include already occurs in `sources`.
     pub fn compile_inputs(&self) -> impl Iterator<Item = (&Path, Lang)> {
@@ -184,10 +195,7 @@ impl Library {
             name,
             dir,
             include_root,
-            build: BuildInputs {
-                sources: compilation_sources(files),
-                ..Default::default()
-            },
+            build: BuildInputs::from_files(files),
             deps: BTreeSet::new(),
             visibility: Visibility::default(),
             abi_flags: Vec::new(),
@@ -580,22 +588,12 @@ fn discover(
     };
     let index = cache.as_mut().map(|c| c.take_index()).unwrap_or_default();
 
-    let mut collect = |enabled, kind| {
-        if enabled {
-            collect_targets(
-                kind,
-                &executables.filter,
-                &generated,
-                &configuration.exclude,
-                Path::new(""),
-                &mut inventory,
-            )
-        } else {
-            Ok(Vec::new())
-        }
-    };
-    let mut bins = collect(executables.binaries, Kind::Bin)?;
-    let mut tests = collect(executables.tests, Kind::Test)?;
+    let (mut bins, mut tests) = executable_inventory(
+        &executables,
+        &generated,
+        &configuration.exclude,
+        &mut inventory,
+    )?;
     let generated_root = generated.library_root();
     let mut discovery = Discovery {
         canonical_root: includes::canonical(root),
@@ -1030,14 +1028,6 @@ pub(crate) fn library_with_file<'a>(
     })
 }
 
-fn compilation_sources(files: &[PathBuf]) -> Vec<PathBuf> {
-    files
-        .iter()
-        .filter(|file| Lang::of(file).is_some())
-        .cloned()
-        .collect()
-}
-
 fn component_files(
     entry: &Path,
     generated: &Generated,
@@ -1056,14 +1046,16 @@ fn component_files(
     files
 }
 
-fn collect_targets(
+/// Select and validate entries once. Previews keep only names, while a
+/// build retains each component's files for dependency discovery.
+fn collect_targets<T>(
     kind: Kind,
     filter: &NameFilter,
     generated: &Generated,
     exclude: &[project_config::SourcePattern],
     root: &Path,
-    inventory: &mut Inventory,
-) -> Result<Vec<Target>, String> {
+    mut select: impl FnMut(String, PathBuf, Vec<PathBuf>) -> T,
+) -> Result<Vec<T>, String> {
     let dir = root.join(match kind {
         Kind::Bin => BIN_DIR,
         Kind::Test => TESTS_DIR,
@@ -1080,11 +1072,9 @@ fn collect_targets(
             continue;
         }
         let files = component_files(&entry, generated, exclude, root);
-        let sources = compilation_sources(&files);
-        if sources.is_empty()
-            && !files
-                .iter()
-                .any(|path| grammar::Kind::from_path(path).is_some())
+        if !files
+            .iter()
+            .any(|path| Lang::of(path).is_some() || grammar::Kind::from_path(path).is_some())
         {
             ui::warn(&format!(
                 "ignoring {}: it contains no C/C++ sources or Flex/Bison grammars",
@@ -1099,43 +1089,61 @@ fn collect_targets(
                 entry.display()
             ));
         }
-        inventory.insert(entry.clone(), files);
-        targets.push(Target {
-            name,
-            kind,
-            dir: if entry.is_dir() {
-                entry.clone()
-            } else {
-                dir.clone()
-            },
-            entry,
-            build: BuildInputs {
-                sources,
-                ..Default::default()
-            },
-        });
+        targets.push(select(name, entry, files));
     }
     Ok(targets)
 }
 
+fn executable_inventory(
+    executables: &ExecutableSelection,
+    generated: &Generated,
+    exclude: &[project_config::SourcePattern],
+    inventory: &mut Inventory,
+) -> Result<(Vec<Target>, Vec<Target>), String> {
+    let mut collect = |enabled: bool, kind| {
+        if !enabled {
+            return Ok(Vec::new());
+        }
+        collect_targets(
+            kind,
+            &executables.filter,
+            generated,
+            exclude,
+            Path::new(""),
+            |name, entry, files| {
+                let build = BuildInputs::from_files(&files);
+                inventory.insert(entry.clone(), files);
+                let mut dir = entry.clone();
+                if !dir.is_dir() {
+                    dir.pop();
+                }
+                Target {
+                    name,
+                    kind,
+                    entry,
+                    dir,
+                    build,
+                }
+            },
+        )
+    };
+    Ok((
+        collect(executables.binaries, Kind::Bin)?,
+        collect(executables.tests, Kind::Test)?,
+    ))
+}
+
 /// Inspect the declared targets without executing generator jobs.
-fn preview_targets(
+fn preview_names(
     root: &Path,
     opts: &Options,
     kind: Kind,
     filter: &NameFilter,
-) -> Result<(Vec<Target>, Generation<'static>), String> {
+) -> Result<(Vec<String>, Generation<'static>), String> {
     let exclude = project_config::read(root)?.exclude;
     let (generated, generation) = generator_hook::declared_files(root, opts, kind == Kind::Bin)?;
-    let targets = collect_targets(
-        kind,
-        filter,
-        &generated,
-        &exclude,
-        root,
-        &mut Inventory::new(),
-    )?;
-    Ok((targets, generation))
+    let names = collect_targets(kind, filter, &generated, &exclude, root, |name, _, _| name)?;
+    Ok((names, generation))
 }
 
 /// Prefer a named program over a test, including programs made entirely by a
@@ -1145,15 +1153,14 @@ pub fn debug_target(
     opts: &Options,
     selection: &mut ExecutableSelection,
 ) -> Result<Generation<'static>, String> {
-    let (bins, generation) = preview_targets(root, opts, Kind::Bin, &selection.filter)?;
+    let (bins, generation) = preview_names(root, opts, Kind::Bin, &selection.filter)?;
     selection.binaries = !bins.is_empty();
     selection.tests = bins.is_empty();
     Ok(generation)
 }
 
 pub fn test_names(root: &Path, opts: &Options, filter: &NameFilter) -> Result<Vec<String>, String> {
-    let (tests, _) = preview_targets(root, opts, Kind::Test, filter)?;
-    Ok(tests.into_iter().map(|target| target.name).collect())
+    preview_names(root, opts, Kind::Test, filter).map(|(names, _)| names)
 }
 
 /// A static-only .pc must work with plain --libs. Requires.private would

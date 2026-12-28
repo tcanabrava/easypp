@@ -56,6 +56,24 @@ fn list_tests_previews_the_filter_without_preparing_a_build() {
 }
 
 #[test]
+fn list_tests_checks_the_remaining_inputs_after_exclusions() {
+    let p = Project::temporary("list-test-inputs");
+    p.write("src/tests/empty/drop.c", "")
+        .write("src/tests/empty/helper.h", "")
+        .write("src/tests/lexer/only.l", "")
+        .write("src/tests/parser/only.ypp", "")
+        .write("src/tests/single.c", "")
+        .write("src/tests/single/drop.cpp", "")
+        .write("easypp.conf", "exclude = ['src/tests/**/drop.*']\n");
+
+    // The excluded folder contents must not create a second 'single'.
+    let out = p.run(&["test", "--list"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(out.stdout, b"lexer\nparser\nsingle\n");
+    assert!(!p.exists("build"));
+}
+
+#[test]
 fn test_filter_limits_discovery_and_preserves_unselected_tests() {
     let p = Project::temporary("test-filter");
     let source = "int main(void) { return 0; }\n";
