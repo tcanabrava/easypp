@@ -747,11 +747,13 @@ int main() {
 }
 "#,
         );
-    for (prefix, flag) in [("small", "-fshort-enums"), ("large", "-fno-short-enums")] {
+    let small = ("small", "-fshort-enums", "-lm");
+    let large = ("large", "-fno-short-enums", "-ldl");
+    for (prefix, flag, link) in [small, large] {
         p.write(&format!("{prefix}/include/choicesdk/codec.h"), "")
             .write(
                 &format!("{prefix}/pc/choicesdk.pc"),
-                &format!("Name: choicesdk\nDescription: enum ABI\nVersion: 1\nCflags: -I${{pcfiledir}}/../include -DSDK_INTERNAL {flag}\n"),
+                &format!("Name: choicesdk\nDescription: enum ABI\nVersion: 1\nCflags: -I${{pcfiledir}}/../include -DSDK_INTERNAL {flag}\nLibs: {link}\n"),
             );
     }
     for (linkage, dir) in [
@@ -773,11 +775,9 @@ int main() {
                 .unwrap()
         };
         let report = format!("{dir}/build-report.json");
-        for (first, second, flag) in [
-            ("small", "large", "-fshort-enums"),
-            ("large", "small", "-fno-short-enums"),
-            ("small", "large", "-fshort-enums"),
-        ] {
+        for ((first, flag, link), (second, _, stale)) in
+            [(small, large), (large, small), (small, large)]
+        {
             let build = run(first, second, &["--report"]);
             assert!(build.status.success(), "{}", text(&build));
             let data = read_json(p.dir.join(&report));
@@ -787,8 +787,25 @@ int main() {
                     .unwrap()
                     .ends_with(&format!("/{first}/pc/choicesdk.pc"))
             );
-            let flags = data["programs"][0]["compile_flags"].as_array().unwrap();
-            assert!(flags.iter().any(|f| f == flag), "{flags:?}");
+            // The private SDK's ABI reaches both components. Its link flags
+            // belong to the shared library or to the final static executable.
+            for (component, library) in [("libraries", true), ("programs", false)] {
+                let entry = &data[component][0];
+                let flags = entry["compile_flags"].as_array().unwrap();
+                assert_eq!(flags.iter().filter(|f| *f == flag).count(), 1, "{entry}");
+                assert_eq!(
+                    flags.iter().any(|f| f == "-DSDK_INTERNAL"),
+                    library,
+                    "{entry}"
+                );
+                let links = entry["link_flags"].as_array().unwrap();
+                assert_eq!(
+                    links.iter().any(|f| f == link),
+                    library == (linkage == "shared"),
+                    "{entry}"
+                );
+                assert!(!links.iter().any(|f| f == stale), "{entry}");
+            }
             let client = Command::new(p.dir.join(dir).join("bin/client"))
                 .output()
                 .unwrap();

@@ -502,11 +502,7 @@ fn link(
     // Check cached outputs too. The SDK library can change independently
     // of the link command and its explicit inputs.
     if opts.cross.is_none() {
-        let deps = if opts.shared {
-            &build.compile_system
-        } else {
-            &build.system
-        };
+        let deps = build.linked_system(opts.shared);
         if let Err(error) = library_identity::check(output, deps, &project.compiler_lib_dirs) {
             // Retry the linker after an SDK repair even if its command and
             // explicit inputs stay the same. Preserve a previous build.

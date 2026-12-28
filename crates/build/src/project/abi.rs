@@ -172,11 +172,13 @@ impl Discovery<'_> {
                 abi.check_overrides(toolchain::compile_flags(lang), "environment")?;
             }
         }
-        for (source, _) in build.compile_inputs() {
-            abi.check_overrides(
-                self.generated.compile_options(&self.config.compile, source),
-                &source.display().to_string(),
-            )?;
+        if !self.config.compile.is_empty() {
+            for (source, _) in build.compile_inputs() {
+                abi.check_overrides(
+                    self.generated.compile_options(&self.config.compile, source),
+                    &source.display().to_string(),
+                )?;
+            }
         }
         Ok(abi
             .0

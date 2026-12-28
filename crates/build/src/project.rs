@@ -131,6 +131,15 @@ impl BuildInputs {
             &self.libs
         }
     }
+
+    /// Use the same dependencies to generate link flags and verify the linked SDKs.
+    pub(crate) fn linked_system(&self, shared: bool) -> &[SysDep] {
+        if shared {
+            &self.compile_system
+        } else {
+            &self.system
+        }
+    }
 }
 
 /// One representative use per dependency. A public use wins over any
@@ -789,41 +798,7 @@ fn discover(
     let sdk_metatypes = tools
         .find(codegen::Tool::QmlTypeRegistrar)
         .and_then(qt::sdk_metatypes_directory);
-    let resolve_flags =
-        |build: &mut BuildInputs, entry: &Path, library: Option<&str>, abi: &[String]| {
-            // Keep first-use order for linking and sorted dependencies for compiler flags.
-            let visible = build.compile_system.iter().cloned().collect();
-            build.cflags = discovery.compile_flags(entry, &visible, library);
-            for flag in abi {
-                if !build.cflags.contains(flag) {
-                    build.cflags.push(flag.clone());
-                }
-            }
-            let link = library.is_none() || opts.shared;
-            let qml = sdk_metatypes
-                .as_deref()
-                .filter(|_| build.codegen.qt.qml_module().is_some());
-            if link || qml.is_some() {
-                let ordered = if library.is_some() || opts.shared {
-                    &build.compile_system
-                } else {
-                    &build.system
-                };
-                let mut flags = system.link_flags(ordered);
-                if library.is_none() && cfg!(target_os = "linux") && glib::links_gtk(&flags) {
-                    let export = "-Wl,--export-dynamic";
-                    if !flags.iter().any(|flag| flag == export) {
-                        flags.push(export.into());
-                    }
-                }
-                if let Some(directory) = qml {
-                    build.codegen.qt.set_sdk_metatypes(directory, &flags);
-                }
-                if link {
-                    build.link_flags = flags;
-                }
-            }
-        };
+    let metatypes = sdk_metatypes.as_deref();
     for name in &lib_order {
         let lib = &libs[name];
         let mode = if !opts.shared && lib.private_libs().next().is_some() {
@@ -854,22 +829,24 @@ fn discover(
         lib.abi_flags = abi;
         lib.private_link_flags = private_link_flags;
         lib.private_link_packages = private_link_packages;
-        lib.build.libs = all;
-        lib.build.compile_libs = compile;
-        lib.build.compile_system = compile_system;
-        resolve_flags(&mut lib.build, &lib.dir, Some(name), &lib.abi_flags);
+        let build = &mut lib.build;
+        build.libs = all;
+        build.compile_libs = compile;
+        build.compile_system = compile_system;
+        discovery.prepare_flags(build, &lib.dir, Some(name), &lib.abi_flags, metatypes);
     }
     for target in bins.iter_mut().chain(&mut tests) {
+        let build = &mut target.build;
         let abi = discovery
             .abi_flags(
-                &target.build,
-                &target.build.compile_system,
-                &target.build.compile_libs,
+                build,
+                &build.compile_system,
+                &build.compile_libs,
                 &libs,
                 &package_abi,
             )
             .map_err(|e| format!("{}: {e}", target.name))?;
-        resolve_flags(&mut target.build, &target.entry, None, &abi);
+        discovery.prepare_flags(build, &target.entry, None, &abi, metatypes);
     }
 
     let cuda = uses_cuda
@@ -939,6 +916,48 @@ struct Discovery<'a> {
 }
 
 impl Discovery<'_> {
+    fn prepare_flags(
+        &self,
+        build: &mut BuildInputs,
+        entry: &Path,
+        library: Option<&str>,
+        abi: &[String],
+        sdk_metatypes: Option<&Path>,
+    ) {
+        // Sort compiler inputs, preserving first-use order for the linker.
+        let visible = build.compile_system.iter().cloned().collect();
+        build.cflags = self.compile_flags(entry, &visible, library);
+        for flag in abi {
+            if !build.cflags.contains(flag) {
+                build.cflags.push(flag.clone());
+            }
+        }
+
+        let link = library.is_none() || self.opts.shared;
+        let qml = sdk_metatypes.filter(|_| build.codegen.qt.qml_module().is_some());
+        let deps = if link {
+            build.linked_system(self.opts.shared)
+        } else if qml.is_some() {
+            // Static QML archives still need Qt module names for qmltyperegistrar.
+            &build.compile_system
+        } else {
+            return;
+        };
+        let mut flags = self.system.link_flags(deps);
+        if library.is_none() && cfg!(target_os = "linux") && glib::links_gtk(&flags) {
+            let export = "-Wl,--export-dynamic";
+            if !flags.iter().any(|flag| flag == export) {
+                flags.push(export.into());
+            }
+        }
+        if let Some(directory) = qml {
+            build.codegen.qt.set_sdk_metatypes(directory, &flags);
+        }
+        if link {
+            build.link_flags = flags;
+        }
+    }
+
     fn modules<'a>(
         &self,
         libs: &'a BTreeMap<String, Library>,
