@@ -50,6 +50,18 @@ Some codes keep their CUDA kernels in `.cc` or `.cpp` files. Rename those files 
 `.cu` when you copy them. For Quicksilver we renamed all of its `.cc` files and changed
 no code.
 
+### NCCL
+
+Include `<nccl.h>` to use NVIDIA's library for communication between GPUs. easypp links
+NCCL and the CUDA runtime, and `nvcc` must be on `PATH`. Calls to NCCL can be in `.cpp`
+files. Only kernels and the code that launches them need a `.cu` file. We ran NCCL
+2.32.7 on one GPU. We have not tried several GPUs or nodes.
+
+### AMD GPUs
+
+easypp does not support HIP or RCCL, AMD's counterparts of CUDA and NCCL, yet. We have
+no AMD GPU to test them on. easypp does not compile `.hip` files or look for ROCm.
+
 ### Kokkos on a GPU
 
 Set `CMAKE_PREFIX_PATH` to the folder where Kokkos is installed. Then choose one way.

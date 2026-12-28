@@ -6,7 +6,7 @@ use super::{
     shared_export_symbol,
 };
 use crate::{builder, cache::CompilePaths};
-use easypp_core::source::{CUDA_RUNTIME_HEADERS, Lang, include_target};
+use easypp_core::source::{CUDA_RUNTIME_HEADERS, Lang, NCCL_HEADER, include_target};
 use easypp_core::{depfile, generated, inactive, options::Options, parallel, process, ui};
 use easypp_deps::system::{SysDep, System};
 use serde::{Deserialize, Serialize};
@@ -64,8 +64,12 @@ impl Discovery<'_> {
                 self.system.resolve(header).is_some()
             } else {
                 // An explicit pin can override even a CUDA runtime header.
-                CUDA_RUNTIME_HEADERS.contains(&header)
-                    && self.system.resolve(header) == Some(SysDep::CudaRuntime)
+                (header == NCCL_HEADER || CUDA_RUNTIME_HEADERS.contains(&header))
+                    && self.system.resolve(header).is_some_and(|dep| {
+                        self.system
+                            .with_companions(header, &dep)
+                            .contains(&SysDep::CudaRuntime)
+                    })
             }
         };
         if !exports

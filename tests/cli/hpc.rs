@@ -739,9 +739,12 @@ fn switched_off_includes_need_no_module() {
     .write(
         "src/bin/sim/portability.h",
         "#ifndef PORTABILITY_H\n#define PORTABILITY_H\n#if defined(HAVE_CUDA)\n\
-         #include <cuda.h>\n#include <cuda_runtime.h>\n#include \"kernels.h\"\n#endif\n#endif\n",
+         #include <cuda.h>\n#include <cuda_runtime.h>\n#include \"kernels.h\"\n#endif\n\
+         #ifdef HAVE_NCCL\n#include <nccl.h>\n#endif\n#endif\n",
     )
     .write("src/bin/sim/README.MD", "```cpp\n#include <archive.hpc>\n```\n")
+    // NCCL is installed here, but the toolkit that its header needs is not.
+    .write("nccl/nccl.h", "#include <cuda_runtime.h>\n")
     .write("src/bin/sim/kernels.h", "#include <gpu_kernels.h>\n")
     .write(
         "src/bin/sim/output.h",
@@ -770,19 +773,29 @@ esac
 "#,
     );
     fs::set_permissions(p.dir.join("lmod"), fs::Permissions::from_mode(0o755)).unwrap();
-    let run = || {
-        let out = Command::new(easypp())
+    let path = std::env::join_paths(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .filter(|dir| !dir.join("nvcc").exists()),
+    )
+    .unwrap();
+    let launch = || {
+        Command::new(easypp())
             .args(["run", "--release"])
             .current_dir(&p.dir)
             .env("LMOD_CMD", p.dir.join("lmod"))
             .env("LOADEDMODULES", "compiler/Base/1")
+            .env("PATH", &path)
+            .env("CPATH", p.dir.join("nccl"))
             .env("PKG_CONFIG_LIBDIR", p.dir.join("no-system-packages"))
             .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
             .env_remove("MODULEPATH")
             .env_remove("PKG_CONFIG_PATH")
             .env_remove("SLURM_JOB_ID")
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let run = || {
+        let out = launch();
         assert!(out.status.success(), "{}", text(&out));
         text(&out)
     };
@@ -805,6 +818,21 @@ esac
     );
     let out = run();
     assert!(out.contains("io/Archive/1"), "{out}");
+
+    // Nothing but the header of NCCL asks for the toolkit in this program.
+    p.remove("easypp.conf");
+    p.remove("src/bin/sim");
+    p.write(
+        "src/bin/sim.cpp",
+        "#include <nccl.h>\nint main() { return 0; }\n",
+    );
+    let out = launch();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("No visible Lmod module supplies nvcc"),
+        "{}",
+        text(&out)
+    );
 }
 
 /// Intel's MPI module sets CPATH and LIBRARY_PATH but no pkg-config path. The

@@ -30,7 +30,7 @@ own builds may make additional decisions that easypp cannot report.
   `#ifdef _WIN32` in a Linux build. The target comes from `--target`, or from
   the compiler that `CC` and `CXX` select. Other macros, such as `HAVE_HDF5`,
   can come from anywhere, so easypp still links the packages of those blocks.
-  The build ignores the CUDA runtime, and `export-cmake` and recipes ignore every
+  The build ignores the CUDA runtime and NCCL, and `export-cmake` and recipes ignore every
   package, when the compiler finds that the current flags switch its blocks off.
   Blocks that depend on `__has_include` or `NDEBUG` always count.
   For macro-based includes, easypp asks the C or C++ compiler which project

@@ -28,7 +28,7 @@ use self::header_names::{
 
 use easypp_core::{
     cross,
-    source::{CUDA_RUNTIME_HEADERS, Lang, OPENMP_PRAGMA},
+    source::{CUDA_RUNTIME_HEADERS, Lang, NCCL_HEADER, OPENMP_PRAGMA},
     toolchain, ui,
 };
 use std::cell::{OnceCell, RefCell};
@@ -1192,6 +1192,9 @@ impl System {
     /// `dep`, after the other libraries that a program using `include` can need.
     pub fn with_companions(&self, include: &str, dep: &SysDep) -> Vec<SysDep> {
         let mut all = Vec::new();
+        if include == NCCL_HEADER {
+            all.extend(self.resolve(CUDA_RUNTIME_HEADERS[0]));
+        }
         if let SysDep::Pkg(package) = dep
             && pinned_provider(include).is_none()
         {

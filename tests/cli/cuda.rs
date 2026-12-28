@@ -276,6 +276,79 @@ file(GENERATE OUTPUT "options.txt" CONTENT "$<TARGET_GENEX_EVAL:p::device,$<TARG
     assert!(!rebuilt.contains("Compiling src/bin/demo.cpp"), "{rebuilt}");
 }
 
+/// <nccl.h> includes <cuda_runtime.h>, so host code that only calls NCCL needs
+/// the toolkit too, also when it gets the header from one of its libraries.
+#[test]
+fn nccl_in_cpp_sources_uses_the_cuda_runtime() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("nccl-host");
+    p.write("toolkit/bin/nvcc", "#!/bin/sh\nexit 1\n")
+        .write("toolkit/include/cuda_runtime.h", "extern \"C\" int cuda_value();\n")
+        .write("toolkit/cudart.c", "int cuda_value(void) { return 40; }\n")
+        .write("toolkit/lib64/.keep", "")
+        .write(
+            "nccl/include/nccl.h",
+            "#pragma once\n#include <cuda_runtime.h>\nextern \"C\" int nccl_value();\n",
+        )
+        .write("nccl/nccl.c", "int nccl_value(void) { return 2; }\n")
+        .write("nccl/lib/.keep", "")
+        .write(
+            "nccl/pkgconfig/nccl.pc",
+            "prefix=${pcfiledir}/..\nName: nccl\nDescription: fixture\nVersion: 2\nCflags: -I${prefix}/include\nLibs: -L${prefix}/lib -lnccl\n",
+        );
+    fs::set_permissions(
+        p.dir.join("toolkit/bin/nvcc"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    for (source, library) in [
+        ("toolkit/cudart.c", "toolkit/lib64/libcudart.so"),
+        ("nccl/nccl.c", "nccl/lib/libnccl.so"),
+    ] {
+        let out = Command::new("cc")
+            .args(["-shared", "-fPIC", "-o"])
+            .arg(p.dir.join(library))
+            .arg(p.dir.join(source))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    }
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("toolkit/bin"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = || {
+        let out = Command::new(easypp())
+            .args(["run", "--release"])
+            .current_dir(&p.dir)
+            .env("PATH", &path)
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("nccl/pkgconfig"))
+            .env_remove("PKG_CONFIG_PATH")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    };
+    let main = "int main() { return cuda_value() + nccl_value() != 42; }\n";
+    p.write("src/bin/app.cpp", &format!("#include <nccl.h>\n{main}"));
+    run();
+
+    p.write(
+        "src/libs/comm/comm.h",
+        "#pragma once\n#include <nccl.h>\nint comm();\n",
+    )
+    .write(
+        "src/libs/comm/comm.cpp",
+        "#include \"comm.h\"\nint comm() { return cuda_value() + nccl_value(); }\n",
+    )
+    .write(
+        "src/bin/app.cpp",
+        "#include \"comm/comm.h\"\nint main() { return comm() + cuda_value() != 82; }\n",
+    );
+    run();
+}
+
 /// Portable codes include CUDA behind a macro. A machine without the toolkit
 /// must build them while the macro is off.
 #[test]
@@ -299,10 +372,19 @@ fn switched_off_cuda_code_needs_no_toolkit() {
             .args(["build", "--release"])
             .current_dir(&project.dir)
             .env("PATH", &tools)
+            .env("PKG_CONFIG_LIBDIR", project.dir.join("nccl"))
+            .env_remove("PKG_CONFIG_PATH")
             .output()
             .unwrap()
     };
-    for header in ["cuda_runtime.h", "cuda_runtime_api.h"] {
+    // NCCL can be installed without the toolkit that its header needs.
+    project
+        .write("nccl/nccl.h", "#include <cuda_runtime.h>\n")
+        .write(
+            "nccl/nccl.pc",
+            "Name: nccl\nDescription: fixture\nVersion: 2\nCflags: -I${pcfiledir}\n",
+        );
+    for header in ["cuda_runtime.h", "cuda_runtime_api.h", "nccl.h"] {
         project.write(
             "src/bin/app.cpp",
             &format!("#ifdef HAVE_CUDA\n#include <{header}>\n#endif\nint main() {{ return 0; }}\n"),

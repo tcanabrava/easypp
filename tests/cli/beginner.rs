@@ -371,6 +371,11 @@ fn misplaced_folders_and_file_names_are_explained() {
             "Found src/bin/main.cpp.txt.",
         ),
         (
+            &["run"],
+            &[("src/bin/main.hip", MAIN)],
+            "Found src/bin/main.hip. HIP is not supported yet.\n",
+        ),
+        (
             &["test"],
             &[(main, MAIN), ("tests/one.cpp", MAIN)],
             "Found sources in tests. Easypp looks for them in src/tests",

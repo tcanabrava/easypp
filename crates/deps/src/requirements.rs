@@ -45,6 +45,7 @@ pub fn for_project(
     for header in source::CUDA_RUNTIME_HEADERS {
         uses_cuda |= headers.remove(header);
     }
+    uses_cuda |= headers.contains(source::NCCL_HEADER);
     headers.remove("");
     let mut requirements = Vec::new();
     if uses_cuda {
@@ -102,7 +103,8 @@ fn inactive_headers(
             }
         })
         .collect();
-    // Headers that need no module do not need an answer.
+    // Headers that need no module do not need an answer. An installed NCCL
+    // still needs the CUDA Toolkit.
     let search: Vec<PathBuf> = ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"]
         .iter()
         .filter_map(std::env::var_os)
@@ -111,7 +113,8 @@ fn inactive_headers(
         .collect();
     let needs_module = |header: &str| {
         dependencies.headers.contains(header)
-            && !search.iter().any(|dir| dir.join(header).is_file())
+            && (header == source::NCCL_HEADER
+                || !search.iter().any(|dir| dir.join(header).is_file()))
     };
     inactive::headers(&units, opts, needs_module, |unit, headers| {
         let lang = Lang::of(&unit.path).expect("only sources are probed");

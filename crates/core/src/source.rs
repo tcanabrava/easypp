@@ -374,6 +374,8 @@ pub fn project_dependencies(
 
 pub const MPI_PACKAGES: &[&str] = &["ompi-c", "ompi", "ompi-cxx", "mpich", "mpi"];
 pub const CUDA_RUNTIME_HEADERS: [&str; 2] = ["cuda_runtime.h", "cuda_runtime_api.h"];
+/// NVIDIA's library for communication between GPUs. The header includes <cuda_runtime.h>.
+pub const NCCL_HEADER: &str = "nccl.h";
 
 fn include_operand_end(prefix: &str, text: &str) -> Option<usize> {
     let end = match text.as_bytes().first()? {
