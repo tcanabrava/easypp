@@ -713,6 +713,12 @@ fn discover(
         deps.extend(modules.libraries(&build.sources, None, |_, _| {})?);
         build.libs = link_order(&deps, &libs, &lib_order, false);
         build.compile_libs = link_order(&deps, &libs, &lib_order, true);
+        let own: Vec<_> = build
+            .header_libraries
+            .iter()
+            .filter_map(|(header, dep)| Some((header, dep.as_ref()?)))
+            .flat_map(|(header, dep)| system.with_companions(header, dep))
+            .collect();
         let dependencies = |libraries: &[String], public_only: bool| {
             let inherited = libraries.iter().flat_map(|name| {
                 let lib = &libs[name];
@@ -721,23 +727,14 @@ fn discover(
                     .iter()
                     .filter(move |dep| !public_only || !lib.visibility.private_system(dep))
             });
-            let own: Vec<_> = build
-                .header_libraries
-                .iter()
-                .filter_map(|(header, dep)| Some((header, dep.as_ref()?)))
-                .flat_map(|(header, dep)| system.with_companions(header, dep))
-                .collect();
             let deps = own.iter().chain(inherited);
             // Only dependencies from includes or libraries can supply a missing main().
-            let mut ordered: Vec<_> = if defines_main {
-                deps.cloned().collect()
+            if defines_main {
+                ordered_system(deps.chain(&packages))
             } else {
-                deps.flat_map(|dep| system.with_main(dep)).collect()
-            };
-            ordered.extend(packages.iter().cloned());
-            let mut used = BTreeSet::new();
-            ordered.retain(|dep| used.insert(dep.clone()));
-            ordered
+                let tests: Vec<_> = deps.flat_map(|dep| system.with_main(dep)).collect();
+                ordered_system(tests.iter().chain(&packages))
+            }
         };
         build.compile_system = dependencies(&build.compile_libs, true);
         // The launcher needs to know about MPI and Qt even when a shared
@@ -819,20 +816,17 @@ fn discover(
         let lib = &libs[name];
         let closure = link_order(&lib.deps, &libs, &lib_order, false);
         let visible = link_order(&lib.deps, &libs, &lib_order, true);
-        let mut compile_system: Vec<_> = lib
-            .build
-            .system
-            .iter()
-            .chain(visible.iter().flat_map(|name| libs[name].public_system()))
-            .cloned()
-            .collect();
+        let compile_system = ordered_system(
+            lib.build
+                .system
+                .iter()
+                .chain(visible.iter().flat_map(|name| libs[name].public_system())),
+        );
         let (private_link_flags, private_link_packages) = if opts.shared {
             Default::default()
         } else {
             static_link_only(lib, &closure, &libs, &lib_order, &system)
         };
-        let mut used = BTreeSet::new();
-        compile_system.retain(|dep| used.insert(dep.clone()));
         let abi = discovery
             .abi_flags(
                 &lib.build.sources,
@@ -1191,6 +1185,21 @@ fn static_link_only(
         .map(str::to_owned)
         .collect();
     (flags, packages)
+}
+
+/// Preserve first use for the linker. Clone only dependencies that survive.
+fn ordered_system<'a>(deps: impl Iterator<Item = &'a SysDep>) -> Vec<SysDep> {
+    let mut seen = HashSet::new();
+    deps.filter(|dep| seen.insert(*dep)).cloned().collect()
+}
+
+#[test]
+fn system_dependencies_keep_first_use_across_distinct_providers() {
+    let deps = ["z", "a", "z", "b", "a"].map(|name| SysDep::Pkg(name.into()));
+    assert_eq!(
+        ordered_system(deps.iter()),
+        ["z", "a", "b"].map(|name| SysDep::Pkg(name.into()))
+    );
 }
 
 /// All libraries reachable from `direct`, ordered dependents-first for the linker.
