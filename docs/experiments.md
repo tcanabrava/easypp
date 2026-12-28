@@ -102,8 +102,8 @@ Before queueing, easypp saves the project in a private directory under
 `.easypp-experiments/`. It records the content hashes, paths and executable
 bits in `files.json` and makes the saved files read-only. Workers check the
 tree against the submitted SHA-256 digest. For files of at least 1 MiB,
-they reuse a verified digest while the device, inode, size, mode and Linux
-change timestamp remain unchanged. When a submission reuses a stored
+they reuse a verified digest while the device, inode, size, mode, modification
+time and Linux change timestamp remain unchanged. When a submission reuses a stored
 input, easypp verifies it through the new snapshot link and saves the
 digest for workers. On a new build, easypp creates the workspace links
 in a private directory before verifying inputs. This accounts for the
@@ -118,8 +118,14 @@ including modification times. Later tasks check these values and the
 workspace hard links before reusing verification. If the record is
 missing or differs, easypp checks the manifest again, including reading
 the small files. Archives always verify the contents independently.
-Reuse depends on trustworthy private records and a filesystem that
-reports changes through file metadata.
+
+Before hashing bytes for either cache, easypp checks that the filesystem
+clock has advanced past the file's change timestamp. A rapid edit within
+one clock tick can otherwise leave all those fields unchanged. On Lustre
+this can add about a second to the first verification. Easypp waits at
+most once per batch. If a timestamp is still ambiguous, it verifies the
+contents without caching that result. Reuse depends on trustworthy private
+records and a filesystem that reports changes through file metadata.
 
 Submission holds the project lock while it reads dependency declarations
 and snapshots the checkout. It releases the lock before contacting Slurm
@@ -225,7 +231,8 @@ following symlinks. **Allocated** counts filesystem blocks once per file.
 the lengths of all paths, including repeated hard links. In shared checkouts,
 history and storage reports cover your own submissions, frozen file store,
 build caches and archives. The totals include Slurm logs stored with each
-submission. They exclude directories, older logs in the project root and
+submission. They exclude the history directory's own `.easypp.lock` file,
+directories, older logs in the project root and
 external EasyBuild installations. A large history can take time to scan.
 Treat the totals as estimates while workers are creating or consolidating files.
 

@@ -324,7 +324,8 @@ impl<'a> Tree<'a> {
         let local_device = source.symlink_metadata()?.dev();
         Ok(Self {
             links: Links::new(),
-            stamp: Sha256::new_with_prefix(expected),
+            // Older tree records could have been hashed in the input's ctime tick.
+            stamp: Sha256::new_with_prefix(b"tree-v2").chain_update(expected),
             local_device,
             cache_device: generated::cache_device(source, local_device),
         })
@@ -457,10 +458,14 @@ fn checked_inputs<'a>(
     }
     let mut tree = Tree::new(expected, &source)?;
     let mut verified = Verified::load(dir, &source);
+    if reuse {
+        verified.check_tree();
+    }
     let files = verify_files(&source, entries, &mut verified, Some(&mut tree))?;
     check_identity(expected, &files)?;
+    let cache_tree = verified.can_cache_tree();
     verified.save()?;
-    if reuse {
+    if cache_tree {
         generated::publish(&cache, &format!("{:x}", tree.stamp.finalize()), true)?;
     }
     Ok(tree.links)
@@ -561,6 +566,26 @@ fn workspace_links_must_match_the_file_that_was_verified() {
     fs::remove_file(&cached).unwrap();
     fs::hard_link(&input, &cached).unwrap();
     assert!(check_workspace(&cache, &tree.links).is_err());
+}
+
+#[test]
+fn legacy_tree_stamp_cannot_bypass_content_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("input"), "tampered").unwrap();
+    let mut entries = snapshot_entries(&source).unwrap();
+    let expected = "original manifest";
+    let mut legacy = Tree::new(expected, &source).unwrap();
+    legacy.stamp = Sha256::new_with_prefix(expected);
+    legacy.inspect(&source, &entries).unwrap();
+    fs::write(
+        dir.path().join("tree.sha256"),
+        format!("{:x}", legacy.stamp.finalize()),
+    )
+    .unwrap();
+    let error = checked_inputs(expected, dir.path(), &mut entries, true).unwrap_err();
+    assert!(error.to_string().contains("failed SHA-256 verification"));
 }
 
 #[test]

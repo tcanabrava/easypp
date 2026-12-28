@@ -125,6 +125,29 @@ pub fn write_if_changed(path: &Path, content: &str) -> io::Result<()> {
     publish_at(&directory, name, content.as_bytes(), true)
 }
 
+fn temporary_file(directory: &impl AsFd) -> io::Result<(String, File)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!(".easypp-{}-{sequence}.tmp", std::process::id());
+        match create_new_at(directory, name.as_str(), Mode::from_raw_mode(0o666)) {
+            Ok(file) => return Ok((name, file)),
+            Err(Errno::EXIST) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// Sample the filesystem's own change clock, including its timestamp resolution.
+#[cfg(target_os = "linux")]
+pub fn filesystem_clock(directory: &impl AsFd) -> io::Result<std::fs::Metadata> {
+    let (name, file) = temporary_file(directory)?;
+    let meta = file.metadata();
+    rustix::fs::unlinkat(directory, name.as_str(), AtFlags::empty())?;
+    meta
+}
+
 /// Publish under an already opened parent, using a single filename.
 pub fn publish_at(
     directory: &impl AsFd,
@@ -133,7 +156,6 @@ pub fn publish_at(
     replace: bool,
 ) -> io::Result<()> {
     use rustix::fs::{linkat, renameat, unlinkat};
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     if Path::new(destination).file_name() != Some(destination) {
         return Err(io::Error::new(
@@ -142,16 +164,7 @@ pub fn publish_at(
         ));
     }
 
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let (temporary, mut file) = loop {
-        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = format!(".easypp-{}-{sequence}.tmp", std::process::id());
-        match create_new_at(directory, name.as_str(), Mode::from_raw_mode(0o666)) {
-            Ok(file) => break (name, file),
-            Err(Errno::EXIST) => continue,
-            Err(error) => return Err(error.into()),
-        }
-    };
+    let (temporary, mut file) = temporary_file(directory)?;
     let temporary = temporary.as_str();
     let result = file.write_all(content).and_then(|()| {
         if replace {

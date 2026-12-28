@@ -155,13 +155,64 @@ fn freeze_open(
 // Avoid rereading a multi-GB dataset on every array task. The first
 // verification hashes the bytes. A metadata change (including chmod,
 // replacement or restoring an old mtime) invalidates the remembered digest.
-type Digests = BTreeMap<PathBuf, ([u64; 6], String)>;
+// Include mtime as well, so older records without a clock check are misses.
+type Digests = BTreeMap<PathBuf, ([u64; 8], String)>;
+
+#[derive(Default)]
+struct VerificationClock {
+    sample: Option<fs::Metadata>,
+    waited: bool,
+}
+
+impl VerificationClock {
+    fn precedes_sample(&self, meta: &fs::Metadata) -> bool {
+        self.sample.as_ref().is_some_and(|sample| {
+            meta.dev() == sample.dev()
+                && (meta.ctime(), meta.ctime_nsec()) < (sample.ctime(), sample.ctime_nsec())
+        })
+    }
+
+    // A same-size edit with restored mtime can be invisible for a whole
+    // filesystem tick. Cross that boundary BEFORE reading reusable bytes.
+    // Wait at most once per batch, never once per newly linked dataset.
+    fn ready(&mut self, dir: &Path, meta: &fs::Metadata) -> io::Result<bool> {
+        use std::time::{Duration, Instant};
+
+        let ready = self.precedes_sample(meta);
+        if ready || self.waited {
+            return Ok(ready);
+        }
+        let directory = generated::open_directory(dir, false)?;
+        let start = Instant::now();
+        let mut delay = Duration::from_millis(1);
+        loop {
+            let sample = generated::filesystem_clock(&directory)?;
+            if sample.dev() != meta.dev() {
+                return Ok(false);
+            }
+            self.sample = Some(sample);
+            if self.precedes_sample(meta) {
+                return Ok(true);
+            }
+            // Allow a full one-second Lustre tick. A stalled or skewed
+            // clock must never turn a cache optimization into an endless wait.
+            if start.elapsed() >= Duration::from_secs(1) {
+                return Ok(false);
+            }
+            self.waited = true;
+            std::thread::sleep(delay);
+            delay = (delay * 2).min(Duration::from_millis(256));
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Verified<'a> {
     cache: Option<(&'a Path, &'a Path)>,
     large: Digests,
     writer: Option<fs::File>,
+    clock: VerificationClock,
+    cache_tree: bool,
 }
 
 impl<'a> Verified<'a> {
@@ -171,8 +222,17 @@ impl<'a> Verified<'a> {
         Self {
             cache: Some((dir, tree)),
             large: Self::read(dir),
-            writer: None,
+            ..Self::default()
         }
+    }
+
+    /// Include small files in the clock check when publishing a tree stamp.
+    pub fn check_tree(&mut self) {
+        self.cache_tree = true;
+    }
+
+    pub fn can_cache_tree(&self) -> bool {
+        self.cache_tree
     }
 
     fn read(dir: &Path) -> Digests {
@@ -199,9 +259,15 @@ impl<'a> Verified<'a> {
         let mut guard = None;
         loop {
             let (opened, meta) = generated::open_generated_with_metadata(file)?;
-            let Some((dir, tree)) = self.cache.filter(|_| meta.size() >= LARGE) else {
+            let Some((dir, tree)) = self.cache else {
                 return Ok((generated::digest_file(opened)?, meta));
             };
+            if meta.size() < LARGE {
+                if self.cache_tree {
+                    self.cache_tree = self.clock.ready(dir, &meta)?;
+                }
+                return Ok((generated::digest_file(opened)?, meta));
+            }
             let stamp = [
                 generated::cache_device(file, meta.dev()),
                 meta.ino(),
@@ -209,6 +275,8 @@ impl<'a> Verified<'a> {
                 meta.ctime() as u64,
                 meta.ctime_nsec() as u64,
                 meta.mode() as u64,
+                meta.mtime() as u64,
+                meta.mtime_nsec() as u64,
             ];
             if let Some((saved, hash)) = self.large.get(path)
                 && saved == &stamp
@@ -224,6 +292,10 @@ impl<'a> Verified<'a> {
                 self.large = Self::read(dir);
                 continue;
             }
+            if !self.clock.ready(dir, &meta)? {
+                self.cache_tree = false;
+                return Ok((generated::digest_file(opened)?, meta));
+            }
             let hash = generated::digest_file(opened)?;
             self.large.insert(path.to_owned(), (stamp, hash.clone()));
             // Hold the lock through publication only if we actually updated the cache.
@@ -233,6 +305,51 @@ impl<'a> Verified<'a> {
             return Ok((hash, meta));
         }
     }
+}
+
+#[test]
+fn matching_change_times_prevent_both_file_and_tree_reuse() {
+    let dir = tempfile::tempdir().unwrap();
+    for size in [8, LARGE] {
+        let path = Path::new("input");
+        let input = dir.path().join(path);
+        fs::write(&input, vec![1; size as usize]).unwrap();
+        let mut verified = Verified::load(dir.path(), dir.path());
+        verified.check_tree();
+        // Simulate a filesystem still reporting exactly the same tick
+        // after this batch exhausted its wait budget.
+        verified.clock.sample = Some(input.metadata().unwrap());
+        verified.clock.waited = true;
+        let digest = verified.digest(&input, path).unwrap().0;
+        assert_eq!(digest, generated::digest(&input).unwrap());
+        assert!(!verified.can_cache_tree());
+        assert!(verified.large.is_empty());
+        verified.save().unwrap();
+        assert!(!dir.path().join("verified.json").exists());
+    }
+}
+
+#[test]
+fn legacy_digests_without_a_clock_check_are_reverified() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input");
+    fs::write(&input, vec![1; LARGE as usize]).unwrap();
+    let meta = input.metadata().unwrap();
+    let stamp = [
+        generated::cache_device(&input, meta.dev()),
+        meta.ino(),
+        meta.size(),
+        meta.ctime() as u64,
+        meta.ctime_nsec() as u64,
+        meta.mode() as u64,
+    ];
+    let legacy = serde_json::json!({"input": [stamp, "stale"]});
+    fs::write(dir.path().join("verified.json"), legacy.to_string()).unwrap();
+    let mut verified = Verified::load(dir.path(), dir.path());
+    assert_eq!(
+        verified.digest(&input, Path::new("input")).unwrap().0,
+        generated::digest(&input).unwrap()
+    );
 }
 
 #[test]

@@ -142,6 +142,10 @@ fn visit_files(
         } else if meta.is_dir() {
             visit_files(&entry.path(), None, visit)?;
         } else if meta.is_file() {
+            // Distributed directory locking creates this file during the scan.
+            if owner.is_some() && dir.ends_with(HISTORY) && entry.file_name() == ".easypp.lock" {
+                continue;
+            }
             visit(meta);
         }
     }
@@ -274,6 +278,21 @@ fn measure(history: &Path, uid: u32) -> io::Result<Usage> {
         })?;
     }
     Ok(usage)
+}
+
+#[test]
+fn storage_excludes_only_the_history_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = dir.path().join(HISTORY);
+    let source = history.join("local-example/source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(history.join(".easypp.lock"), "").unwrap();
+    fs::write(source.join(".easypp.lock"), "input").unwrap();
+    let usage = measure(&history, user_id()).unwrap();
+    assert_eq!(
+        (usage.files, usage.unique_files, usage.unique_bytes),
+        (1, 1, 5)
+    );
 }
 
 #[test]
