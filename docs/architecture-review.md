@@ -477,3 +477,52 @@ LeakSanitizer required running the affected fixtures outside the sandbox.
 KD SOAP used `kdwsdl2cpp-qt6`. Missing `wsdl2h` limited gSOAP coverage.
 The full integration suite and native macOS and Windows runs remain
 unverified.
+
+### Scoped compile rules after `f5da0c7`
+
+- **HIGH · Frozen builds and watch** (`c58bdd9`). Changing a response file
+  for a Flex scanner or a Qt moc header let a frozen build compile different
+  code. [BuildInputs](../crates/build/src/project.rs) now pairs each input
+  that selects compile rules with its output language. Reports, watch and
+  CMake validation use this list. Regenerate reports missing those rules.
+- **HIGH · Package ABI** (`c58bdd9`). A scanner could override an SDK's
+  `-fshort-enums` with `-fno-short-enums`. [ABI checks](../crates/build/src/project/abi.rs)
+  now include generated translation units and reject the conflict before
+  compilation. See the [grammar regressions](../tests/cli/grammar.rs).
+- **HIGH · Library discovery** (`ebcc6e5`, `1810bb2`). The compiler found
+  a local header for a scanner or [Qt slot](../tests/cli/desktop.rs) but
+  the linker missed its library. [Discovery](../crates/build/src/project/includes.rs)
+  now follows the applicable rule directories, including through shared
+  headers. It visits a header once per distinct search path. The
+  [two-source regression](../tests/cli/libraries.rs) needs two different
+  libraries through the same include name. It also checks a subsequent
+  edit that requires macro expansion in only one source (`59f10f2`).
+- **MEDIUM · Repeated response file reads** (`ebcc6e5`, `ae7adde`).
+  [Cache checks](../crates/build/src/cache.rs) parse include roots, sysroots
+  and forced headers together. Discovery expands each set of rule arguments
+  once per scan. [Reporting](../crates/build/src/report.rs) resolves search
+  paths once per language and ordered option list in each component.
+
+On Linux, one compile rule covered a directory of 32 C files. All used
+`@options.rsp` containing `-Iinclude -include app.h`. After an initial build,
+`strace -f` counted opens of that file across the process tree with
+`CCACHE_DISABLE=1`. The measurements describe file access only.
+
+| No-op command | `c58bdd9` | `1810bb2` |
+| --- | ---: | ---: |
+| `easypp build --release -j1` | 160 | 97 |
+| `easypp build --release -j1 --report` | 257 | 100 |
+
+Across `src/` and `crates/`, production Rust grew from 40,061 to 40,105
+lines (+44) between `f5da0c7` and `59f10f2`. Embedded tests stayed at
+5,999 lines. All tracked files in scope grew from 52,635 to 52,695
+physical lines (+60). The six new CLI regressions live under `tests/`.
+
+Formatting, release Clippy with warnings denied and all 223 release
+workspace unit tests passed on Linux. Two filtered release CLI runs
+reported 253 distinct passes, including 11 HPC and six package tests.
+The expanded macro regression also passed separately. The beginner
+walkthrough, seven stable native host tests and installed student and
+Conan smoke checks passed. KD SOAP used `kdwsdl2cpp-qt6`. The gSOAP
+fixture skipped generation because `wsdl2h` was missing. The full
+integration suite and native Windows and macOS runs remain unverified.
