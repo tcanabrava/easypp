@@ -71,6 +71,46 @@ fn configured_include_root_resolves_the_owning_library() {
 }
 
 #[test]
+fn language_flags_select_different_libraries_through_one_header() {
+    let p = Project::temporary("language-includes");
+    p.write(".env", "CC=clang\nCXX=clang++\nCPPFLAGS=\nCFLAGS=@c.rsp\nCXXFLAGS=-Icpp\n")
+        .write("c.rsp", "-I c\n")
+        .write("src/bin/demo/shared.h", "#include <bridge.h>\n")
+        .write("c/bridge.h", "#include <first/value.h>\n")
+        .write("cpp/bridge.h", "#include <second/value.h>\n")
+        .write("src/libs/first/value.h", "int first(void);\n")
+        .write("src/libs/first/value.c", "int first(void) { return 1; }\n")
+        .write("src/libs/second/value.h", "int second();\n")
+        .write("src/libs/second/value.cpp", "int second() { return 2; }\n")
+        .write("src/bin/demo/a.c", "#include \"shared.h\"\nint a(void) { return first(); }\n")
+        .write("src/bin/demo/main.cpp", "#include \"shared.h\"\nextern \"C\" int a();\nint main() { return a() + second() != 3; }\n");
+    p.ok(&["run", "--release"]);
+    p.write(
+        ".env",
+        "CC='clang @c.rsp'\nCXX='clang++ -Icpp'\nCPPFLAGS=\nCFLAGS=\nCXXFLAGS=\n",
+    );
+    p.ok(&["run", "--release"]);
+}
+
+#[test]
+fn driver_include_paths_precede_the_project_library_root() {
+    let p = Project::temporary("driver-include-order");
+    p.write(".env", "CC='clang -Ifirst'\n")
+        .write("src/libs/fallback/choice.h", "#error wrong header\n")
+        .write("first/fallback/choice.h", "#include <selected/value.h>\n")
+        .write("src/libs/selected/value.h", "int selected(void);\n")
+        .write(
+            "src/libs/selected/value.c",
+            "int selected(void) { return 42; }\n",
+        )
+        .write(
+            "src/bin/demo.c",
+            "#include <fallback/choice.h>\nint main(void) { return selected() != 42; }\n",
+        );
+    p.ok(&["run", "--release"]);
+}
+
+#[test]
 fn shared_header_follows_each_sources_include_path() {
     let p = Project::temporary("source-include-paths");
     p.write(

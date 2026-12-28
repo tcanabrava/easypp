@@ -7,9 +7,7 @@ use super::{
 };
 use crate::{builder, cache::CompilePaths};
 use easypp_core::source::{CUDA_RUNTIME_HEADERS, Lang, include_target};
-use easypp_core::{
-    depfile, generated, inactive, layout::LIBS_DIR, options::Options, parallel, process, ui,
-};
+use easypp_core::{depfile, generated, inactive, options::Options, parallel, process, ui};
 use easypp_deps::system::{SysDep, System};
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
@@ -81,17 +79,14 @@ impl Discovery<'_> {
         }
         let mut units = Vec::new();
         for (entry, files) in &self.inventory {
-            let rules = self.rule_includes(entry);
-            let common = std::iter::once(PathBuf::from(LIBS_DIR))
-                .chain(self.generated.include_dir(entry).map(Path::to_owned))
-                .chain(self.generated_root.map(Path::to_owned))
-                .chain(self.configured_includes.iter().cloned());
+            let rules = self.source_includes(entry);
+            let generated = self.generated.include_dir(entry);
             for path in files {
-                let extra = rules.for_source(path).iter().chain(self.system_includes);
+                let roots = self.include_roots(generated, rules.for_source(path));
                 units.push(inactive::Unit {
                     path: path.clone(),
                     component: entry.clone(),
-                    include_dirs: common.clone().chain(extra.cloned()).collect(),
+                    include_dirs: roots.map(|(dir, _)| dir.to_owned()).collect(),
                 });
             }
         }

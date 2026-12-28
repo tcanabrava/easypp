@@ -1,7 +1,7 @@
 pub mod cluster;
 
 use crate::{cond::Platform, options::Options, process, source::Lang};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -236,19 +236,58 @@ pub const C_STD: &str = "-std=c2x";
 /// it also know.
 pub const CPP_STD: &str = "-std=c++2b";
 
-pub fn compile_flags(lang: Lang) -> impl Iterator<Item = &'static String> {
-    let flags = FLAGS.as_ref().expect("validated toolchain flags");
-    flags[0]
-        .iter()
-        .chain(&flags[if lang == Lang::C { 1 } else { 2 }])
+fn language_flags(flags: &[Vec<String>; 4], lang: Lang) -> &[String] {
+    &flags[if lang == Lang::C { 1 } else { 2 }]
 }
 
-/// Directories supplied by the common `CPPFLAGS` preprocessor flags.
-pub fn preprocessor_include_dirs() -> Vec<std::path::PathBuf> {
-    let Ok(flags) = FLAGS.as_ref() else {
-        return Vec::new();
-    };
-    include_dirs(&flags[0])
+pub fn compile_flags(lang: Lang) -> impl Iterator<Item = &'static String> {
+    let flags = FLAGS.as_ref().expect("validated toolchain flags");
+    flags[0].iter().chain(language_flags(flags, lang))
+}
+
+/// Driver arguments precede project roots. Environment and scoped flags follow them.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub struct IncludeDirs {
+    pub driver: Vec<PathBuf>,
+    pub flags: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+pub struct CompilerIncludes {
+    pub common: IncludeDirs,
+    pub by_lang: HashMap<Lang, IncludeDirs>,
+}
+
+impl CompilerIncludes {
+    /// Expand response files once per discovery, including for HPC probes.
+    pub fn new(opts: &Options) -> Self {
+        let mut roots = Self::default();
+        let host = opts
+            .cross
+            .is_none()
+            .then(|| FLAGS.as_ref().expect("validated toolchain flags"));
+        if let Some(host) = host {
+            roots.common.flags = include_dirs(&host[0]);
+        }
+        for lang in [Lang::C, Lang::Cpp, Lang::Cuda] {
+            let driver = include_dirs(driver(opts, lang).args());
+            let mut flags = Vec::new();
+            if let Some(host) = host.filter(|_| lang != Lang::Cuda) {
+                flags.clone_from(&roots.common.flags);
+                flags.extend(include_dirs(language_flags(host, lang)));
+            }
+            let dirs = IncludeDirs { driver, flags };
+            if dirs != roots.common {
+                roots.by_lang.insert(lang, dirs);
+            }
+        }
+        roots
+    }
+
+    pub fn for_language(&self, lang: Option<Lang>) -> &IncludeDirs {
+        lang.and_then(|lang| self.by_lang.get(&lang))
+            .unwrap_or(&self.common)
+    }
 }
 
 /// Preprocessor options used by discovery, build stamps, moc and CMake.

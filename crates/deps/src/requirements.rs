@@ -85,17 +85,16 @@ fn inactive_headers(
             .cloned()
             .collect::<Vec<_>>()
     };
+    let compiler = toolchain::CompilerIncludes::new(opts);
     let units: Vec<_> = dependencies
         .files
         .iter()
         .map(|path| {
-            let mut include_dirs = dependencies.include_dirs.clone();
-            include_dirs.extend(
-                toolchain::preprocessor_include_dirs()
-                    .into_iter()
-                    .chain(toolchain::include_dirs(&options(path)))
-                    .map(|dir| root.join(dir)),
-            );
+            let dirs = compiler.for_language(Lang::of(path));
+            let mut include_dirs: Vec<_> = dirs.driver.iter().map(|dir| root.join(dir)).collect();
+            include_dirs.extend_from_slice(&dependencies.include_dirs);
+            let rules = toolchain::include_dirs(&options(path));
+            include_dirs.extend(dirs.flags.iter().chain(&rules).map(|dir| root.join(dir)));
             Unit {
                 path: path.clone(),
                 component: PathBuf::new(),
@@ -126,17 +125,19 @@ fn inactive_headers(
         });
         if let Some(target) = &opts.cross {
             args.extend(target.flags(lang));
-        } else {
-            args.extend(toolchain::compile_flags(lang).cloned());
         }
         if headers.contains("omp.h") || headers.contains(OPENMP_PRAGMA) {
             args.push("-fopenmp".into());
         }
         args.extend(
-            unit.include_dirs
+            dependencies
+                .include_dirs
                 .iter()
                 .map(|dir| format!("-I{}", dir.display())),
         );
+        if opts.cross.is_none() {
+            args.extend(toolchain::compile_flags(lang).cloned());
+        }
         args.extend(options(&unit.path));
         args
     })

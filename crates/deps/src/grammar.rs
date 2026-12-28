@@ -26,9 +26,15 @@ pub enum Kind {
 
 impl Kind {
     pub fn from_path(path: &Path) -> Option<Self> {
+        Self::classify(path).map(|(kind, _)| kind)
+    }
+
+    pub fn classify(path: &Path) -> Option<(Self, Lang)> {
         match path.extension()?.to_str()? {
-            "l" | "ll" | "lpp" => Some(Self::Flex),
-            "y" | "yy" | "ypp" => Some(Self::Bison),
+            "l" => Some((Self::Flex, Lang::C)),
+            "y" => Some((Self::Bison, Lang::C)),
+            "ll" | "lpp" => Some((Self::Flex, Lang::Cpp)),
+            "yy" | "ypp" => Some((Self::Bison, Lang::Cpp)),
             _ => None,
         }
     }
@@ -101,17 +107,13 @@ pub fn discover(files: &[PathBuf]) -> Result<Vec<Input>, String> {
     let mut names = BTreeSet::new();
     let mut inputs = Vec::new();
     for path in files {
-        let Some(kind) = Kind::from_path(path) else {
+        let Some((kind, lang)) = Kind::classify(path) else {
             continue;
         };
         let stem = path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .ok_or_else(|| format!("invalid grammar filename {}", path.display()))?;
-        let lang = match path.extension().and_then(|ext| ext.to_str()) {
-            Some("l" | "y") => Lang::C,
-            _ => Lang::Cpp,
-        };
         // A C parser or reentrant C scanner can be compiled as C++ without
         // changing its generated interface.
         let cpp_skeleton = if lang == Lang::Cpp {

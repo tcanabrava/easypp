@@ -789,6 +789,16 @@ esac
     let out = run();
     assert!(!out.contains("Archive"), "{out}");
 
+    // The conditional header is still part of main.cpp when only
+    // CXXFLAGS supplies its include directory.
+    p.write(
+        "src/bin/sim/main.cpp",
+        "#include \"portability.h\"\n#include <output.h>\nint main() { return output() != VALUE; }\n",
+    )
+    .write(".env", "CXXFLAGS=-Isrc/bin/sim\n");
+    let out = run();
+    assert!(!out.contains("Archive"), "{out}");
+
     p.write(
         "easypp.conf",
         "[[compile]]\npath = 'src/bin/sim'\nflags = ['-DHAVE_ARCHIVE']\n",

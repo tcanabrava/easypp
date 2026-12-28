@@ -574,11 +574,6 @@ fn discover(
         libs.insert(lib.name.clone(), lib);
     }
 
-    let configured_includes = if opts.cross.is_none() {
-        easypp_core::toolchain::preprocessor_include_dirs()
-    } else {
-        Vec::new()
-    };
     let system = match cache.as_mut() {
         Some(c) => c.system(opts.cross.as_ref()),
         None => System::detect(opts.cross.as_ref()),
@@ -615,7 +610,7 @@ fn discover(
             .values()
             .map(|l| (l.name.clone(), (l.dir.clone(), includes::canonical(&l.dir))))
             .collect(),
-        configured_includes,
+        compiler_includes: toolchain::CompilerIncludes::new(opts),
         index: RefCell::new(index),
         check_header,
         inventory,
@@ -927,7 +922,7 @@ struct Discovery<'a> {
     canonical_generated_root: Option<PathBuf>,
     /// Library name to its relative and canonical directories.
     library_dirs: BTreeMap<String, (PathBuf, PathBuf)>,
-    configured_includes: Vec<PathBuf>,
+    compiler_includes: toolchain::CompilerIncludes,
     index: RefCell<IncludeIndex>,
     check_header: Option<HeaderCheck<'a>>,
     inventory: Inventory,

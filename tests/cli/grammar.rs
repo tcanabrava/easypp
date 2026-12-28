@@ -19,6 +19,12 @@ fn grammar_include_rules_discover_libraries_through_a_local_header() {
     project.ok(&["run", "--release"]);
     project.write("search.rsp", "-Iother\n");
     project.ok(&["run", "--release"]);
+
+    // The .l input generates C, so CFLAGS precedes the scoped -Iother.
+    project
+        .write("other/bridge.h", "#error scoped path came first\n")
+        .write(".env", "CFLAGS=-Iextra\nCXXFLAGS=-Iother\n");
+    project.ok(&["run", "--release"]);
 }
 
 #[test]
