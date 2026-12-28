@@ -146,6 +146,36 @@ seven stable native host tests and installed student and Conan checks
 passed. The full integration suite and native Windows and macOS checks
 were not run.
 
+**2 · HIGH · Incremental header checks** (`552614f`, item 2 remains open).
+In a mixed C++ and Fortran project, a repeat build recompiled one source,
+updated an archive and relinked six programs. The 113.78 seconds reported by
+[`build_targets`](../crates/build/src/builder.rs) started after discovery.
+The rebuilt object and link timestamps accounted for about seven seconds.
+
+Two issues were reproducible. [Header shadowing checks](../crates/build/src/cache.rs)
+repeated the same path walks for duplicate include directories and shared
+headers. They now reuse the newest timestamp along each path within the
+planning pass and compare it with each object's compile start. Separately,
+a header included `../config.hpp` and tested for an unrelated header with
+`__has_include`. A project root directory change triggered a rebuild.
+The [regression](../tests/cli/incremental.rs) failed before the fix and
+now checks both an unrelated file and real optional header changes.
+
+A one-off Linux replay of 41 depfiles with 45,672 inputs took 129.24 seconds
+before and 2.93 seconds after for the shadowing check alone. Filesystem
+observations fell from 687,777 to 24,251. All decisions agreed. Three
+repeat builds with the final binary took 6.14, 5.99 and 5.64 seconds wall
+time with no compilation or linking. Cluster timings remain unverified.
+
+Formatting, release Clippy and all 226 workspace unit tests passed. Before
+the final dangling-root adjustment, 270 selected CLI tests, both visibility
+matrices and installed student and Conan checks passed. The final checks
+included 126 affected CLI tests, the beginner walkthrough, seven stable
+native host tests and 62,208 path and timestamp comparisons. The full
+integration suite and native Windows and macOS checks were not run.
+Production Rust grew by 47 lines to 40,283. Embedded tests grew by 43 to
+6,042 and physical lines in scope grew by 103 to 52,945.
+
 ## Scope
 
 Keep HPC support and package generation in easypp. Preserve module discovery,
