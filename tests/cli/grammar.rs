@@ -1,6 +1,27 @@
 use super::support::*;
 
 #[test]
+fn grammar_include_rules_discover_libraries_through_a_local_header() {
+    if !have("flex") {
+        return;
+    }
+    let project = Project::temporary("grammar-includes");
+    project
+        .write("easypp.conf", "[[compile]]\npath = 'src/bin/demo/lexer.l'\nflags = ['@search.rsp']\n")
+        .write("search.rsp", "--include-directory=extra\n")
+        .write("src/bin/demo/lexer.l", "%option noyywrap\n%{\n#include <bridge.h>\n%}\n%%\n. ;\n%%\nint main(void) { return answer() != 42; }\n")
+        .write("extra/bridge.h", "#include <calc/calc.h>\n")
+        .write("src/libs/calc/calc.h", "int answer(void);\n")
+        .write("src/libs/calc/calc.c", "int answer(void) { return 42; }\n")
+        .write("other/bridge.h", "#include <next/next.h>\n#define answer next_answer\n")
+        .write("src/libs/next/next.h", "int next_answer(void);\n")
+        .write("src/libs/next/next.c", "int next_answer(void) { return 42; }\n");
+    project.ok(&["run", "--release"]);
+    project.write("search.rsp", "-Iother\n");
+    project.ok(&["run", "--release"]);
+}
+
+#[test]
 fn frozen_build_checks_the_grammar_rule_and_its_response_files() {
     use std::os::unix::fs::symlink;
     if !have("flex") {

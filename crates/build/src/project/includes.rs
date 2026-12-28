@@ -79,12 +79,30 @@ impl Discovery<'_> {
         if self.config.compile.is_empty() {
             return dirs;
         }
-        for source in self.inventory[entry]
-            .iter()
-            .filter(|file| Lang::of(file).is_some())
-        {
-            let options = self.generated.compile_options(&self.config.compile, source);
-            for dir in toolchain::include_dirs(&options.cloned().collect::<Vec<_>>()) {
+        let mut seen = HashSet::new();
+        for source in &self.inventory[entry] {
+            let options: Vec<_> = self
+                .generated
+                .compile_options(&self.config.compile, source)
+                .collect();
+            if options.is_empty() || seen.contains(&options) {
+                continue;
+            }
+            // Discovery precedes the generator plan. Include the rules that
+            // will apply to generated parsers and Qt translation units.
+            if Lang::of(source).is_none()
+                && Kind::from_path(source).is_none()
+                && !(has_header_extension(source)
+                    && self
+                        .file_includes(&canonical(source))
+                        .iter()
+                        .any(|token| token == MOC_MARKER))
+            {
+                continue;
+            }
+            let flags: Vec<_> = options.iter().copied().cloned().collect();
+            seen.insert(options);
+            for dir in toolchain::include_dirs(&flags) {
                 if !dirs.contains(&dir) {
                     dirs.push(dir);
                 }

@@ -2,6 +2,23 @@ use super::support::*;
 
 #[test]
 #[ignore = "requires Qt 6 base development tools"]
+fn moc_header_rules_discover_libraries_used_by_slots() {
+    let project = Project::temporary("moc-includes");
+    project
+        .write("easypp.conf", "[[compile]]\npath = 'src/bin/demo/window.hpp'\nflags = ['-Iextra']\n")
+        .write("extra/bridge.h", "#include <calc/calc.h>\n")
+        .write("src/libs/calc/calc.h", "int answer();\n")
+        .write("src/libs/calc/calc.cpp", "int answer() { return 42; }\n")
+        .write("src/bin/demo/main.cpp", "int main() {}\n")
+        .write(
+            "src/bin/demo/window.hpp",
+            "#pragma once\n#include <QObject>\n#include <bridge.h>\nclass Window : public QObject {\n    Q_OBJECT\npublic Q_SLOTS:\n    int result() { return answer(); }\n};\n",
+        );
+    project.ok(&["run", "--release"]);
+}
+
+#[test]
+#[ignore = "requires Qt 6 base development tools"]
 fn watch_and_frozen_build_follow_a_moc_headers_response_file() {
     let project = Project::temporary("moc-response");
     project
