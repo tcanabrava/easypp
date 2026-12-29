@@ -267,6 +267,139 @@ fn watch_recovers_from_ambiguous_manifests_at_startup() {
 }
 
 #[test]
+fn exec_passes_arguments_and_status_without_building_or_holding_the_project_lock() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::process::ExitStatusExt;
+    let p = Project::temporary("exec");
+    p.write("src/bin/main.cpp", "#include <not_generated.h>\n")
+        .write("easypp/generate.py", "raise RuntimeError('too early')\n")
+        .write(".env", "FIRST=project\nSECOND=project\n")
+        .write("sub/extra.env", "SECOND=explicit\n");
+    let bytes = std::ffi::OsStr::from_bytes(b"raw-\xff");
+    let result = command(
+        &p,
+        &[
+            "exec",
+            "--env",
+            "extra.env",
+            "--",
+            "sh",
+            "-c",
+            r#"test "$FIRST:$SECOND" = project:explicit || exit 1
+test -f extra.env || exit 2
+test "$#" = 4 || exit 3
+"$EASYPP_BIN" options >/dev/null || exit 4
+printf '%s\n' "$@"
+exit 37"#,
+            "child",
+            "--help",
+            "",
+            "two words; $(touch injected)",
+        ],
+    )
+    .arg(bytes)
+    .current_dir(p.dir.join("sub"))
+    .env("EASYPP_BIN", easypp())
+    .output()
+    .unwrap();
+    assert_eq!(result.status.code(), Some(37), "{}", text(&result));
+    assert_eq!(
+        result.stdout,
+        b"--help\n\ntwo words; $(touch injected)\nraw-\xff\n"
+    );
+    assert!(!p.exists("sub/injected"));
+    assert!(!p.exists("compile_commands.json"));
+    let signaled = p.run(&["exec", "--", "sh", "-c", "kill -TERM $$"]);
+    assert_eq!(signaled.status.signal(), Some(15));
+    assert_eq!(p.run(&["exec", "--"]).status.code(), Some(2));
+    assert_eq!(p.run(&["exec", "true"]).status.code(), Some(2));
+    assert!(
+        p.fails(&["exec", "--", "easypp-missing-tool-987"])
+            .contains("easypp-missing-tool-987")
+    );
+}
+
+#[test]
+fn exec_replays_modules_and_package_paths_before_generated_headers_exist() {
+    let p = Project::temporary("exec-modules");
+    fixture(
+        &p,
+        "lmod",
+        r#"#!/bin/sh
+test "$2 $3" = "load mpi/1" || exit 1
+if test -f "$PROJECT/broken"; then echo 'module unavailable' >&2; exit 1; fi
+echo 'export LOADEDMODULES=mpi/1 MPIFC=mpifort PKG_CONFIG_PATH="$PROJECT/mpi"'
+"#,
+    );
+    fixture(
+        &p,
+        "vcpkg",
+        r#"#!/bin/sh
+set -eu
+test "$MPIFC" = mpifort
+prefix=${3#--x-install-root=}/fixture-linux
+cd "$PROJECT"
+tools/make-package "$prefix" "$prefix/lib"
+"#,
+    );
+    p.write("easypp.conf", "pkg_config_prefix = 'local'\n[environment.lab.lmod]\nmodules = ['mpi/1']\n[environment.lab.packages]\nvcpkg = ['probe']\n")
+        .write("src/bin/check.c", "#include <not_generated.h>\n")
+        .write("local/lib/pkgconfig/local.pc", "Name: fixture\nDescription: fixture\nVersion: 1\n");
+    let invoke = |extra: &[&str]| {
+        command(&p, &["exec", "-r", "--environment", "lab"])
+            .args(extra)
+            .args([
+                "--",
+                "sh",
+                "-ec",
+                r#"test "$MPIFC" = mpifort
+test "$EASYPP_ENVIRONMENT" = lab
+test "$EASYBUILD_PREFIX" = "$PROJECT/eb"
+printf '%s\n' "$PKG_CONFIG_PATH"
+touch ran"#,
+            ])
+            .env("PROJECT", &p.dir)
+            .env("EASYPP_ENVIRONMENT", "local")
+            .env("EASYBUILD_PREFIX", p.dir.join("eb"))
+            .env("LMOD_CMD", p.dir.join("tools/lmod"))
+            .env_remove("LOADEDMODULES")
+            .output()
+            .unwrap()
+    };
+    let missing = invoke(&["--no-provision"]);
+    assert!(
+        !missing.status.success() && text(&missing).contains("Provisioning is disabled"),
+        "{}",
+        text(&missing)
+    );
+    assert!(!p.exists("ran"));
+    for args in [&[][..], &["--no-provision"]] {
+        let out = invoke(args);
+        assert!(out.status.success(), "{}", text(&out));
+        let paths = String::from_utf8(out.stdout).unwrap();
+        let paths = std::env::split_paths(paths.trim()).collect::<Vec<_>>();
+        assert!(
+            paths[0].join("easypp-manager-probe.pc").is_file(),
+            "{paths:?}"
+        );
+        assert_eq!(
+            paths[1..],
+            [p.dir.join("local/lib/pkgconfig"), p.dir.join("mpi")]
+        );
+        assert!(p.exists("ran"));
+        p.remove("ran");
+    }
+    p.write("broken", "");
+    let failed = invoke(&[]);
+    assert!(
+        !failed.status.success() && text(&failed).contains("module unavailable"),
+        "{}",
+        text(&failed)
+    );
+    assert!(!p.exists("ran"));
+}
+
+#[test]
 fn pinned_modules_prepare_packages_before_lmod_searches_for_headers() {
     let p = Project::temporary("managed-hpc-headers");
     fixture(

@@ -926,6 +926,22 @@ are tracked for relinking like those in `LDFLAGS`.
 To select the settings from a separate file for one build, run
 `easypp build --env zig.env --release`.
 
+### Run an external tool
+
+Use `easypp exec -- COMMAND [ARG...]` to run a tool in the project's
+environment. For example, `easypp exec -- pkg-config --cflags fftw3` checks
+what a tool sees after Easypp prepares the dependencies. Put Easypp options
+before `--`. Everything after it goes directly to the tool, which runs in
+your current directory and returns its exit status. Your shell stays unchanged.
+
+Use the same `--environment`, `--env` and `--release` settings as your build.
+`--release` selects release dependencies. Pass the tool's own build options
+after `--`. Add `--no-provision` to require existing dependencies.
+
+Easypp sets up the native pkg-config search path and replays pinned and
+saved modules. It skips source discovery, generators and compilation, so
+you can [run CMake before the C++ headers exist](hpc.md#hpc-module-environments).
+
 ### Tests and diagnostics
 
 - **Tests**: each program in `src/tests` is a test that passes when it exits

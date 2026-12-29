@@ -67,6 +67,12 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
                     .help("Limit cleanup to the selected library linkage");
             }
             "clean" => matches!(flag, "env" | "environment" | "target" | "sysroot"),
+            "exec" if flag == "release" => {
+                return arg
+                    .hide(false)
+                    .help("Use the Release profile for dependencies");
+            }
+            "exec" => matches!(flag, "env" | "environment" | "no_provision" | "verbose"),
             "cuda-arch" => matches!(flag, "env" | "environment" | "verbose" | "no_cache"),
             "options" if matches!(flag, "with" | "without") => {
                 let state = if flag == "with" { "on" } else { "off" };
@@ -558,6 +564,14 @@ pub enum Actions {
         #[command(subcommand)]
         action: DependencyAction,
     },
+    /// Run an external command in the project environment without building the project.
+    #[command(
+        after_help = "Example\n  easypp exec --environment hpc -- cmake -S . -B build-fortran"
+    )]
+    Exec {
+        #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
+        command: Vec<OsString>,
+    },
     /// Extract C and C++ documentation with Doxygen, MrDocs, QDoc or Sphinx.
     #[command(
         after_help = "Examples\n  easypp doc\n  easypp doc --tests\n  easypp doc --config docs/mrdocs.yml\n  easypp doc --config docs/project.qdocconf\n  easypp doc --config docs/conf.py"
@@ -635,6 +649,7 @@ Example: easypp package --format deb --format zip --release"
         prefix: Option<PathBuf>,
     },
     /// Generate CMake build files for the discovered project.
+    #[command(aliases = ["e", "ex"])]
     ExportCmake {
         /// Replace existing files at the generated CMake paths.
         #[arg(long)]

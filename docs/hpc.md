@@ -136,6 +136,20 @@ top of `easypp.conf`. Easypp can then find its `.pc` file and follow
 `Requires: ompi-fort` through the Open MPI module. Leave `PKG_CONFIG_PATH`
 out of `.env` so it keeps the module's directories.
 
+Run each CMake step with [`easypp exec`](build.md#run-an-external-tool)
+to share the project's modules and pkg-config paths. Pin any modules CMake
+needs on the first run in `[environment.hpc.lmod]`. Easypp can replay saved
+modules here, but it only searches for new header providers during the
+subsequent build.
+
+```sh
+easypp exec --environment hpc -r -- cmake -S . -B build-fortran -DCMAKE_INSTALL_PREFIX="$PWD/build_prefix"
+easypp exec --environment hpc -r -- cmake --build build-fortran
+easypp exec --environment hpc -r -- cmake --install build-fortran
+easypp build --environment hpc -r
+easypp test --environment hpc -r
+```
+
 For a reproducible build, load your stack and run `easypp build --release
 --report` on a compute node. Save `build/environment/hpc/release/build-report.json` for the
 `hpc` profile or `build/release/build-report.json` for the default build. In another allocation, reload the same stack and run

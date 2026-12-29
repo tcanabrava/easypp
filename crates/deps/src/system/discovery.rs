@@ -516,7 +516,8 @@ fn default_libraries(compiler: &mut Command) -> Vec<String> {
     libraries.into_iter().collect()
 }
 
-fn pkg_config_paths() -> Vec<PathBuf> {
+/// Native package search order shared by discovery and external tools.
+pub fn pkg_config_paths() -> Vec<PathBuf> {
     crate::dependency::pkg_config_dirs()
         .chain(
             std::env::var_os("PKG_CONFIG_PATH")

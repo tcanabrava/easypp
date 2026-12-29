@@ -623,6 +623,15 @@ esac
     assert!(recorded.contains("io/Archive/1"), "{recorded}");
     assert!(recorded.contains("math/Transform/1"), "{recorded}");
     assert!(!recorded.contains("math/Transform/2"), "{recorded}");
+    let stack = || {
+        let output = invoke(&["exec", "--no-provision", "--", "printenv", "LOADEDMODULES"]);
+        assert!(output.status.success(), "{}", text(&output));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let modules = stack();
+    for module in ["compiler/Base/1", "math/Transform/1", "io/Archive/1"] {
+        assert!(modules.trim().split(':').any(|m| m == module), "{modules}");
+    }
     let replayed = run();
     assert!(replayed.status.success(), "{}", text(&replayed));
 

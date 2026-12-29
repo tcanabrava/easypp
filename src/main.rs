@@ -443,6 +443,7 @@ fn run_action(
     let (dependencies, mut generation) = match &action {
         // Frozen builds verify existing inputs without planning generators.
         _ if expected.is_some() => (Dependencies::Build, Generation::Skip),
+        Actions::Exec { .. } => (Dependencies::Build, Generation::Skip),
         #[cfg(target_os = "linux")]
         Actions::Package { format, .. } if format.iter().any(|f| f.is_recipe()) => {
             (Dependencies::Build, Generation::Export)
@@ -512,7 +513,9 @@ fn run_action(
             && opts.cross.is_none()
             && matches!(action, Actions::Deps { .. }))
     {
-        hpc::replay(&root, &opts, hpc_build, &mut resolve_debug)?
+        // External tools may generate the very headers discovery would look for.
+        let scan = hpc_build.filter(|_| !matches!(action, Actions::Exec { .. }));
+        hpc::replay(&root, &opts, scan, &mut resolve_debug)?
     } else {
         Vec::new()
     };
@@ -576,6 +579,10 @@ fn run_action(
             .is_none_or(|target| target.mxe.is_some())
     {
         dependency::ensure_installed(&root, &opts)?;
+    }
+    if let Actions::Exec { command } = action {
+        opts.release_project();
+        return invocation_env::exec(&command, &invoked_from, opts.environment.as_deref());
     }
     #[cfg(target_os = "linux")]
     if !requirements.is_empty() {

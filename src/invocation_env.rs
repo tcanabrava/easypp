@@ -14,6 +14,30 @@ use std::process::Command;
 // unrelated processes that start easypp with their own arguments.
 pub(crate) const REEXEC_ARGUMENT: &str = "--easypp-environment-loaded";
 
+pub(crate) fn exec(
+    command: &[std::ffi::OsString],
+    from: &Path,
+    environment: Option<&str>,
+) -> Result<std::process::ExitCode, String> {
+    let (program, args) = command.split_first().expect("clap requires a command");
+    let mut child = Command::new(program);
+    child.args(args).current_dir(from);
+    if let Some(name) = environment {
+        child.env(easypp_core::project_config::ENVIRONMENT, name);
+    }
+    let paths = easypp_deps::system::pkg_config_paths();
+    if !paths.is_empty() {
+        let value =
+            env::join_paths(paths).map_err(|e| format!("cannot set PKG_CONFIG_PATH: {e}"))?;
+        child.env("PKG_CONFIG_PATH", value);
+    }
+    let error = replace(child);
+    Err(format!(
+        "cannot run {}: {error}",
+        Path::new(program).display()
+    ))
+}
+
 pub(crate) fn assignments(
     root: Option<&Path>,
     explicit: Option<&Path>,
@@ -61,17 +85,23 @@ pub(crate) fn apply(explicit: Option<&Path>) -> Result<(), String> {
     if values.is_empty() {
         return Ok(());
     }
-    let mut command = command(values)?;
-    #[cfg(unix)]
-    let error = command.exec();
-    #[cfg(not(unix))]
-    let error = match command.status() {
-        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
-        Err(error) => error,
-    };
+    let error = replace(command(values)?);
     Err(format!(
         "cannot start easypp with the selected environment: {error}"
     ))
+}
+
+// Keep the command's exit status and, on Unix, its signal handling.
+fn replace(mut command: Command) -> std::io::Error {
+    #[cfg(unix)]
+    {
+        command.exec()
+    }
+    #[cfg(not(unix))]
+    match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(error) => error,
+    }
 }
 
 fn read(path: &Path, required: bool) -> Result<BTreeMap<String, String>, String> {

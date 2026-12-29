@@ -20,7 +20,9 @@ mod header_names;
 mod scripts;
 
 use self::discovery::query_pkg_flags;
-pub use self::discovery::{Package, Snapshot, package_metadata, watched_packages};
+pub use self::discovery::{
+    Package, Snapshot, package_metadata, pkg_config_paths, watched_packages,
+};
 pub(crate) use self::discovery::{pkg_config_command, pkg_variable};
 use self::header_names::{
     module_library, module_parts, names, ugly_companions, ugly_known_providers, without_api_digits,
