@@ -1,7 +1,8 @@
 # EasyPP follow-up from the INQ port
 
-Initial review against EasyPP `e3196dc`. INQ uses a sourced Bash script to share
-its environment with CMake and an opt-in `ulhpc` profile in `easypp.conf`.
+Initial review against EasyPP `e3196dc`. INQ now runs CMake through
+`easypp exec -r -- cmake ...` and uses `build_prefix` for dependencies.
+The optional `ulhpc` environment supplies the site modules.
 
 **Scope.** Use INQ commit `cc76fc1f` as the pre-port baseline. Only fix INQ
 problems introduced by our EasyPP port. If the origin is unclear, establish
@@ -17,9 +18,12 @@ The EasyPP proposals below can use isolated fixtures.
 - [x] Build six INQ programs and run `easypp test -r elpa_eigensolver` locally
   with the new prefix. A separate CMake export fixture also built and ran
   after moving the project.
-- [ ] Recheck on Aion and Iris before dropping the shell workaround from INQ.
-  The local scratch build used the existing CMake install with both
-  `PKG_CONFIG_PATH` and `CMAKE_PREFIX_PATH` unset.
+- [x] Recheck prefix discovery on Aion and Iris with the fixture below.
+- [x] Build again after installing INQ to the same prefix. EasyPP incorrectly
+  chose the shorter `inq.pc` for `xc.h` and `xc_funcs.h`. It now recognizes
+  the `lib` prefix and matching two-letter stems in a shared include directory.
+  The regression in `tests/cli/dependency_managers.rs` adds an installed
+  consumer to the prefix and checks both headers again.
 
 ## 2. Run external tools in the resolved environment
 
@@ -34,9 +38,15 @@ The EasyPP proposals below can use isolated fixtures.
 - [x] Run CMake's `pkg_check_modules` via `easypp exec` in a scratch copy of
   INQ. With only `pkg_config_prefix` configured for package lookup, CMake
   found the existing `inq-fortran.pc` and its Open MPI and FFTW dependencies.
-- [ ] Verify the `ulhpc` profile on Aion and Iris before replacing INQ's
-  separate shell module setup. Keep the `EASYBUILD_ROBOT_PATHS` and
-  `EASYBUILD_PREFIX` assignments when testing without the activation script.
+- [x] Rebuilt EasyPP on Aion and tested the INQ profile in interactive
+  allocations on Aion and Iris. EasyBuild provisioned Catch2, spglib and
+  spdlog in separate prefixes. Through `easypp exec`, CMake built and installed
+  a Fortran probe using MPI. Its C++ client found the local package and the
+  modules, returned 42 and repeated the build without recompiling. Removed
+  `easypp/activate.sh` from INQ. The profile still needs `EASYBUILD_PREFIX`
+  and `EASYBUILD_ROBOT_PATHS`.
+- [ ] Repeat the full INQ calculation on the clusters with the new setup.
+  The cluster checks above exercised the profile and a small client.
 
 ## 3. Track project-local EasyBuild recipes during replay
 
@@ -109,36 +119,35 @@ clients with dependencies in `src/thirdparty`.
   extended lambdas and relaxed constexpr. The host driver compiled the
   program, NVCC linked it and the executable reported CUDA runtime 13050.
   This smoke test did not launch a GPU kernel.
-- [ ] In **EasyPP**, let an option select CUDA for a set of `.cpp` files.
-  Keep the CPU driver when the option is off. Apply the selection to
-  dependency scanning, compilation, device linking, build reports and cache
-  invalidation. Exercise CPU → CUDA → CPU in the same checkout.
-- [ ] Test native language selection against the behavior of the port's
-  `easypp/nvcc.py` wrapper. It adds `-x cu`, extended lambdas and relaxed
-  constexpr, filters host warning flags and uses g++ for linking. Verify the
-  architecture and host compiler agree with the Fortran build.
-
-EasyPP already handles `.cu` sources. INQ's `--with cuda` selects macros and
-the GPU test, while `easypp/cuda.env` still selects the compiler wrapper.
+- [x] Add [`cuda_sources`](docs/hpc.md#cuda) to switches and choices. Tested
+  CPU → CUDA → CPU with a library and a mixed-language executable. The tests
+  cover Lmod discovery, device linking, frozen reports and CMake export.
+- [x] Compare the port's `easypp/nvcc.py` with native NVCC on copies of
+  `mpi_device_pointers.cpp` and a small program using INQ's `gpu/run.hpp`.
+  Both compiled and linked. The native frozen rebuild reused both programs.
+  Configured the Fortran support project with CMake and matched its SM 80
+  target and `/usr/bin/g++` host compiler in EasyPP.
+- [x] Retired `easypp/nvcc.py` and `easypp/cuda.env`. INQ selects
+  `cuda_sources = ["src"]` and keeps the GPU-only test in `paths`.
+  Built the CUDA support libraries, INQ and all six programs in a separate
+  checkout for SM 80. The MPI device-pointer test and the first hydrogen
+  calculation passed on an NVIDIA RTX A500 Laptop GPU. A repeat build
+  reused the programs. INQ's generator still precludes `--frozen`.
+- [x] Track NVCC environment changes when reusing builds and compiler caches.
+  Switching `NVCC_PREPEND_FLAGS` from `-DRESULT=41` to `-DRESULT=42` previously
+  returned 41. The regression in `tests/cli/cuda.rs` now gets 42.
 
 ## Regressions introduced by the INQ port
 
 ### High — installed CLI data lookup
 
-The baseline included `external_libs/pseudopod` in CMake. Its install rule
-copied the data into `share/pseudopod` and its configuration header used
-`CMAKE_INSTALL_PREFIX`. The port omitted that step.
-
-- [ ] Restore data installation and lookup at the configured prefix through
-  the port's packaging and configuration. Preserve `PSEUDOPOD_SHARE_PATH`
-  overrides and leave the pseudopod submodule unchanged.
-- [ ] Run the first hydrogen calculation in `src/tests/h.sh` from an unrelated
-  directory with the variable unset.
-
-The fresh CLI failed at `inq ions insert H` while opening `elements.dat`.
-`easypp/include/pseudopod_config.h` supplies a checkout-relative fallback to
-`external_libs/pseudopod/path.hpp`. With the absolute data directory set,
-the total energy was −0.502034943604 hartree, within the test's 1e-5 tolerance.
+- [x] The support install now configures pseudopod's own template and
+  installs the data in `share/pseudopod`. Removed the checkout-relative
+  fallback. The submodule is unchanged and `PSEUDOPOD_SHARE_PATH` still works.
+- [x] Ran the first calculation in `src/tests/h.sh` from unrelated directories
+  with the override unset. Both installed CPU and CUDA programs returned
+  −0.502034943604 hartree, within the reference tolerance of 1e-5. All ten
+  energy checks passed for each build.
 
 ### High — restore numerical library and compiler selection
 
@@ -152,7 +161,7 @@ probed both OpenBLAS and MKL thread setters. The port hardcoded one stack.
 - [ ] Test MPICH and MKL independently against the working baseline. Run the
   ELPA test on two ranks and check that all libraries use the same MPI ABI.
 
-`CMakeLists.txt` forces OpenBLAS and `easypp/include/inq_config.h` assumes its
+`CMakeLists.txt` forces OpenBLAS and `src/libs/inq/inq_config.h` assumes its
 thread setter exists. CMake discovers MPI and the Fortran compiler, but
 `cmake/inq-fortran.pc.in` fixes `ompi-fort`, `-lopenblas` and `-lgfortran`.
 The portability risk is confirmed by inspection. Alternative stacks remain untested.
@@ -165,24 +174,18 @@ The portability risk is confirmed by inspection. Alternative stacks remain untes
 
 ### Medium — restore the CUDA memory option
 
-- [ ] Use an existing EasyPP switch to restore the previous default-on
-  `ENABLE_GPU_INTEGRATED_MEMORY` choice. Keep its effect scoped to CUDA.
-  The off case must leave the macro undefined because the code uses
-  `#ifdef`. Check the installed headers and test both modes on a GPU.
-
-The original CMake option defaulted to on. The port lost the ability to turn
-it off in `easypp/include/inq_config.h`. This changes allocator selection in
-`external_libs/gpurun/include/gpu/array.hpp` and prefetch behavior in
-`gpu/host.hpp`. No GPU failure was demonstrated.
+- [x] INQ defaults to integrated memory. `--without integrated_memory` leaves
+  `ENABLE_GPU_INTEGRATED_MEMORY` undefined. The installed `inq_config.h`
+  also gates it on CUDA. The port's prefix test builds both modes with NVCC
+  when available.
+- [x] Ran a small GPU kernel using the installed config and INQ's
+  `gpu::array`. CUDA reported device memory by default and managed memory
+  with the switch off. Both returned 42. The full INQ calculation used
+  the default mode.
 
 ### Low — Python instructions
 
-- [ ] Fix the nested single quotes in the port's new README instructions. Both Bash
-  and Zsh pass an invalid format expression to Python. Verify the import in a
-  fresh shell. This replacement worked with the existing local installation.
-
-```sh
-pyver=$(python3 -c 'import sys; print("{}.{}".format(*sys.version_info))')
-export PYTHONPATH="$PWD/build_prefix/lib/python$pyver/site-packages"
-python3 -c 'import pinq'
-```
+- [x] Fixed the shell quoting and matched the compiler used by the CPU library.
+  A GCC extension linked to the Clang archive failed to import because of a
+  different mangled name for `to_real`. Rebuilding with Clang allowed the
+  installed `pinq` package to import outside the repository.
