@@ -4,8 +4,7 @@ A plan for letting a project declare its choices, such as an optional D-Bus
 dependency or a Qt or GTK interface. This is an exception to the
 [1.0 feature freeze](docs/compatibility.md), because almost every program has choices.
 
-**Status:** steps 1 to 3 are done on `feature/project-options`, and step 4 is half done.
-The other half needs new syntax in `easypp.conf`.
+**Status:** all steps are done on `feature/project-options`.
 
 ## What it looks like
 
@@ -99,10 +98,11 @@ Each step is tested and usable before the next one starts.
 
 ### 4. Everything else that reads a project
 
-- [ ] Options of dependencies: `net = { git = "...", with = ["ssl"] }`. A switch
+- [x] Options of dependencies: `net = { git = "...", with = ["ssl"] }`. A switch
       is on if anyone asks for it. Different choices are an error that names both.
-- [ ] `headers` in a choice, to pick between packages with the same header, such
-      as OpenBLAS and the reference BLAS
+      All code sees the same macros, so two options with one macro must agree.
+- [x] `headers` in a choice, to pick between packages with the same header, such
+      as OpenBLAS and the reference BLAS: `{ headers = { "cblas.h" = "openblas" } }`
 - [x] CMake exports, packages and recipes, including what users of an installed
       library must define
 - [x] An error for a package that defines the macro of an option with another value
@@ -111,7 +111,7 @@ Each step is tested and usable before the next one starts.
 ### Not planned for 1.0
 
 Packages of a package manager per choice, options that require other options,
-and skipping libraries that are only used on another platform.
+an option of the project that turns on one of a dependency, and skipping libraries that are only used on another platform.
 
 ## Acceptance test
 

@@ -79,7 +79,36 @@ pub fn save(root: &Path, opts: &mut Options, name: &str, value: &str) -> Result<
     Ok(())
 }
 
-pub fn show(root: &Path, opts: &Options) -> Result<(), String> {
+/// The options of source dependencies, which belong to their own projects.
+fn show_dependencies(root: &Path, opts: &mut Options) -> Result<(), String> {
+    let copies = root.join(project_config::MANAGED_SOURCES);
+    let configuration = project_config::read_with_libraries(root, true)?;
+    let mut missing = (configuration.dependencies.keys())
+        .filter(|name| !copies.join(name).is_dir())
+        .peekable();
+    if missing.peek().is_some() {
+        println!(
+            "\nRun `easypp deps install` to see the options of {}.",
+            list(missing)
+        );
+        return Ok(());
+    }
+    opts.select_dependencies(root)?;
+    for dependency in &opts.selected().dependencies {
+        println!("\nOptions of {}:", dependency.name);
+        let names = dependency.settings.keys().map(String::len).max();
+        for (name, setting) in &dependency.settings {
+            let asked = match dependency.asked.get(name) {
+                Some(from) => format!("  (asked for by {})", list(from)),
+                None => String::new(),
+            };
+            println!("  {name:0$}  {setting}{asked}", names.unwrap_or(0));
+        }
+    }
+    Ok(())
+}
+
+pub fn show(root: &Path, opts: &mut Options) -> Result<(), String> {
     let options = project_config::describe(root, opts.selected())?;
     let usage = project_config::usage(root, &options, opts.jobs)?;
     if let Some(environment) = opts.named_environment() {
@@ -113,11 +142,20 @@ pub fn show(root: &Path, opts: &Options) -> Result<(), String> {
             "\nRun `easypp options NAME` for details, or `easypp options NAME VALUE` to change one for this project."
         );
     }
+    show_dependencies(root, opts)?;
     warn_outdated(opts);
     for option in options.iter().filter(|o| usage.is_unused(&o.name)) {
         warn_unused(option);
     }
-    for (name, (file, line)) in &usage.undeclared {
+    for header in &usage.missing_headers {
+        ui::warn(&format!(
+            "no file includes <{header}>, which an option takes from a package. Write it as in the #include"
+        ));
+    }
+    // The code can also test an option of a dependency.
+    let declared = &opts.known().options;
+    let undeclared = usage.undeclared.iter();
+    for (name, (file, line)) in undeclared.filter(|(name, _)| !declared.contains_key(*name)) {
         let option = name["WITH_".len()..].to_ascii_lowercase();
         ui::warn(&format!(
             "{}:{line} tests {name}, which no option defines. Add `{option} = false` to [options] in {} to offer it",
@@ -199,7 +237,10 @@ pub fn explain(
                 }
             }
             opts.select_options(root)?;
-            project::load_selected(root, opts, &BuildSelection::USERSPACE, Generation::Skip)
+            opts.select_dependencies(root)
+                .and_then(|()| {
+                    project::load_selected(root, opts, &BuildSelection::USERSPACE, Generation::Skip)
+                })
                 .map(|project| contents(&project))
         };
         results.push((value, result));
@@ -241,6 +282,11 @@ pub fn explain(
         for (setting, path) in &option.paths {
             if setting == *value {
                 lines.push(format!("only here: {path}"));
+            }
+        }
+        for (setting, header, package) in &option.headers {
+            if setting == *value {
+                lines.push(format!("takes <{header}> from {package}"));
             }
         }
         match result {

@@ -22,12 +22,14 @@ pub struct Usage {
     /// The files that mention each option, by its name. An option that
     /// nothing uses has an empty list.
     pub files: BTreeMap<String, BTreeSet<PathBuf>>,
-    /// Options that can have an effect through `paths`, the generator or a
-    /// name that the preprocessor puts together.
+    /// Options that can have an effect through `paths`, `headers`, the
+    /// generator or a name that the preprocessor puts together.
     pub indirect: BTreeSet<String>,
     /// Macros such as `WITH_SSL` that the code tests without an option for
     /// them, and one place that does.
     pub undeclared: BTreeMap<String, (PathBuf, usize)>,
+    /// Headers that a choice takes from a package, but that no file includes.
+    pub missing_headers: BTreeSet<String>,
 }
 
 impl Usage {
@@ -56,6 +58,7 @@ struct Found {
     words: Words,
     tested: BTreeMap<String, (PathBuf, usize)>,
     defined: BTreeSet<String>,
+    headers: BTreeSet<String>,
 }
 
 /// Searches the sources of the project at `root` for its options.
@@ -73,12 +76,22 @@ pub fn usage(root: &Path, options: &[Description], jobs: usize) -> Result<Usage,
         .collect();
     let macros: Vec<String> = owners.keys().map(|name| (*name).to_owned()).collect();
     let names = MacroNames::new(&macros);
+    let headers: BTreeSet<&String> = (options.iter())
+        .flat_map(|option| option.headers.iter().map(|(_, header, _)| header))
+        .collect();
     let found = Mutex::new(Found::default());
     parallel::for_each(files.iter(), jobs, |file| {
         let Ok(bytes) = fs::read(root.join(file)) else {
             return;
         };
         let text = String::from_utf8_lossy(&bytes);
+        let included: Vec<_> = (headers.iter())
+            .filter(|header| text.contains(header.as_str()))
+            .map(|header| (*header).clone())
+            .collect();
+        if !included.is_empty() {
+            found.lock().unwrap().headers.extend(included);
+        }
         let parts = names.words(&bytes);
         if parts.is_empty() && !text.contains(PREFIX) {
             return;
@@ -125,7 +138,7 @@ pub fn usage(root: &Path, options: &[Description], jobs: usize) -> Result<Usage,
     let mut usage = Usage::default();
     for option in options {
         usage.files.insert(option.name.clone(), BTreeSet::new());
-        if !option.paths.is_empty() {
+        if !option.paths.is_empty() || !option.headers.is_empty() {
             usage.indirect.insert(option.name.clone());
         }
     }
@@ -138,6 +151,9 @@ pub fn usage(root: &Path, options: &[Description], jobs: usize) -> Result<Usage,
     // A generator can ask for an option or copy its macro from any other file.
     if root.join(GENERATOR_SCRIPT).is_file() {
         (usage.indirect).extend(options.iter().map(|option| option.name.clone()));
+    } else {
+        (usage.missing_headers).extend(headers.into_iter().cloned());
+        (usage.missing_headers).retain(|header| !found.headers.contains(header));
     }
 
     // Flags define macros for the whole project or a part of it.

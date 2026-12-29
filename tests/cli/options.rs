@@ -1380,3 +1380,332 @@ def header(source, output):
         assert_eq!(exported_definitions(&p, "net"), ["WITH_WIDE=1"]);
     }
 }
+
+/// A program that uses the libraries net and parser, which also uses net.
+/// The files of the option tls are only there while it is on.
+fn with_dependencies(name: &str) -> Project {
+    let p = Project::temporary(name);
+    p.write(
+        "net/easypp.conf",
+        "[options]\ntls = { define = 'NET_TLS', paths = ['src/tls'] }\nlog = false\n\
+         ui = ['qt', 'gtk']\n",
+    )
+    .write(
+        "net/include/net/net.h",
+        "#pragma once\nstruct Net {\n#ifdef NET_TLS\n    long tls[4];\n#endif\n    int value;\n};\nint net_size();\nint net_tls();\n",
+    )
+    .write(
+        "net/src/net.cpp",
+        "#include \"net/net.h\"\n#ifdef NET_TLS\n#include \"tls/tls.h\"\n#endif\n\
+         int net_size() { return int(sizeof(Net)); }\nint net_tls() {\n#ifdef NET_TLS\n    return tls();\n#else\n    return 0;\n#endif\n}\n",
+    )
+    .write("net/src/tls/tls.h", "int tls();\n")
+    .write(
+        "net/src/tls/tls.cpp",
+        "#include \"tls.h\"\nint tls() { return 7; }\n",
+    )
+    .write("parser/include/parser/parser.h", "int parse();\n")
+    .write(
+        "parser/src/parser.cpp",
+        "#include \"parser/parser.h\"\n#include <net/net.h>\nint parse() { return net_size() == int(sizeof(Net)); }\n",
+    )
+    .write(
+        "app/src/libs/use/use.h",
+        "#include <net/net.h>\n#ifdef WITH_LOG\n#endif\ninline int use() { return net_tls(); }\n",
+    )
+    .write(
+        "app/src/bin/app.cpp",
+        "#include <cstdio>\n#include <net/net.h>\n#include <parser/parser.h>\n#include \"use/use.h\"\n\
+         int main() { std::printf(\"net %d %d %d\\n\", net_size() == int(sizeof(Net)), use(), parse()); }\n",
+    );
+    dependency_options(&p, "", "");
+    p
+}
+
+/// What the program and parser ask of net.
+fn dependency_options(p: &Project, app: &str, parser: &str) {
+    p.write(
+        "app/easypp.conf",
+        &format!(
+            "[options]\nssl = false\n[dependencies]\nnet = {{ path = '../net'{app} }}\nparser = {{ path = '../parser' }}\n"
+        ),
+    )
+    .write(
+        "parser/easypp.conf",
+        &format!("[dependencies]\nnet = {{ path = '../net'{parser} }}\n"),
+    );
+}
+
+fn easypp_app(p: &Project, args: &[&str]) -> (bool, String) {
+    let out = Command::new(easypp())
+        .args(args)
+        .current_dir(p.dir.join("app"))
+        .output()
+        .unwrap();
+    (out.status.success(), text(&out))
+}
+
+#[test]
+fn anyone_can_ask_for_an_option_of_a_dependency() {
+    let p = with_dependencies("options-dependency");
+    let (ok, out) = easypp_app(&p, &["options"]);
+    assert!(
+        ok && out.contains("Run `easypp deps install` to see the options of net, parser."),
+        "{out}"
+    );
+    let mut first = true;
+    for (app, parser, tls, from) in [
+        ("", "", "0", None),
+        ("", ", with = ['tls']", "7", Some("parser")),
+        (
+            ", with = ['tls', 'ui=gtk']",
+            ", with = ['tls']",
+            "7",
+            Some("parser, this project"),
+        ),
+        (", with = ['tls']", "", "7", Some("this project")),
+        ("", "", "0", None),
+    ] {
+        dependency_options(&p, app, parser);
+        let (ok, out) = easypp_app(&p, &["run"]);
+        assert!(ok && out.contains(&format!("net 1 {tls} 1\n")), "{out}");
+        let compiled = out.contains("net/src/tls/tls.cpp");
+        assert!(tls == "7" || !compiled, "{out}");
+        // What is asked of a dependency does not change its files.
+        assert_eq!(out.contains("Copying net"), first, "{out}");
+        first = false;
+        let (ok, out) = easypp_app(&p, &["options"]);
+        let line = match from {
+            Some(from) => format!("  tls  on  (asked for by {from})\n"),
+            None => "  tls  off\n".into(),
+        };
+        assert!(ok && out.contains(&line), "{out}");
+        assert!(out.contains("Options of net:\n  log  off\n"), "{out}");
+        assert!(!out.contains("no option defines"), "{out}");
+    }
+
+    // Two libraries can ask for different options of one that they share.
+    p.write(
+        "app/easypp.conf",
+        "[dependencies]\nparser = { path = '../parser' }\n",
+    );
+    for (library, parser, tls) in [("'log'", "'tls'", 7), ("'ui=gtk'", "'log'", 0)] {
+        p.write(
+            "app/src/libs/use/easypp.conf",
+            &format!("[dependencies]\nnet = {{ path = '../../../../net', with = [{library}] }}\n"),
+        )
+        .write(
+            "parser/easypp.conf",
+            &format!("[dependencies]\nnet = {{ path = '../net', with = [{parser}] }}\n"),
+        );
+        let (ok, out) = easypp_app(&p, &["run"]);
+        assert!(ok && out.contains(&format!("net 1 {tls} 1\n")), "{out}");
+        assert!(!out.contains("Copying net"), "{out}");
+        let (ok, out) = easypp_app(&p, &["options"]);
+        assert!(
+            ok && out.contains("  log  on  (asked for by src/libs") == (tls == 7),
+            "{out}"
+        );
+    }
+    p.remove("app/src/libs/use/easypp.conf");
+
+    dependency_options(&p, ", with = ['ui=qt']", ", with = ['ui=gtk']");
+    for (app, expected) in [
+        (
+            "'ui=qt'",
+            "of net: this project asks for ui=qt, and a build can only have one of them",
+        ),
+        (
+            "'tsl'",
+            "this project asks for \"tsl\" of net: net only has: log, tls, ui",
+        ),
+        ("'ui'", "write \"ui=qt\" or \"ui=gtk\""),
+        ("'tls=on'", "it is a switch, so write \"tls\""),
+    ] {
+        dependency_options(&p, &format!(", with = [{app}]"), ", with = ['ui=gtk']");
+        let (ok, out) = easypp_app(&p, &["build"]);
+        assert!(!ok && out.contains(expected), "{app}: {out}");
+    }
+    p.write(
+        "app/easypp.conf",
+        "[dependencies]\nparser = { path = '../parser', with = ['x'] }\n",
+    );
+    let (ok, out) = easypp_app(&p, &["build"]);
+    let expected = "asks for \"x\" of parser: parser declares no options in easypp.conf";
+    assert!(!ok && out.contains(expected), "{out}");
+}
+
+#[test]
+fn everything_that_reads_a_project_knows_the_options_of_dependencies() {
+    let p = with_dependencies("options-dependency-everywhere");
+    dependency_options(&p, "", ", with = ['tls']");
+    let (ok, out) = easypp_app(&p, &["build", "--report"]);
+    assert!(ok, "{out}");
+    let report = p.dir.join("app/build/debug/build-report.json");
+    let recorded = read_json(&report);
+    assert_eq!(recorded["dependency_options"]["net"]["tls"], true);
+    fs::rename(&report, p.dir.join("app/report.json")).unwrap();
+    let frozen = ["build", "--frozen", "report.json"];
+    let (ok, out) = easypp_app(&p, &frozen);
+    assert!(ok, "{out}");
+
+    // Users of the installed library need the macro too.
+    let prefix = p.dir.join("prefix");
+    let (ok, out) = easypp_app(
+        &p,
+        &["install", "--release", "--prefix", prefix.to_str().unwrap()],
+    );
+    assert!(ok, "{out}");
+    let (ok, out) = easypp_app(&p, &["export-cmake"]);
+    assert!(ok, "{out}");
+    let installed = (outputs_with_extension(&prefix, "pc").into_iter())
+        .find(|file| file.ends_with("net.pc"))
+        .unwrap();
+    for file in [installed, p.dir.join("app/cmake/net.pc.in")] {
+        let config = fs::read_to_string(&file).unwrap();
+        assert!(config.contains("-DNET_TLS=1"), "{config}");
+        assert!(!config.contains("WITH_"), "{config}");
+    }
+
+    // The copies of the sources are the same, but the build is not.
+    dependency_options(&p, "", "");
+    let (ok, out) = easypp_app(&p, &["deps", "install"]);
+    assert!(ok, "{out}");
+    let (ok, out) = easypp_app(&p, &frozen);
+    assert!(!ok && out.contains("frozen build: "), "{out}");
+    assert!(!out.contains("Compiling"), "{out}");
+
+    // Code that is still built cannot use the files of an option that is off.
+    p.write(
+        "net/src/net.cpp",
+        "#include \"net/net.h\"\n#include \"tls/tls.h\"\nint net_size() { return 0; }\nint net_tls() { return tls(); }\n",
+    );
+    let (ok, out) = easypp_app(&p, &["build"]);
+    let expected =
+        "Turn it on with with = [\"tls\"] for net in the [dependencies] of easypp.conf, or";
+    assert!(!ok && out.contains(expected), "{out}");
+}
+
+#[test]
+fn a_macro_has_one_meaning_in_the_whole_build() {
+    let p = with_dependencies("options-shared-macro");
+    p.write("net/easypp.conf", "[options]\nssl = false\n");
+    let (ok, out) = easypp_app(&p, &["build"]);
+    assert!(ok, "{out}");
+    let (ok, out) = easypp_app(&p, &["build", "--with", "ssl"]);
+    let expected = "option ssl of net and option ssl both have the macro WITH_SSL, but ssl defines it as 1 and ssl of net leaves it undefined";
+    assert!(!ok && out.contains(expected), "{out}");
+    dependency_options(&p, ", with = ['ssl']", "");
+    let (ok, out) = easypp_app(&p, &["build", "--with", "ssl"]);
+    assert!(ok, "{out}");
+
+    // A copy in src/thirdparty has its own defaults. A library of the project
+    // uses the options of the project.
+    p.write("app/easypp.conf", "")
+        .write(
+            "app/src/thirdparty/pack/easypp.conf",
+            "[options]\nfast = true\n",
+        )
+        .write(
+            "app/src/thirdparty/pack/src/pack.c",
+            "#include \"pack.h\"\nint pack(void) { return WITH_FAST; }\n",
+        )
+        .write(
+            "app/src/thirdparty/pack/include/pack.h",
+            "int pack(void);\n",
+        )
+        .write(
+            "app/src/bin/app.cpp",
+            "extern \"C\" {\n#include <pack.h>\n}\nint main() { return pack() != 1; }\n",
+        )
+        .remove("app/src/libs/use/use.h");
+    let (ok, out) = easypp_app(&p, &["run"]);
+    assert!(ok, "{out}");
+    p.write("app/src/libs/use/use.h", "")
+        .write("app/src/libs/use/easypp.conf", "[options]\nx = false\n");
+    let (ok, out) = easypp_app(&p, &["build"]);
+    assert!(!ok && out.contains("cannot declare options"), "{out}");
+}
+
+#[test]
+fn a_choice_selects_the_package_of_a_header() {
+    let p = Project::temporary("options-headers");
+    p.write(
+        "easypp.conf",
+        "[options.blas]\ndefault = 'one'\nchoices.one = { headers = { 'blas.h' = 'first' } }\n\
+         choices.two = { headers = { 'blas.h' = 'second' } }\n\
+         choices.three = { headers = { 'blas.h' = 'third' } }\nchoices.any = {}\n",
+    )
+    .write(
+        "src/bin/app.cpp",
+        "#include <cstdio>\n#include <blas.h>\nint main() { std::printf(\"blas %d\\n\", BLAS); }\n",
+    );
+    for (package, value) in [("blas", 9), ("first", 1), ("second", 2)] {
+        p.write(
+            &format!("sdk/{package}/blas.h"),
+            &format!("#define BLAS {value}\n"),
+        )
+        .write(
+            &format!("sdk/{package}.pc"),
+            &format!("Name: {package}\nDescription: fixture\nVersion: 1\nCflags: -I${{pcfiledir}}/{package}\n"),
+        );
+    }
+    // Going back and forth also checks that no stored answer is wrong.
+    for (choice, value) in [("one", 1), ("any", 9), ("two", 2), ("one", 1), ("any", 9)] {
+        let option = format!("blas={choice}");
+        let (ok, out) = easypp_in(&p, &["run", "--with", &option]);
+        assert!(ok && out.contains(&format!("blas {value}\n")), "{out}");
+    }
+    let (ok, out) = easypp_in(&p, &["build", "--with", "blas=three"]);
+    let expected =
+        "pkg-config package \"third\" pinned for <blas.h> by option blas=three is unavailable";
+    assert!(!ok && out.contains(expected), "{out}");
+    // The name of the package on this machine wins.
+    for (command, expected) in [
+        (&["run"][..], "blas 2\n"),
+        (
+            &["info", "--explain"],
+            "provider pinned by EASYPP_HEADER_PROVIDERS",
+        ),
+    ] {
+        let out = Command::new(easypp())
+            .args(command)
+            .args(["--with", "blas=three"])
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("sdk"))
+            .env_remove("PKG_CONFIG_PATH")
+            .env("EASYPP_HEADER_PROVIDERS", r#"{"blas.h":"second"}"#)
+            .output()
+            .unwrap();
+        assert!(text(&out).contains(expected), "{}", text(&out));
+    }
+
+    let (ok, out) = easypp_in(&p, &["options", "blas"]);
+    assert!(
+        ok && out.contains(
+            "blas = two\n    defines WITH_BLAS_TWO=1\n    takes <blas.h> from second\n    packages: second\n"
+        ),
+        "{out}"
+    );
+    let (ok, out) = easypp_in(&p, &["info", "--explain", "--with", "blas=two"]);
+    assert!(
+        ok && out.contains("provider selected by an option in easypp.conf\n  Provider second\n"),
+        "{out}"
+    );
+    let (ok, out) = easypp_in(&p, &["export-cmake", "--with", "blas=two"]);
+    let cmake = fs::read_to_string(p.dir.join("CMakeLists.txt")).unwrap();
+    assert!(
+        ok && cmake.contains("second") && !cmake.contains("first"),
+        "{cmake}\n{out}"
+    );
+
+    let (ok, out) = easypp_in(&p, &["options"]);
+    assert!(ok && !out.contains("warning"), "{out}");
+    let conf = fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
+    p.write("easypp.conf", &conf.replace("'blas.h'", "'blas/blas.h'"));
+    let (ok, out) = easypp_in(&p, &["options"]);
+    assert!(
+        ok && out.contains("no file includes <blas/blas.h>"),
+        "{out}"
+    );
+}

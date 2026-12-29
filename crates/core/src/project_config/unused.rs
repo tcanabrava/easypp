@@ -26,8 +26,10 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone, Debug)]
 pub struct SwitchedOff {
     pub path: SourcePattern,
-    /// The option, as in `gui` or `ui=gtk`, which also follows `--with`.
+    /// The option, as in `gui` or `ui=gtk`.
     pub option: String,
+    /// How to turn it on, as in `--with gui`.
+    pub select: String,
 }
 
 impl SwitchedOff {
@@ -282,7 +284,7 @@ impl Graph<'_> {
 
     fn unavailable(&self, file: &Path, verb: &str, name: &str, off: &SwitchedOff) -> String {
         let file = self.relative(file);
-        let option = &off.option;
+        let SwitchedOff { option, select, .. } = off;
         let pattern = off.pattern();
         let advice = if file.starts_with(TESTS_DIR) {
             "add the test to the paths of the option".to_owned()
@@ -291,7 +293,7 @@ impl Graph<'_> {
         };
         format!(
             "{} {verb}s {name}, but {pattern} belongs to option {option:?}, which is off. \
-             Turn it on with --with {option}, or {advice}",
+             Turn it on with {select}, or {advice}",
             file.display()
         )
     }

@@ -441,6 +441,13 @@ pub fn snapshot(
     if !opts.settings().is_empty() {
         report["options"] = json!(opts.settings());
     }
+    let libraries = &opts.selected().dependencies;
+    if !libraries.is_empty() {
+        let settings: BTreeMap<_, _> = (libraries.iter())
+            .map(|library| (&library.name, &library.settings))
+            .collect();
+        report["dependency_options"] = json!(settings);
+    }
     let responses = project.response_files(opts, targets.iter().copied());
     if !responses.is_empty() {
         report["response_files"] = json!(responses.into_iter().collect::<Vec<_>>());

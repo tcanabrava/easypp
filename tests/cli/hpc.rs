@@ -1046,3 +1046,87 @@ esac
             .contains("mpi/MPICH/4")
     );
 }
+
+/// Two modules have the same header, and the option decides which one to load.
+#[test]
+fn an_option_selects_the_module_of_a_header() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("lmod-option");
+    p.write(
+        "easypp.conf",
+        "[options.solver]\ndefault = 'quick'\n\
+         choices.quick = { headers = { 'solve.hpc' = 'quickmath' } }\n\
+         choices.exact = { headers = { 'solve.hpc' = 'exactmath' } }\n",
+    )
+    .write(
+        "src/bin/sim.cpp",
+        "#include <solve.hpc>\n#include <cstdio>\nint main() { std::puts(SOLVER); }\n",
+    )
+    .write(
+        "lmod",
+        r#"#!/bin/bash
+set -eu
+case "$2 $3" in
+    '-t avail') echo math/QuickMath/1 >&2; echo math/ExactMath/1 >&2 ;;
+    'load math/QuickMath/1'|'load math/ExactMath/1')
+        name=${3#math/}; name=${name%/1}
+        echo "$name" >> calls
+        echo "export LOADEDMODULES=\"\$LOADEDMODULES:$3\""
+        echo "export PKG_CONFIG_PATH=\"$PWD/${name,,}\"" ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    for name in ["quickmath", "exactmath"] {
+        p.write(
+            &format!("{name}/include/solve.hpc"),
+            &format!("#define SOLVER \"uses {name}\"\n"),
+        )
+        .write(
+            &format!("{name}/{name}.pc"),
+            &format!(
+                "Name: {name}\nDescription: fixture\nVersion: 1\nCflags: -I${{pcfiledir}}/include\n"
+            ),
+        );
+    }
+    fs::set_permissions(p.dir.join("lmod"), fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |solver: &str, loaded: &str| {
+        let _ = fs::remove_file(p.dir.join("calls"));
+        let out = Command::new(easypp())
+            .args(["run", "--release", "--with", &format!("solver={solver}")])
+            .current_dir(&p.dir)
+            .env("LMOD_CMD", p.dir.join("lmod"))
+            .env("LOADEDMODULES", "compiler/Base/1")
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("no-system-packages"))
+            .env("PKG_CONFIG_PATH", p.dir.join(loaded))
+            .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
+            .env_remove("MODULEPATH")
+            .env_remove("SLURM_JOB_ID")
+            .output()
+            .unwrap();
+        let expected = format!("uses {solver}math\n");
+        assert!(text(&out).contains(&expected), "{solver}: {}", text(&out));
+        fs::read_to_string(p.dir.join("calls")).unwrap_or_default()
+    };
+    // The recorded module of one choice is not loaded for the other.
+    for (solver, module) in [
+        ("quick", "QuickMath"),
+        ("exact", "ExactMath"),
+        ("quick", "QuickMath"),
+    ] {
+        let calls = run(solver, "none");
+        assert!(
+            calls.lines().all(|name| name == module),
+            "{solver}: {calls}"
+        );
+        assert!(!calls.is_empty());
+    }
+    // A loaded module with the other package has the header, but not the right one.
+    p.remove("easypp.lock");
+    assert_eq!(run("quick", "quickmath"), "");
+    assert!(run("exact", "quickmath").contains("ExactMath"));
+}

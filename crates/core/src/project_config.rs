@@ -15,8 +15,8 @@ mod sources;
 mod unused;
 mod usage;
 pub use options::{
-    Description, Origin, SAVED_FILE, Selected, Setting, Variant, describe, save, select_for,
-    unknown_option,
+    DependencyOptions, Description, HeaderPin, Origin, SAVED_FILE, Selected, Setting, Variant,
+    describe, save, select_dependencies, select_for, unknown_option, validate_header_pin,
 };
 pub use sources::{Sources, read_with_libraries};
 pub use unused::{GeneratedFiles, KeptByTests, SwitchedOff};
@@ -45,6 +45,19 @@ pub struct Configuration {
     pub compile: Vec<CompileRule>,
     #[serde(default)]
     options: toml::Table,
+    /// The options that each source dependency declares, by its folder.
+    #[serde(skip)]
+    library_options: BTreeMap<PathBuf, toml::Table>,
+    /// What everyone asks of the options of each source dependency.
+    #[serde(skip)]
+    requests: BTreeMap<String, Vec<OptionRequest>>,
+}
+
+/// One entry of `with` in `[dependencies]`.
+struct OptionRequest {
+    /// The project or the library that declares the dependency.
+    from: String,
+    option: String,
 }
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
@@ -60,6 +73,10 @@ pub struct SourceDependency {
     pub path: Option<PathBuf>,
     #[serde(default)]
     pub files: BTreeSet<String>,
+    /// Options of the dependency. They do not identify its source, so
+    /// [`Sources::resolve`] moves them to the configuration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<String>,
 }
 
 // Use the same identity for declarations, cached records and transitive pins.
@@ -263,6 +280,13 @@ impl SourcePattern {
     fn literal(path: &Path) -> Self {
         let text = Pattern::escape(&path.to_string_lossy());
         Self(Pattern::new(&text).expect("an escaped pattern is valid"))
+    }
+
+    /// The same pattern for the files of a library in `directory`.
+    fn inside(&self, directory: &Path) -> Self {
+        let directory = Self::literal(directory);
+        let text = format!("{}/{}", directory.0.as_str(), self.0.as_str());
+        Self(Pattern::new(&text).expect("two valid patterns"))
     }
 
     fn matches(&self, source: &Path) -> bool {

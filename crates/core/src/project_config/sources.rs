@@ -1,8 +1,8 @@
 //! Resolve only reachable manifests. The same walk drives installation,
 //! discovery, batch snapshots and reports, including offline verification.
 use super::{
-    CompileRule, Configuration, FILE, MANAGED_SOURCES, SourceDependency, excluded, read, read_file,
-    validate_sources,
+    CompileRule, Configuration, FILE, MANAGED_SOURCES, OptionRequest, SourceDependency, excluded,
+    read, read_file, validate_sources,
 };
 use crate::layout;
 use serde::Deserialize;
@@ -24,6 +24,8 @@ struct Library {
     compile: Vec<CompileRule>,
     #[serde(default)]
     dependencies: Dependencies,
+    #[serde(default)]
+    options: toml::Table,
     #[serde(rename = "version")]
     _version: Option<String>,
 }
@@ -91,6 +93,15 @@ impl<'a> Sources<'a> {
         let path = staged.unwrap_or_else(|| self.root.join(dir)).join(FILE);
         let mut library: Library = read_file(&path)?;
         validate_sources(&path, &library.dependencies)?;
+        if !library.options.is_empty() {
+            if dir.starts_with(layout::LIBS_DIR) {
+                return Err(format!(
+                    "{} cannot declare options. Move them to the {FILE} of the project",
+                    path.display()
+                ));
+            }
+            (self.config.library_options).insert(dir.to_owned(), library.options);
+        }
         // A library may adapt its requirements, never the application's scheduler or modules.
         if let Some(name) = &self.environment
             && let Some(profile) = library.environment.remove(name)
@@ -172,9 +183,21 @@ impl Walk<'_> {
         if self.chain.len() > 64 {
             return Err(format!("source dependency nesting too deep: {chain}"));
         }
+        let from = match self.chain.len() {
+            1 => "this project".into(),
+            length => self.chain[length - 2].clone(),
+        };
+        let requests = std::mem::take(&mut source.with).into_iter();
+        (sources.config.requests.entry(name.to_owned()).or_default()).extend(requests.map(
+            |option| OptionRequest {
+                from: from.clone(),
+                option,
+            },
+        ));
         // An explicit root path is a development override throughout the graph.
         if let Some(local) = self.direct.get(name).filter(|s| s.path.is_some()) {
             source = local.clone();
+            source.with.clear();
         } else if let Some(parent) = parent {
             source
                 .resolve_relative_to(parent)

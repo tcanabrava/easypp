@@ -4,7 +4,7 @@ use crate::compiler_cache::{CompilerCaches, Launcher};
 use crate::cond::{Known, Platform};
 use crate::cross;
 use crate::layout::{self, BUILD_DIR};
-use crate::project_config::{self, Selected, Setting, SourcePattern, SwitchedOff};
+use crate::project_config::{self, HeaderPin, Selected, Setting, SourcePattern, SwitchedOff};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
@@ -152,6 +152,18 @@ impl Options {
         Ok(())
     }
 
+    /// Adds the options of source dependencies, which are only known once
+    /// their sources are there.
+    pub fn select_dependencies(&mut self, root: &Path) -> Result<(), String> {
+        let configuration = project_config::read_with_libraries(root, true)?;
+        project_config::select_dependencies(&mut self.selected, &configuration)?;
+        self.known = OnceLock::from(Known {
+            platform: self.platform(),
+            options: self.selected.macros.clone(),
+        });
+        Ok(())
+    }
+
     /// The files of options that are off in this build.
     pub fn switched_off(&self) -> &[SwitchedOff] {
         &self.selected.off
@@ -165,6 +177,11 @@ impl Options {
     /// The selection, with the reason for each value.
     pub fn selected(&self) -> &Selected {
         &self.selected
+    }
+
+    /// The packages that the selected choices take headers from.
+    pub fn header_pins(&self) -> &BTreeMap<String, HeaderPin> {
+        &self.selected.headers
     }
 
     /// The state of each declared option, by its name in `easypp.conf`.

@@ -61,6 +61,7 @@ pub fn compile(project: &Project, opts: &Options, output: &str) -> Vec<String> {
         } else {
             System::detect(None)
         }
+        .with_choices(opts)
     });
     missing
         .iter()

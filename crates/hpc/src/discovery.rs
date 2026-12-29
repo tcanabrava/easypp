@@ -6,7 +6,7 @@ use crate::environment::Environment;
 use crate::progress;
 use easypp_core::{options::Options, ui};
 use easypp_deps::requirements::{Probe, Requirement};
-use easypp_deps::system::System;
+use easypp_deps::system::{self, System};
 use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;
@@ -87,6 +87,9 @@ pub(super) fn resolve(
             } else {
                 let mut command = environment.command(&program);
                 command.current_dir(root).arg(crate::PROBE);
+                if let Some(providers) = system::header_providers(opts) {
+                    command.env(easypp_core::toolchain::HEADER_PROVIDERS, providers);
+                }
                 if easypp_deps::dependency::kind() != easypp_deps::dependency::Kind::None {
                     command.arg("--managed");
                     if let Some(name) = &opts.environment {
@@ -453,7 +456,7 @@ fn search_families(requirement: &Requirement) -> Vec<&str> {
         .filter(|_| header.contains('/'))
         .into_iter()
         .chain(path.file_stem().and_then(OsStr::to_str));
-    let mut names = BTreeSet::new();
+    let mut names: BTreeSet<_> = requirement.package.as_deref().into_iter().collect();
     for name in parts {
         names.insert(name);
         let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());

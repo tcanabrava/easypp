@@ -830,6 +830,22 @@ they use. A test that is not listed keeps the library it tests in the build, and
 `easypp options` names such tests. Code that is still built cannot include a file from
 `paths`, and easypp stops with an error that names the option.
 
+When several packages install the same header, a choice can name the one to use for each
+header in `headers`. Write the header as in the `#include`, and the exact name of the
+pkg-config package or CMake target:
+
+```toml
+[options.blas]
+default = "openblas"
+choices.openblas = { headers = { "cblas.h" = "openblas" } }
+choices.reference = { headers = { "cblas.h" = "cblas" } }
+```
+
+The code includes `<cblas.h>` in both cases. The build stops if the package is not
+installed. If it has another name on one machine, set
+[`EASYPP_HEADER_PROVIDERS`](#system-dependencies) there, which wins over the option.
+`easypp options` warns about a header that no file includes.
+
 To find unused libraries, easypp follows `#include`, C++ module imports, headers named
 by a macro as in `#include UI_HEADER`, and the files that
 [`easypp/generate.py`](#project-specific-generators) writes. If a macro puts the name
@@ -842,7 +858,8 @@ such a source, easypp builds every library that the source could use.
 
 Do not set the macro of an option in `[[compile]]`, `CPPFLAGS`, `CFLAGS` or `CXXFLAGS`
 too. easypp stops with an error if you do. The same holds for a package that defines the
-macro with another value. Only the `easypp.conf` at the project root can declare options.
+macro with another value. Libraries in `src/libs` cannot declare options of their own. See
+[options of dependencies](#options-of-dependencies) for libraries from elsewhere.
 
 `easypp install`, `easypp export-cmake` and `easypp package` use the selected options.
 A program that uses an [installed library](#installed-libraries) must see the same macros
@@ -1362,6 +1379,29 @@ build system, list those dependencies in the application manifest.
 * Matching declarations share one copy. Otherwise easypp reports the two
   conflicting chains for the same name. Align their declarations or use a
   project path override. Cycles are errors.
+
+### Options of dependencies
+
+A source dependency can declare [project options](#project-options) in its own
+`easypp.conf`. Select them in `with`:
+
+```toml
+[dependencies]
+net = { git = "https://example.org/net.git", tag = "v1.0", with = ["ssl", "ui=gtk"] }
+```
+
+* A switch is on if the project or any library asks for it, or if it is on by default.
+  Nobody can turn off a switch of a dependency.
+* If two of them ask for different choices of one option, easypp stops and names both.
+  Without any request, the default applies.
+* `easypp options` lists the options of each dependency and who asks for them. `--with`,
+  `--without` and saved values only apply to the options of the project itself.
+* Changing `with` does not fetch the dependency again.
+* The macros apply to the whole build, because the project includes the headers of its
+  dependencies. If two options have the same macro, both must give it the same value.
+  Otherwise easypp stops. Give one of them another macro with `define`.
+* A library that you copied to `src/thirdparty/` uses the defaults in its own
+  `easypp.conf`. Edit that file to change them.
 
 ## Project environments
 

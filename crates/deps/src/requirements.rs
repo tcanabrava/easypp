@@ -17,12 +17,17 @@ pub struct Requirement {
     pub probe: Probe,
     /// Explicit provider families, or an empty slice to infer them from the header.
     pub families: &'static [&'static str],
+    /// The package that an option takes the header from.
+    pub package: Option<String>,
 }
 
 impl Requirement {
     pub fn label(&self) -> String {
         match &self.probe {
-            Probe::Header(header) => format!("<{header}>"),
+            Probe::Header(header) => match &self.package {
+                Some(package) => format!("<{header}> from {package}"),
+                None => format!("<{header}>"),
+            },
             Probe::Executable(tool) => tool.to_string(),
         }
     }
@@ -55,6 +60,7 @@ pub fn for_project(
         requirements.push(Requirement {
             probe: Probe::Executable("nvcc"),
             families: &["CUDA"],
+            package: None,
         });
     }
     for header in headers {
@@ -62,7 +68,9 @@ pub fn for_project(
             "mpi.h" => &["OpenMPI", "MPICH"],
             _ => &[],
         };
+        let pin = opts.header_pins().get(&header);
         requirements.push(Requirement {
+            package: pin.map(|pin| pin.package.clone()),
             probe: Probe::Header(header),
             families,
         });

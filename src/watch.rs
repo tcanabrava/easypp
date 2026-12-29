@@ -121,7 +121,7 @@ pub fn run(root: &Path, opts: &mut Options, requested: Option<&str>) {
 
 fn regenerate(
     root: &Path,
-    opts: &Options,
+    opts: &mut Options,
     first: bool,
     inputs: &mut BTreeSet<PathBuf>,
 ) -> Result<(), String> {
@@ -132,6 +132,7 @@ fn regenerate(
         project_config::Sources::new(root)?,
         sources::Mode::Check,
     )?;
+    opts.select_dependencies(root)?;
     let project = project::load_selected(
         root,
         opts,

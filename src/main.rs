@@ -266,7 +266,7 @@ fn run_action(
         } else {
             select_environment(&mut opts, &root, false)?;
             std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
-            project_options::show(&root, &opts)?;
+            project_options::show(&root, &mut opts)?;
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -478,6 +478,7 @@ fn run_action(
             };
             sources::prepare(&root, sources, mode)?;
         }
+        opts.select_dependencies(&root)?;
     }
     // Resolve a named debug target when first needed. Only an HPC header scan
     // needs to know the target before package preparation.

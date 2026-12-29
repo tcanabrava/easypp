@@ -102,7 +102,8 @@ A few need more than a new folder:
   specifications, and other vendors install them too. A link at the old path is the only
   realistic change.
 - `<cblas.h>` is a standard interface with several implementations. Easypp tries
-  `cblas`, `openblas` and `blas`, in that order.
+  `cblas`, `openblas` and `blas`, in that order. A project can offer the choice with
+  [`headers` in an option](build.md#project-options).
 
 ## Headers that need several libraries
 

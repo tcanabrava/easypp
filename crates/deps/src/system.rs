@@ -28,6 +28,8 @@ use self::header_names::{
 
 use easypp_core::{
     cross,
+    options::Options,
+    project_config::{HeaderPin, validate_header_pin},
     source::{CUDA_RUNTIME_HEADERS, Lang, NCCL_HEADER, OPENMP_PRAGMA},
     toolchain, ui,
 };
@@ -36,7 +38,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::LazyLock;
 
@@ -52,24 +54,8 @@ static HEADER_PROVIDERS: LazyLock<Result<BTreeMap<String, String>, String>> = La
         format!("{variable} must be a JSON object mapping headers to package names: {error}")
     })?;
     for (header, package) in &pins {
-        if header.is_empty()
-            || header.contains(['<', '>', '"', '\\', '\n', '\r', '\0'])
-            || !Path::new(header)
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
-        {
-            return Err(format!("{variable} has an invalid header name {header:?}"));
-        }
-        if package.is_empty()
-            || package.starts_with('-')
-            || !package
-                .bytes()
-                .all(|ch| ch.is_ascii_alphanumeric() || b"._+-:".contains(&ch))
-        {
-            return Err(format!(
-                "{variable} has an invalid package name {package:?}"
-            ));
-        }
+        validate_header_pin(header, package)
+            .map_err(|error| format!("{variable} has an {error}"))?;
     }
     Ok(pins)
 });
@@ -78,30 +64,18 @@ pub fn validate_header_providers() -> Result<(), String> {
     HEADER_PROVIDERS.as_ref().map(|_| ()).map_err(Clone::clone)
 }
 
-fn pinned_provider(header: &str) -> Option<&'static str> {
-    HEADER_PROVIDERS
-        .as_ref()
-        .ok()?
-        .get(header)
-        .map(String::as_str)
+/// The pins of the user, which win over the choices of a project.
+fn environment_pins() -> Option<&'static BTreeMap<String, String>> {
+    HEADER_PROVIDERS.as_ref().ok()
 }
 
-fn pinned_package(name: &str) -> bool {
-    HEADER_PROVIDERS
-        .as_ref()
-        .is_ok_and(|pins| pins.values().any(|pin| pin == name))
-}
-
-fn pinned_dep(dep: &SysDep) -> bool {
-    matches!(dep, SysDep::Pkg(name) | SysDep::CMake { target: name, .. } if pinned_package(name))
-}
-
-fn pinned_first<'a>(
-    deps: impl Iterator<Item = &'a SysDep> + Clone,
-) -> impl Iterator<Item = &'a SysDep> {
-    deps.clone()
-        .filter(|dep| pinned_dep(dep))
-        .chain(deps.filter(|dep| !pinned_dep(dep)))
+/// All pins of a build, as a value for `EASYPP_HEADER_PROVIDERS`.
+pub fn header_providers(opts: &Options) -> Option<String> {
+    let pins = (opts.header_pins().iter()).map(|(header, pin)| (header, &pin.package));
+    let pins: BTreeMap<_, _> = pins
+        .chain(environment_pins().into_iter().flatten())
+        .collect();
+    (!pins.is_empty()).then(|| serde_json::json!(pins).to_string())
 }
 
 #[derive(
@@ -228,6 +202,8 @@ pub struct System {
     component_packages: RefCell<HashMap<(PathBuf, String), Option<String>>>,
     exports: RefCell<HashMap<PathBuf, exports::Names>>,
     import_libraries: OnceCell<Vec<exports::ImportLibrary>>,
+    /// Where the selected options take headers from.
+    choices: BTreeMap<String, HeaderPin>,
 }
 
 /// Conventional library directories next to an SDK's include directory,
@@ -374,7 +350,42 @@ impl System {
             exports: RefCell::default(),
             import_libraries: OnceCell::new(),
             component_packages: RefCell::default(),
+            choices: BTreeMap::new(),
         }
+    }
+
+    /// Takes headers from the packages that the selected options name.
+    pub fn with_choices(mut self, opts: &Options) -> Self {
+        self.choices = opts.header_pins().clone();
+        if let Some(pins) = environment_pins() {
+            self.choices.retain(|header, _| !pins.contains_key(header));
+        }
+        // Stored answers do not depend on the options.
+        let resolved = self.resolved.get_mut();
+        resolved.retain(|header, _| !self.choices.contains_key(header));
+        self
+    }
+
+    fn pinned_provider(&self, header: &str) -> Option<&str> {
+        let environment = environment_pins().and_then(|pins| pins.get(header));
+        environment
+            .or_else(|| Some(&self.choices.get(header)?.package))
+            .map(String::as_str)
+    }
+
+    fn pinned_package(&self, name: &str) -> bool {
+        environment_pins().is_some_and(|pins| pins.values().any(|pin| pin == name))
+            || self.choices.values().any(|pin| pin.package == name)
+    }
+
+    /// Packages that are pinned, and then all others.
+    fn pinned_first<'a>(
+        &self,
+        deps: impl Iterator<Item = &'a SysDep> + Clone,
+    ) -> impl Iterator<Item = &'a SysDep> {
+        let pinned = |dep: &&SysDep| matches!(dep, SysDep::Pkg(name) | SysDep::CMake { target: name, .. } if self.pinned_package(name));
+        let (first, rest): (Vec<_>, Vec<_>) = deps.partition(pinned);
+        first.into_iter().chain(rest)
     }
 
     pub fn into_snapshot(self) -> Snapshot {
@@ -389,6 +400,7 @@ impl System {
     /// Keep these lookups local to this run instead of persisting stale answers.
     pub fn answers(&self) -> Answers {
         let mut headers = self.resolved.borrow().clone();
+        headers.retain(|include, _| !self.choices.contains_key(include));
         let packages = self.component_packages.borrow();
         let namespaces: BTreeSet<_> = packages.keys().map(|(_, name)| name.as_str()).collect();
         if !namespaces.is_empty() {
@@ -431,7 +443,7 @@ impl System {
     /// Direct linker names for an inferred header provider. Explicit pins and
     /// compiler runtime libraries do not imply a copy of a project library.
     pub fn inferred_library_names<'a>(&'a self, include: &str, dep: &'a SysDep) -> &'a [String] {
-        if pinned_provider(include).is_some() {
+        if self.pinned_provider(include).is_some() {
             return &[];
         }
         match dep {
@@ -489,7 +501,7 @@ impl System {
     /// and not only shares its name with a header of an installed package.
     pub fn supplies(&self, include: &str, header: &Path) -> bool {
         match self.resolve(include) {
-            Some(SysDep::Pkg(name)) if pinned_provider(include).is_none() => {
+            Some(SysDep::Pkg(name)) if self.pinned_provider(include).is_none() => {
                 let package = &self.snapshot.packages[self.by_exact_name[&name]];
                 !package.has_header(include)
                     || package.include_dirs.iter().any(|dir| {
@@ -504,7 +516,7 @@ impl System {
 
     /// Check whether the current compiler and dependency resolver can use a header.
     pub fn has_header(&self, include: &str) -> bool {
-        if let Some(name) = pinned_provider(include) {
+        if let Some(name) = self.pinned_provider(include) {
             // A pin can expose headers through Requires, which the raw .pc
             // reader cannot see. Use the same expanded flags as the build.
             return self
@@ -605,7 +617,7 @@ impl System {
         matches.sort_by(|a, b| compare_header_matches(include, a, b));
         let provider_header = provider
             .as_ref()
-            .filter(|_| pinned_provider(include).is_some())
+            .filter(|_| self.pinned_provider(include).is_some())
             .and_then(|dep| self.provider_flags(dep).ok())
             .and_then(|(flags, _)| header_in_flags(&flags, include))
             .or_else(|| {
@@ -658,7 +670,7 @@ impl System {
             self.find_provider(include, packages, targets)
         };
         if let Some(SysDep::Pkg(name)) = &found.0
-            && pinned_provider(include).is_none()
+            && self.pinned_provider(include).is_none()
             && self.has_compiler_header(include)
             && self.links_startup_code(name)
         {
@@ -727,10 +739,14 @@ impl System {
         packages: impl Iterator<Item = HeaderMatch<'a>>,
         targets: impl Iterator<Item = HeaderMatch<'a>>,
     ) -> (Option<SysDep>, &'static str) {
-        if let Some(name) = pinned_provider(include) {
+        if let Some(name) = self.pinned_provider(include) {
             return (
                 self.named_provider(name),
-                "provider pinned by EASYPP_HEADER_PROVIDERS",
+                if self.choices.contains_key(include) {
+                    "provider selected by an option in easypp.conf"
+                } else {
+                    "provider pinned by EASYPP_HEADER_PROVIDERS"
+                },
             );
         }
         if include == "mpi.h"
@@ -1196,7 +1212,7 @@ impl System {
             all.extend(self.resolve(CUDA_RUNTIME_HEADERS[0]));
         }
         if let SysDep::Pkg(package) = dep
-            && pinned_provider(include).is_none()
+            && self.pinned_provider(include).is_none()
         {
             // <QtTestWidgets> makes QTEST_MAIN use QtWidgets.
             if package == "Qt6Test"
@@ -1482,7 +1498,7 @@ impl System {
     /// system headers do not trip `-Werror`.
     pub fn compile_flags(&self, deps: &BTreeSet<SysDep>) -> Vec<String> {
         let mut out = Vec::new();
-        for dep in pinned_first(deps.iter()) {
+        for dep in self.pinned_first(deps.iter()) {
             match dep {
                 SysDep::Pkg(_) | SysDep::CMake { .. } => {
                     for flag in self.flags_of(dep).0 {
@@ -1534,7 +1550,7 @@ impl System {
     }
 
     pub fn check_header_provider(&self, include: &str) -> Result<(), String> {
-        let Some(name) = pinned_provider(include) else {
+        let Some(name) = self.pinned_provider(include) else {
             return Ok(());
         };
         let kind = if self.snapshot.cmake_targets.contains_key(name) || name.contains("::") {
@@ -1542,14 +1558,18 @@ impl System {
         } else {
             "pkg-config package"
         };
+        let origin = match self.choices.get(include) {
+            Some(pin) => format!("option {}", pin.option),
+            None => toolchain::HEADER_PROVIDERS.into(),
+        };
         let Some(dep) = self.named_provider(name) else {
             return Err(format!(
-                "{kind} {name:?} pinned for <{include}> by EASYPP_HEADER_PROVIDERS is unavailable"
+                "{kind} {name:?} pinned for <{include}> by {origin} is unavailable"
             ));
         };
         if !self.pin_exposes(&self.flags_of(&dep).0, include) {
             return Err(format!(
-                "{kind} {name:?} pinned for <{include}> by EASYPP_HEADER_PROVIDERS does not expose that header through its include flags"
+                "{kind} {name:?} pinned for <{include}> by {origin} does not expose that header through its include flags"
             ));
         }
         Ok(())
@@ -1569,7 +1589,7 @@ impl System {
         }
         // Search the pinned package's library paths first, including when a
         // different package exposes a library with the same basename.
-        for dep in pinned_first(deps.iter()) {
+        for dep in self.pinned_first(deps.iter()) {
             match dep {
                 SysDep::Pkg(name) => {
                     let flags = self.flags_for(name).1;
@@ -1652,7 +1672,7 @@ impl System {
     /// split their symbols across several pkg-config packages. Offer those
     /// libraries to the linker as candidates; --as-needed drops unused ones.
     fn component_link_flags(&self, name: &str, libs: &[String]) -> Vec<String> {
-        if !cfg!(target_os = "linux") || !self.snapshot.pkg_config || pinned_package(name) {
+        if !cfg!(target_os = "linux") || !self.snapshot.pkg_config || self.pinned_package(name) {
             return Vec::new();
         }
         if let Some(flags) = self.component_flags.borrow().get(name) {
@@ -1711,7 +1731,7 @@ impl System {
     /// Never opt in a package that supplies definitions or compiler options.
     pub fn relocatable_link_package<'a>(&self, dep: &'a SysDep) -> Option<&'a str> {
         let SysDep::Pkg(name) = dep else { return None };
-        if !self.snapshot.pkg_config || pinned_package(name) {
+        if !self.snapshot.pkg_config || self.pinned_package(name) {
             return None;
         }
         let (compile, link) = self.try_flags_for(name).ok()?;

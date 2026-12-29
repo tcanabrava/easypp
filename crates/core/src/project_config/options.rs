@@ -1,6 +1,6 @@
 //! `[options]`: the choices a project offers and the macros they define.
 
-use super::{CompileRule, Configuration, FILE, SourcePattern, SwitchedOff};
+use super::{CompileRule, Configuration, FILE, MANAGED_SOURCES, SourcePattern, SwitchedOff};
 use crate::cond::Known;
 use crate::generated;
 use crate::toolchain::{self, Flag};
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use toml::Value;
 
 /// The saved choices of one environment, in its build folder.
@@ -79,6 +79,37 @@ struct Effect {
     define: Macro,
     /// Programs and other files that exist only while it is selected.
     paths: Vec<SourcePattern>,
+    /// The packages that supply these headers while it is selected.
+    headers: BTreeMap<String, String>,
+}
+
+/// The package that a choice takes a header from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeaderPin {
+    pub package: String,
+    /// The choice, as in `blas=openblas`.
+    pub option: String,
+}
+
+/// Checks a header and the name of a pkg-config package or CMake target.
+pub fn validate_header_pin(header: &str, package: &str) -> Result<(), String> {
+    if header.is_empty()
+        || header.contains(['<', '>', '"', '\\', '\n', '\r', '\0'])
+        || !Path::new(header)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(format!("invalid header name {header:?}"));
+    }
+    if package.is_empty()
+        || package.starts_with('-')
+        || !package
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"._+-:".contains(&ch))
+    {
+        return Err(format!("invalid package name {package:?}"));
+    }
+    Ok(())
 }
 
 impl Effect {
@@ -105,7 +136,22 @@ impl Effect {
                 paths.push(pattern);
             }
         }
-        Ok(Self { define, paths })
+        let mut headers = BTreeMap::new();
+        if let Some(value) = get("headers") {
+            let table = value
+                .as_table()
+                .ok_or("headers must be a table such as { \"cblas.h\" = \"openblas\" }")?;
+            for (header, package) in table {
+                let package = string(package, "the package of a header")?;
+                validate_header_pin(header, &package).map_err(|e| format!("headers: {e}"))?;
+                headers.insert(header.clone(), package);
+            }
+        }
+        Ok(Self {
+            define,
+            paths,
+            headers,
+        })
     }
 }
 
@@ -209,6 +255,8 @@ pub struct Description {
     pub defines: Vec<(Setting, String)>,
     /// The folders and files that exist only with a value.
     pub paths: Vec<(Setting, String)>,
+    /// The headers that each choice takes from a package.
+    pub headers: Vec<(Setting, String, String)>,
 }
 
 impl Description {
@@ -270,6 +318,21 @@ pub struct Selected {
     pub outdated: Vec<String>,
     /// The files of everything that is not selected.
     pub off: Vec<SwitchedOff>,
+    /// Where the selected choices take headers from.
+    pub headers: BTreeMap<String, HeaderPin>,
+    /// The options of source dependencies.
+    pub dependencies: Vec<DependencyOptions>,
+    /// The option that owns each macro, for messages.
+    owners: BTreeMap<String, String>,
+}
+
+/// The options that a source dependency declares, with their values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DependencyOptions {
+    pub name: String,
+    pub settings: BTreeMap<String, Setting>,
+    /// Who asks for the value of an option.
+    pub asked: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Selected {
@@ -287,9 +350,175 @@ impl Selected {
     fn leave_out(&mut self, option: String, effect: &Effect) {
         self.off.extend(effect.paths.iter().map(|path| SwitchedOff {
             path: path.clone(),
+            select: format!("--with {option}"),
             option: option.clone(),
         }));
     }
+
+    /// Uses the headers of the selected choice `option`.
+    fn pin(&mut self, option: String, effect: &Effect) -> Result<(), String> {
+        for (header, package) in &effect.headers {
+            let pin = HeaderPin {
+                package: package.clone(),
+                option: option.clone(),
+            };
+            self.add_pin(header, pin)?;
+        }
+        Ok(())
+    }
+
+    fn add_pin(&mut self, header: &str, pin: HeaderPin) -> Result<(), String> {
+        if let Some(before) = self.headers.insert(header.to_owned(), pin.clone())
+            && before.package != pin.package
+        {
+            return Err(format!(
+                "{} takes <{header}> from {}, but {} takes it from {}",
+                before.option, before.package, pin.option, pin.package
+            ));
+        }
+        Ok(())
+    }
+
+    /// Adds the options of a source dependency in `directory`. All code sees
+    /// the same macros, because headers are shared.
+    fn add_dependency(&mut self, directory: &Path, other: Selected) -> Result<(), String> {
+        let name = dependency_name(directory);
+        for (define, value) in other.macros {
+            let owner = &other.owners[&define];
+            if let Some(before) = self.macros.get(&define)
+                && *before != value
+            {
+                let state = |value: &Option<String>| match value {
+                    Some(value) => format!("defines it as {value}"),
+                    None => "leaves it undefined".into(),
+                };
+                let first = &self.owners[&define];
+                return Err(format!(
+                    "option {owner} of {name} and option {first} both have the macro {define}, but {first} {} and {owner} of {name} {}. Give one of them another macro with define, or the same value",
+                    state(before),
+                    state(&value)
+                ));
+            }
+            (self.owners)
+                .entry(define.clone())
+                .or_insert_with(|| format!("{owner} of {name}"));
+            self.macros.insert(define, value);
+        }
+        self.words.extend(other.words);
+        for (header, pin) in other.headers {
+            let option = format!("{} of {name}", pin.option);
+            self.add_pin(&header, HeaderPin { option, ..pin })?;
+        }
+        let managed = directory.starts_with(MANAGED_SOURCES);
+        self.off
+            .extend(other.off.into_iter().map(|off| SwitchedOff {
+                path: off.path.inside(directory),
+                select: if managed {
+                    format!(
+                        "with = [{:?}] for {name} in the [dependencies] of {FILE}",
+                        off.option
+                    )
+                } else {
+                    format!("its default in {}", directory.join(FILE).display())
+                },
+                option: off.option,
+            }));
+        Ok(())
+    }
+}
+
+fn dependency_name(directory: &Path) -> String {
+    let name = directory.file_name().unwrap_or(directory.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
+/// Applies what the project and its libraries ask of the options of each
+/// source dependency. A switch is on if anyone asks for it.
+pub fn select_dependencies(
+    selected: &mut Selected,
+    configuration: &Configuration,
+) -> Result<(), String> {
+    let requests = &configuration.requests;
+    let nothing = toml::Table::new();
+    let mut libraries = configuration.library_options.clone();
+    for name in requests.keys() {
+        let directory = Path::new(MANAGED_SOURCES).join(name);
+        libraries
+            .entry(directory)
+            .or_insert_with(|| nothing.clone());
+    }
+    for (directory, options) in &libraries {
+        let name = dependency_name(directory);
+        let declared = declarations(options)
+            .map_err(|e| format!("{}: {e}", directory.join(FILE).display()))?;
+        let mut asked = BTreeMap::<String, (Setting, BTreeSet<String>)>::new();
+        let managed = directory.starts_with(MANAGED_SOURCES);
+        for request in requests
+            .get(&name)
+            .filter(|_| managed)
+            .into_iter()
+            .flatten()
+        {
+            let error = |e: String| {
+                format!(
+                    "{} asks for {:?} of {name}: {e}",
+                    request.from, request.option
+                )
+            };
+            let (option, value) = match request.option.split_once('=') {
+                Some((option, value)) => (option, Some(value)),
+                None => (request.option.as_str(), None),
+            };
+            let Some(option) = declared.iter().find(|declared| declared.name == option) else {
+                let names: Vec<_> = declared.iter().map(|option| option.name.as_str()).collect();
+                return Err(error(if names.is_empty() {
+                    format!("{name} declares no options in {FILE}")
+                } else {
+                    format!("{name} only has: {}", names.join(", "))
+                }));
+            };
+            let setting =
+                value.map_or(Setting::Switch(true), |value| Setting::Choice(value.into()));
+            if !option.allows(&setting) {
+                return Err(error(match &option.kind {
+                    Kind::Switch { .. } => format!("it is a switch, so write {:?}", option.name),
+                    Kind::Choice { names, .. } => {
+                        let names: Vec<_> = (names.iter())
+                            .map(|(choice, _)| format!("{:?}", format!("{}={choice}", option.name)))
+                            .collect();
+                        format!("write {}", names.join(" or "))
+                    }
+                }));
+            }
+            let (before, from) = asked
+                .entry(option.name.clone())
+                .or_insert_with(|| (setting.clone(), BTreeSet::new()));
+            if *before != setting {
+                return Err(error(format!(
+                    "{} asks for {}, and a build can only have one of them",
+                    from.iter().next().expect("the first request"),
+                    before.describe(&option.name)
+                )));
+            }
+            from.insert(request.from.clone());
+        }
+        if declared.is_empty() {
+            continue;
+        }
+        let with: Vec<_> = (asked.iter())
+            .map(|(option, (setting, _))| setting.describe(option))
+            .collect();
+        let own = select(options, &Saved::new(), &with, &[])?;
+        selected.dependencies.push(DependencyOptions {
+            name,
+            settings: own.settings.clone(),
+            asked: (asked.into_iter())
+                .map(|(option, (_, from))| (option, from))
+                .collect(),
+        });
+        selected.add_dependency(directory, own)?;
+    }
+    Ok(())
 }
 
 fn string(value: &Value, key: &str) -> Result<String, String> {
@@ -327,10 +556,10 @@ fn choices(option: &str, value: &Value) -> Result<Vec<(String, Effect)>, String>
                     .ok_or_else(|| error("expected a table such as {}".into()))?;
                 if let Some(key) = details
                     .keys()
-                    .find(|key| *key != "define" && *key != "paths")
+                    .find(|key| !["define", "headers", "paths"].contains(&key.as_str()))
                 {
                     return Err(error(format!(
-                        "unknown key {key:?}, expected define or paths"
+                        "unknown key {key:?}, expected define, headers or paths"
                     )));
                 }
                 let effect = effect(Some(details), name).map_err(error)?;
@@ -458,6 +687,7 @@ fn declarations(options: &toml::Table) -> Result<Vec<Declared>, String> {
         for Effect {
             define,
             paths: own_paths,
+            ..
         } in effects
         {
             for path in own_paths {
@@ -603,6 +833,7 @@ pub fn select(
                 selected.words.insert(define.value.clone());
                 let value = (state != define.inverted).then(|| define.value.clone());
                 selected.macros.insert(define.name.clone(), value);
+                selected.owners.insert(define.name.clone(), name.clone());
             }
             Kind::Choice { names, .. } => {
                 let mut chosen = None;
@@ -610,8 +841,10 @@ pub fn select(
                     let define = &effect.define;
                     selected.words.insert(define.value.clone());
                     selected.macros.entry(define.name.clone()).or_default();
+                    selected.owners.insert(define.name.clone(), name.clone());
                     if setting == Setting::Choice(choice.clone()) {
                         chosen = Some(define);
+                        selected.pin(format!("{name}={choice}"), effect)?;
                     } else {
                         selected.leave_out(format!("{name}={choice}"), effect);
                     }
@@ -705,6 +938,7 @@ pub fn describe(root: &Path, selected: &Selected) -> Result<Vec<Description>, St
         let mut values = Vec::new();
         let mut defines = Vec::new();
         let mut paths = Vec::new();
+        let mut headers = Vec::new();
         let mut add = |setting: Setting, effect: &Effect| {
             let define = &effect.define;
             let defined = match (&setting, define.inverted) {
@@ -714,6 +948,10 @@ pub fn describe(root: &Path, selected: &Selected) -> Result<Vec<Description>, St
             defines.push((defined, format!("{}={}", define.name, define.value)));
             paths.extend(
                 (effect.paths.iter()).map(|path| (setting.clone(), path.0.as_str().to_owned())),
+            );
+            headers.extend(
+                (effect.headers.iter())
+                    .map(|(header, package)| (setting.clone(), header.clone(), package.clone())),
             );
         };
         match &option.kind {
@@ -738,6 +976,7 @@ pub fn describe(root: &Path, selected: &Selected) -> Result<Vec<Description>, St
             values,
             defines,
             paths,
+            headers,
         }
     };
     Ok(declared.into_iter().map(describe).collect())
@@ -907,6 +1146,27 @@ mod tests {
             (
                 "a = { paths = ['src/bin/x'] }\nb = { paths = ['src/bin/x'] }",
                 "options.b: src/bin/x is already in the paths of a",
+            ),
+            (
+                "a = { headers = { 'x.h' = 'x' } }",
+                "unknown key \"headers\"",
+            ),
+            (
+                "a.default = 'x'\na.choices = { x = { headers = ['x.h'] }, y = {} }",
+                "headers must be a table",
+            ),
+            (
+                "a.default = 'x'\na.choices = { x = { headers = { '<x.h>' = 'x' } }, y = {} }",
+                "choices.x: headers: invalid header name",
+            ),
+            (
+                "a.default = 'x'\na.choices = { x = { headers = { 'x.h' = '-lx' } }, y = {} }",
+                "choices.x: headers: invalid package name",
+            ),
+            (
+                "a.default = 'x'\na.choices = { x = { headers = { 'h.h' = 'one' } }, y = {} }\n\
+                 b.default = 'x'\nb.choices = { x = { headers = { 'h.h' = 'two' } }, y = {} }",
+                "a=x takes <h.h> from one, but b=x takes it from two",
             ),
         ] {
             let error = select(conf, &[], &[]).unwrap_err();

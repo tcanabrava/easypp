@@ -616,7 +616,8 @@ fn discover(
     let system = match cache.as_mut() {
         Some(c) => c.system(opts.cross.as_ref()),
         None => System::detect(opts.cross.as_ref()),
-    };
+    }
+    .with_choices(opts);
     let index = cache.as_mut().map(|c| c.take_index()).unwrap_or_default();
 
     let (mut bins, mut tests) = executable_inventory(

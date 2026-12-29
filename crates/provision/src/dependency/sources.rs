@@ -445,6 +445,7 @@ fn failed_publish_restores_all_previous_copies() {
         tag: None,
         rev: None,
         files: BTreeSet::new(),
+        with: Vec::new(),
     };
     let cache = root.path().join(MANAGED_SOURCES);
     let stage = |name| {
