@@ -9,7 +9,7 @@ use crate::options::Options;
 use crate::source::{
     Lang, OPENMP_PRAGMA, conditional_includes, include_target, include_tokens, is_header,
 };
-use crate::{depfile, parallel};
+use crate::{depfile, parallel, toolchain};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -62,6 +62,53 @@ fn read(path: &Path, dirs: &[PathBuf], known: &Known) -> File {
         }
     }
     file
+}
+
+/// The compiler and flags to preprocess a source of the project by itself.
+pub fn command(
+    opts: &Options,
+    lang: Lang,
+    third_party: bool,
+    openmp: bool,
+    include_dirs: &[PathBuf],
+    options: Vec<String>,
+) -> Vec<String> {
+    let mut args = toolchain::driver(opts, lang).argv();
+    args.push(match (lang, third_party) {
+        (Lang::C, false) => toolchain::C_STD.into(),
+        (Lang::C, true) => "-std=gnu2x".into(),
+        (_, false) => toolchain::CPP_STD.into(),
+        (_, true) => "-std=gnu++2b".into(),
+    });
+    if let Some(target) = &opts.cross {
+        args.extend(target.flags(lang));
+    }
+    if openmp {
+        args.push("-fopenmp".into());
+    }
+    args.extend(
+        include_dirs
+            .iter()
+            .map(|dir| format!("-I{}", dir.display())),
+    );
+    if opts.cross.is_none() {
+        args.extend(toolchain::compile_flags(lang).cloned());
+    }
+    args.extend(options);
+    args
+}
+
+/// Asks the compiler which files a source includes. A header that is not
+/// installed is no error unless the source needs a macro from it.
+pub fn dependencies(opts: &Options, command: &[String], source: &Path) -> Option<Vec<PathBuf>> {
+    let output = opts
+        .build_command(&command[0])
+        .args(&command[1..])
+        .args(["-M", "-MG", "-MT", "easypp", "-MF", "-"])
+        .arg(source)
+        .output()
+        .ok()?;
+    (output.status.success()).then(|| depfile::paths(&String::from_utf8_lossy(&output.stdout)))
 }
 
 /// The headers from outside the project that no unit includes, although the
@@ -151,19 +198,9 @@ pub fn headers(
         if questions.is_subset(&active.lock().unwrap()) {
             return;
         }
-        let output = opts
-            .build_command(&args[0])
-            .args(&args[1..])
-            .args(["-M", "-MG", "-MT", "easypp", "-MF", "-"])
-            .arg(&unit.path)
-            .output();
-        let paths = match output {
-            Ok(output) if output.status.success() => {
-                depfile::paths(&String::from_utf8_lossy(&output.stdout))
-            }
-            // Without an answer, keep what the text says.
-            _ => questions.iter().map(PathBuf::from).collect(),
-        };
+        // Without an answer, keep what the text says.
+        let paths = dependencies(opts, &args, &unit.path)
+            .unwrap_or_else(|| questions.iter().map(PathBuf::from).collect());
         active.lock().unwrap().extend(
             questions
                 .into_iter()

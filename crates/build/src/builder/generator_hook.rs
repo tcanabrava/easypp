@@ -12,7 +12,7 @@ use easypp_core::{
     options::Options,
     parallel::TaskGraph,
     process,
-    project_config::{self, CompileRule},
+    project_config::{self, CompileRule, GeneratedFiles, Setting},
     source::executable_name,
     ui,
 };
@@ -56,7 +56,9 @@ pub fn exists(root: &Path) -> Result<bool, String> {
 #[derive(Debug, Default)]
 pub struct Generated {
     pub(super) jobs_run: usize,
-    components: BTreeMap<PathBuf, ComponentFiles>,
+    components: BTreeMap<PathBuf, GeneratedFiles>,
+    /// Whether the generator had a chance to run.
+    complete: bool,
     metadata: Vec<PathBuf>,
     pub(crate) export: Option<GeneratorExport>,
 }
@@ -65,12 +67,25 @@ pub struct Generated {
 pub struct GeneratorExport {
     pub root: PathBuf,
     pub plan: GeneratorPlan,
+    /// What the script saw of the project's options.
+    pub options: BTreeMap<String, Setting>,
 }
 
-#[derive(Debug)]
-struct ComponentFiles {
-    directory: PathBuf,
-    files: Vec<PathBuf>,
+impl GeneratorExport {
+    /// What the exported build passes to the script and compares its plan with.
+    pub fn snapshot(&self) -> impl Serialize + '_ {
+        #[derive(Serialize)]
+        struct Snapshot<'a> {
+            #[serde(flatten)]
+            plan: &'a GeneratorPlan,
+            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+            options: &'a BTreeMap<String, Setting>,
+        }
+        Snapshot {
+            plan: &self.plan,
+            options: &self.options,
+        }
+    }
 }
 
 impl Generated {
@@ -80,7 +95,7 @@ impl Generated {
             generated
                 .components
                 .entry(plan.task.component.clone())
-                .or_insert_with(|| ComponentFiles {
+                .or_insert_with(|| GeneratedFiles {
                     directory: plan.directory.clone(),
                     files: Vec::new(),
                 })
@@ -109,6 +124,15 @@ impl Generated {
             Some(component.join(path))
         });
         project_config::compile_options(rules, path.as_deref().unwrap_or(source))
+    }
+
+    /// The files of each component, unless the project has a generator that
+    /// did not run.
+    pub(crate) fn components(
+        &self,
+        root: &Path,
+    ) -> Result<Option<&BTreeMap<PathBuf, GeneratedFiles>>, String> {
+        Ok((self.complete || !exists(root)?).then_some(&self.components))
     }
 
     pub fn include_dir(&self, component: &Path) -> Option<&Path> {
@@ -152,6 +176,22 @@ pub struct GeneratorJob {
     #[serde(default)]
     pub generated_inputs: Vec<PathBuf>,
     pub outputs: Vec<PathBuf>,
+}
+
+/// A job as its script sees it. Selecting another option runs it again.
+#[derive(Serialize)]
+struct JobState<'a> {
+    #[serde(flatten)]
+    job: Option<&'a GeneratorJob>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    options: &'a BTreeMap<String, Setting>,
+}
+
+impl JobState<'_> {
+    fn encode(opts: &Options, job: Option<&GeneratorJob>) -> Result<String, String> {
+        let options = opts.settings();
+        serde_json::to_string(&JobState { job, options }).map_err(|error| error.to_string())
+    }
 }
 
 struct TaskPlan {
@@ -199,11 +239,13 @@ struct CachedPlan<P> {
 fn plan_fingerprint(
     root: &Path,
     python: &Path,
+    state: &str,
     inputs: &[PathBuf],
     started: Option<SystemTime>,
 ) -> Option<u64> {
     let mut key = DefaultHasher::new();
     GENERATOR_RUNNER.hash(&mut key);
+    state.hash(&mut key);
     process::program_identity(python).hash(&mut key);
     let mut environment: Vec<_> = std::env::vars_os().collect();
     environment.sort_unstable();
@@ -234,6 +276,7 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
             }
         })
         .ok_or_else(|| format!("{SCRIPT} needs Python 3 on PATH"))?;
+    let state = JobState::encode(opts, None)?;
     let cache = root.join(opts.dir()).join("generator-plan-v1.json");
     if opts.cache
         && let Some(cached) = generated::read_cache::<CachedPlan<GeneratorPlan>>(&cache)
@@ -242,7 +285,7 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
             .plan_inputs
             .iter()
             .all(|path| relative(path).is_ok())
-        && plan_fingerprint(root, &python, &cached.plan.plan_inputs, None)
+        && plan_fingerprint(root, &python, &state, &cached.plan.plan_inputs, None)
             == Some(cached.fingerprint)
         && let Ok(tasks) = plan_tasks(root, opts, cached.plan.jobs)
     {
@@ -257,7 +300,7 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
     let mut command = opts.build_command(&python);
     command
         .current_dir(root)
-        .args(["-B", "-c", GENERATOR_RUNNER, "hook", "-", SCRIPT, "plan"]);
+        .args(["-B", "-c", GENERATOR_RUNNER, "hook", &state, SCRIPT, "plan"]);
     let output = process::output_with_progress(&mut command, |elapsed| {
         ui::status(
             "Waiting",
@@ -286,7 +329,7 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
                 .map(|path| relative(path))
                 .collect::<Result<_, _>>()?;
             let stored = (opts.cache && save_cache)
-                .then(|| plan_fingerprint(root, &python, &plan.plan_inputs, Some(started)))
+                .then(|| plan_fingerprint(root, &python, &state, &plan.plan_inputs, Some(started)))
                 .flatten()
                 .and_then(|fingerprint| {
                     generated::encode_cache(
@@ -365,9 +408,10 @@ pub(crate) fn generate(
     let export_jobs = matches!(mode, Generation::Export)
         .then(|| plans.values().map(|plan| plan.task.clone()).collect());
     let exclusions = project_config::read_exclusions(root)?;
-    plans.retain(|_, plan| !project_config::excluded(&exclusions, &plan.task.component));
+    plans.retain(|_, plan| !opts.leaves_out(&exclusions, &plan.task.component));
 
     let mut generated = Generated::from_plans(&plans);
+    generated.complete = true;
     if let Generation::Watch(paths) = mode {
         // Keep watching declared inputs even if one of the jobs fails.
         *paths = BTreeSet::from([SCRIPT.into()]);
@@ -382,6 +426,7 @@ pub(crate) fn generate(
                 jobs,
                 plan_inputs: inputs,
             },
+            options: opts.settings().clone(),
         });
     }
     let names: BTreeMap<_, _> = plans
@@ -445,7 +490,7 @@ fn generation_job(
     let mut files = plan.outputs();
     let output = files.next().expect("validated generator output");
     let additional_outputs: Vec<_> = files.collect();
-    let state = serde_json::to_string(&plan.task).map_err(|error| error.to_string())?;
+    let state = JobState::encode(opts, Some(&plan.task))?;
     generated::write_if_changed(&plan.state, &state)
         .map_err(|error| format!("cannot record job '{name}': {error}"))?;
     let mut inputs = plan.task.inputs;

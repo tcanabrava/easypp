@@ -12,8 +12,10 @@ use std::path::{Component, Path, PathBuf};
 
 mod options;
 mod sources;
-pub use options::{Selected, select_for};
+mod unused;
+pub use options::{Selected, Setting, select_for};
 pub use sources::{Sources, read_with_libraries};
+pub use unused::{GeneratedFiles, SwitchedOff};
 
 pub const FILE: &str = "easypp.conf";
 
@@ -233,7 +235,7 @@ pub enum DependencyManagerKind {
     Mxe,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SourcePattern(Pattern);
 
 impl<'de> Deserialize<'de> for SourcePattern {
@@ -253,6 +255,11 @@ impl<'de> Deserialize<'de> for SourcePattern {
 }
 
 impl SourcePattern {
+    fn literal(path: &Path) -> Self {
+        let text = Pattern::escape(&path.to_string_lossy());
+        Self(Pattern::new(&text).expect("an escaped pattern is valid"))
+    }
+
     fn matches(&self, source: &Path) -> bool {
         source.ancestors().any(|path| {
             self.0.matches_path_with(

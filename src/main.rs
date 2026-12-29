@@ -552,8 +552,8 @@ fn run_action(
     if let Some(targets) = &mut selection.userspace {
         resolve_debug(targets)?;
     }
-    if builds_project && !opts.changed_options.is_empty() {
-        ui::status("Options", &opts.changed_options.join(", "));
+    if builds_project && !opts.changed_options().is_empty() {
+        ui::status("Options", &opts.changed_options().join(", "));
     }
     let project =
         project::load_selected(&root, &opts, &selection, generation).map_err(|error| {
@@ -563,6 +563,18 @@ fn run_action(
                 error
             }
         })?;
+    let reports_skipped = matches!(
+        action,
+        Actions::Build { .. } | Actions::Test(_) | Actions::Install { .. }
+    );
+    #[cfg(target_os = "linux")]
+    let reports_skipped = reports_skipped || matches!(action, Actions::Package { .. });
+    if reports_skipped && !project.skipped.is_empty() {
+        ui::status(
+            "Skipped",
+            &format!("{} (options)", project.skipped.join(", ")),
+        );
+    }
     match action {
         Actions::Build {
             libs,
@@ -884,9 +896,18 @@ fn without_main(target: &Target) -> Option<&Path> {
 /// the only program when there is just one.
 fn pick_target<'a>(
     project: &'a Project,
+    opts: &Options,
     name: Option<&str>,
     with_tests: bool,
 ) -> Result<&'a Target, String> {
+    // The programs of an option that is off, with what turns it on.
+    let switched_off = |dir: &str| {
+        source::executable_entries(&project.root.join(dir)).filter_map(|(entry, name)| {
+            let path = entry.strip_prefix(&project.root).unwrap_or(&entry);
+            let off = opts.switched_off().iter().find(|off| off.matches(path))?;
+            Some((name, &off.option))
+        })
+    };
     // Discovery already restricted the project to the requested executables.
     match name {
         Some(name) => project
@@ -894,6 +915,17 @@ fn pick_target<'a>(
             .find(|target| target.name == name)
             .ok_or_else(|| {
                 let dirs = [Some(BIN_DIR), with_tests.then_some(TESTS_DIR)];
+                if let Some((_, option)) = dirs
+                    .into_iter()
+                    .flatten()
+                    .flat_map(switched_off)
+                    .find(|(entry, _)| entry == name)
+                {
+                    let command = if with_tests { "debug" } else { "run" };
+                    return format!(
+                        "'{name}' belongs to option {option:?}, which is off. Use: easypp {command} {name} --with {option}"
+                    );
+                }
                 let available = dirs
                     .into_iter()
                     .flatten()
@@ -910,6 +942,11 @@ fn pick_target<'a>(
         None => match project.bins.as_slice() {
             [only] => Ok(only),
             [] => {
+                if let Some((name, option)) = switched_off(BIN_DIR).next() {
+                    return Err(format!(
+                        "there is nothing to run: '{name}' belongs to option {option:?}, which is off. Turn it on with --with {option}"
+                    ));
+                }
                 let skipped = source::executable_entries(&project.root.join(BIN_DIR))
                     .any(|(entry, _)| project.excluded(&entry));
                 Err(if skipped {
@@ -949,7 +986,7 @@ fn run_bin(
     invoked_from: &Path,
     debug: bool,
 ) -> Result<ExitCode, String> {
-    let target = pick_target(project, args.name.as_deref(), debug)?;
+    let target = pick_target(project, opts, args.name.as_deref(), debug)?;
     runner::Stage::prepare(project)?;
     let _built = build_project(project, opts, &[target], builder::Libraries::Required)?;
     let qml = target.build.system.iter().any(|dep| {

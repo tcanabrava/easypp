@@ -273,6 +273,8 @@ pub struct Project {
     pub version: Option<String>,
     compile: Vec<project_config::CompileRule>,
     exclude: Vec<project_config::SourcePattern>,
+    /// What the selected options leave out, for messages.
+    pub skipped: Vec<String>,
     pub libs: BTreeMap<String, Library>,
     /// Library names with dependencies before dependents (build order).
     pub lib_order: Vec<String>,
@@ -534,7 +536,22 @@ fn discover(
             .chain(project_config::joined_flags(&configuration.compile))
             .for_each(|advice| ui::warn(&advice));
     }
-    configuration.define_options(opts.known())?;
+    let skipped = configuration.apply_options(
+        root,
+        opts,
+        selection.userspace.as_ref(),
+        generated.components(root)?,
+    )?;
+    if !exports {
+        for off in opts.switched_off() {
+            let path = off.pattern();
+            if !path.contains(['*', '?', '[']) && !root.join(path).exists() {
+                ui::warn(&format!(
+                    "easypp.conf: {path} in the paths of an option does not exist"
+                ));
+            }
+        }
+    }
     let mut entries = Vec::new();
     if selection.userspace.is_some() || selection.firmware {
         entries = sorted_entries(Path::new(LIBS_DIR));
@@ -563,6 +580,7 @@ fn discover(
             compile: configuration.compile,
             exclude: configuration.exclude,
             version: configuration.version,
+            skipped,
             ..Project::default()
         });
     };
@@ -875,6 +893,7 @@ fn discover(
         cuda,
         root: root.to_path_buf(),
         version: configuration.version,
+        skipped,
         compile: configuration.compile,
         exclude: configuration.exclude,
         libs,
@@ -1170,7 +1189,8 @@ fn preview_names(
     kind: Kind,
     filter: &NameFilter,
 ) -> Result<(Vec<String>, Generation<'static>), String> {
-    let exclude = project_config::read(root)?.exclude;
+    let mut exclude = project_config::read(root)?.exclude;
+    exclude.extend(opts.switched_off().iter().map(|off| off.path.clone()));
     let (generated, generation) = generator_hook::declared_files(root, opts, kind == Kind::Bin)?;
     let names = collect_targets(kind, filter, &generated, &exclude, root, |name, _, _| name)?;
     Ok((names, generation))

@@ -4,7 +4,7 @@ A plan for letting a project declare its choices, such as an optional D-Bus
 dependency or a Qt or GTK interface. This is an exception to the
 [1.0 feature freeze](docs/compatibility.md), because almost every program has choices.
 
-**Status:** step 1 is done on `feature/project-options`. Step 2 is next.
+**Status:** steps 1 and 2 are done on `feature/project-options`. Step 3 is next.
 
 ## What it looks like
 
@@ -67,13 +67,15 @@ Each step is tested and usable before the next one starts.
 
 ### 2. Leave out what is not used
 
-- [ ] `paths` for programs, tests, plugins and standalone libraries of an option
-- [ ] Skip a library when everything that uses it is switched off. Limit this to
+- [x] `paths` for programs, tests, plugins and standalone libraries of an option
+- [x] Skip a library when everything that uses it is switched off. Limit this to
       declared options, so existing projects build the same libraries as before.
       A library that nothing uses is still built.
-- [ ] An error for active code that includes a header of a switched-off folder
-- [ ] Name the option when someone runs a program that is switched off
-- [ ] Say in one line what a build skipped
+- [x] An error for active code that includes a header of a switched-off folder
+- [x] Name the option when someone runs a program that is switched off
+- [x] Say in one line what a build skipped
+- [x] Follow module imports, `#include MACRO` and generated files as well
+- [x] Show the options to `easypp/generate.py`, as `from easypp import options`
 
 ### 3. Remember and show
 

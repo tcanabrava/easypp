@@ -23,7 +23,7 @@ def normalized_plan(plan):
 
 
 def check(script, snapshot):
-    output = subprocess.check_output([sys.executable, "-B", __file__, "hook", "-", script, "plan"])
+    output = subprocess.check_output([sys.executable, "-B", __file__, "hook", snapshot, script, "plan"])
     exported = json.loads(Path(snapshot).read_text(encoding="utf-8"))
     if normalized_plan(json.loads(output)) != normalized_plan(exported):
         raise ValueError("the generator plan changed. Run easypp export-cmake --force again.")

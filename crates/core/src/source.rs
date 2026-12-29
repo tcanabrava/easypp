@@ -63,11 +63,11 @@ pub fn needs_moc(line: &str) -> bool {
         .any(|m| line.starts_with(m))
 }
 
-fn directive(line: &str) -> Option<&str> {
+pub(crate) fn directive(line: &str) -> Option<&str> {
     line.trim_start().strip_prefix('#').map(str::trim_start)
 }
 
-fn after_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
+pub(crate) fn after_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
     let rest = text.strip_prefix(keyword)?;
     (!rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')).then(|| rest.trim_start())
 }
@@ -138,6 +138,22 @@ fn presence_operands(text: &str) -> impl Iterator<Item = Option<&str>> {
 /// Keep the opening delimiter so cached scans retain the include search mode.
 pub fn include_tokens(text: &str, known: &Known) -> Vec<String> {
     scan_includes(text, known).0
+}
+
+/// The part of `include_tokens()` that directives decide. The code after the
+/// last directive of a file does not matter, which saves most of the work.
+pub fn included_tokens(text: &str, known: &Known) -> Vec<String> {
+    let Some(last) = text.rfind('#') else {
+        return Vec::new();
+    };
+    let mut end = last;
+    for line in text[last..].split_inclusive('\n') {
+        end += line.len();
+        if !line.trim_end_matches(['\r', '\n']).ends_with('\\') {
+            break;
+        }
+    }
+    include_tokens(&text[..end], known)
 }
 
 /// The includes that appear only in `#if` blocks whose condition is unknown,

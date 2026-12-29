@@ -5,7 +5,7 @@ use easypp_core::layout::{ExecutableSelection, GENERATOR_SCRIPT, THIRDPARTY_DIR}
 use easypp_core::options::Options;
 use easypp_core::source::{self, Lang, OPENMP_PRAGMA, ProjectDependencies};
 use easypp_core::{project_config, toolchain};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub enum Probe {
@@ -34,7 +34,9 @@ pub fn for_project(
     opts: &Options,
 ) -> Result<Vec<Requirement>, String> {
     let mut config = project_config::read_with_libraries(root, true)?;
-    config.define_options(opts.known())?;
+    // The generator can depend on the modules, so it has not run yet.
+    let generated = (!root.join(GENERATOR_SCRIPT).is_file()).then(BTreeMap::new);
+    config.apply_options(root, opts, Some(executables), generated.as_ref())?;
     let dependencies = source::project_dependencies(root, executables, &config, opts.known());
     let inactive = inactive_headers(root, &config, &dependencies, opts);
     let ProjectDependencies {
@@ -120,29 +122,13 @@ fn inactive_headers(
     inactive::headers(&units, opts, needs_module, |unit, headers| {
         let lang = Lang::of(&unit.path).expect("only sources are probed");
         let third_party = unit.path.starts_with(root.join(THIRDPARTY_DIR));
-        let mut args = toolchain::driver(opts, lang).argv();
-        args.push(match (lang, third_party) {
-            (Lang::C, false) => toolchain::C_STD.into(),
-            (Lang::C, true) => "-std=gnu2x".into(),
-            (_, false) => toolchain::CPP_STD.into(),
-            (_, true) => "-std=gnu++2b".into(),
-        });
-        if let Some(target) = &opts.cross {
-            args.extend(target.flags(lang));
-        }
-        if headers.contains("omp.h") || headers.contains(OPENMP_PRAGMA) {
-            args.push("-fopenmp".into());
-        }
-        args.extend(
-            dependencies
-                .include_dirs
-                .iter()
-                .map(|dir| format!("-I{}", dir.display())),
-        );
-        if opts.cross.is_none() {
-            args.extend(toolchain::compile_flags(lang).cloned());
-        }
-        args.extend(options(&unit.path));
-        args
+        inactive::command(
+            opts,
+            lang,
+            third_party,
+            headers.contains("omp.h") || headers.contains(OPENMP_PRAGMA),
+            &dependencies.include_dirs,
+            options(&unit.path),
+        )
     })
 }

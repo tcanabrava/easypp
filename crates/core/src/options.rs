@@ -4,7 +4,8 @@ use crate::compiler_cache::{CompilerCaches, Launcher};
 use crate::cond::{Known, Platform};
 use crate::cross;
 use crate::layout::{self, BUILD_DIR};
-use crate::project_config;
+use crate::project_config::{self, Selected, Setting, SourcePattern, SwitchedOff};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
 #[cfg(unix)]
@@ -33,8 +34,7 @@ pub struct Options {
     pub with: Vec<String>,
     pub without: Vec<String>,
     known: OnceLock<Known>,
-    /// The options that differ from their defaults, for messages.
-    pub changed_options: Vec<String>,
+    selected: Selected,
     project_lock: Option<Arc<layout::ProjectLock>>,
     compiler_caches: OnceLock<CompilerCaches>,
 }
@@ -57,7 +57,7 @@ impl Default for Options {
             with: Vec::new(),
             without: Vec::new(),
             known: OnceLock::new(),
-            changed_options: Vec::new(),
+            selected: Selected::default(),
             project_lock: None,
             compiler_caches: OnceLock::new(),
         }
@@ -148,10 +148,36 @@ impl Options {
         let selected = project_config::select_for(root, &self.with, &self.without)?;
         self.known = OnceLock::from(Known {
             platform: self.platform(),
-            options: selected.macros,
+            options: selected.macros.clone(),
         });
-        self.changed_options = selected.changed;
+        self.selected = selected;
         Ok(())
+    }
+
+    /// The files of options that are off in this build.
+    pub fn switched_off(&self) -> &[SwitchedOff] {
+        &self.selected.off
+    }
+
+    /// The options that differ from their defaults, for messages.
+    pub fn changed_options(&self) -> &[String] {
+        &self.selected.changed
+    }
+
+    /// The state of each declared option, by its name in `easypp.conf`.
+    pub fn settings(&self) -> &BTreeMap<String, Setting> {
+        &self.selected.settings
+    }
+
+    /// The words that the macros of the options can stand for.
+    pub(crate) fn option_words(&self) -> &BTreeSet<String> {
+        &self.selected.words
+    }
+
+    /// Whether `exclude` or an option that is off leaves out a source.
+    pub fn leaves_out(&self, exclude: &[SourcePattern], source: &Path) -> bool {
+        project_config::excluded(exclude, source)
+            || self.selected.off.iter().any(|off| off.matches(source))
     }
 
     /// What the include scan can assume about macros in this build.

@@ -1,9 +1,10 @@
 //! `[options]`: the choices a project offers and the macros they define.
 
-use super::{CompileRule, Configuration, FILE};
+use super::{CompileRule, Configuration, FILE, SourcePattern, SwitchedOff};
 use crate::cond::Known;
 use crate::toolchain::{self, Flag};
 use glob::Pattern;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use toml::Value;
@@ -57,13 +58,49 @@ impl Macro {
 enum Kind {
     Switch {
         on: bool,
-        define: Macro,
+        effect: Effect,
     },
     /// At least two names, and the index of the default.
     Choice {
-        names: Vec<(String, Macro)>,
+        names: Vec<(String, Effect)>,
         default: usize,
     },
+}
+
+/// What changes with a switch or with one of several choices.
+#[derive(Clone, Debug)]
+struct Effect {
+    define: Macro,
+    /// Programs and other files that exist only while it is selected.
+    paths: Vec<SourcePattern>,
+}
+
+impl Effect {
+    fn parse(table: Option<&toml::Table>, name: &str) -> Result<Self, String> {
+        let get = |key| table.and_then(|table| table.get(key));
+        let define = match get("define") {
+            Some(text) => Macro::parse(&string(text, "define")?)?,
+            None => Macro::conventional(name),
+        };
+        let mut paths = Vec::new();
+        if let Some(value) = get("paths") {
+            let list = value
+                .as_array()
+                .ok_or("paths must be a list such as [\"src/bin/viewer\"]")?;
+            for path in list {
+                let pattern = SourcePattern::deserialize(path.clone())
+                    .map_err(|error| format!("paths: {}", error.message()))?;
+                if !pattern.0.as_str().starts_with("src/") {
+                    return Err(format!(
+                        "paths: {:?} is not inside src/",
+                        pattern.0.as_str()
+                    ));
+                }
+                paths.push(pattern);
+            }
+        }
+        Ok(Self { define, paths })
+    }
 }
 
 #[derive(Debug)]
@@ -72,13 +109,35 @@ struct Declared {
     kind: Kind,
 }
 
+/// What a generator script sees of an option.
+#[derive(Clone, Debug, Hash, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Setting {
+    Switch(bool),
+    Choice(String),
+}
+
 /// The state of every declared option in one build.
 #[derive(Debug, Default)]
 pub struct Selected {
     /// Each macro of the options, with its value if it is defined.
     pub macros: BTreeMap<String, Option<String>>,
+    pub settings: BTreeMap<String, Setting>,
+    /// The words that the macros stand for with any selection.
+    pub words: BTreeSet<String>,
     /// The options that differ from their defaults, for messages.
     pub changed: Vec<String>,
+    /// The files of everything that is not selected.
+    pub off: Vec<SwitchedOff>,
+}
+
+impl Selected {
+    fn leave_out(&mut self, option: String, effect: &Effect) {
+        self.off.extend(effect.paths.iter().map(|path| SwitchedOff {
+            path: path.clone(),
+            option: option.clone(),
+        }));
+    }
 }
 
 fn string(value: &Value, key: &str) -> Result<String, String> {
@@ -97,15 +156,15 @@ fn is_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
-fn choices(option: &str, value: &Value) -> Result<Vec<(String, Macro)>, String> {
-    let conventional = |name: &str| Macro::conventional(&format!("{option}_{name}"));
+fn choices(option: &str, value: &Value) -> Result<Vec<(String, Effect)>, String> {
+    let effect = |table, name: &str| Effect::parse(table, &format!("{option}_{name}"));
     let mut names = Vec::new();
     match value {
         Value::Array(list) => {
             for name in list {
                 let name = string(name, "each choice")?;
-                let define = conventional(&name);
-                names.push((name, define));
+                let effect = effect(None, &name)?;
+                names.push((name, effect));
             }
         }
         Value::Table(table) => {
@@ -114,21 +173,19 @@ fn choices(option: &str, value: &Value) -> Result<Vec<(String, Macro)>, String> 
                 let details = details
                     .as_table()
                     .ok_or_else(|| error("expected a table such as {}".into()))?;
-                if let Some(key) = details.keys().find(|key| *key != "define") {
-                    return Err(error(format!("unknown key {key:?}, expected define")));
+                if let Some(key) = details
+                    .keys()
+                    .find(|key| *key != "define" && *key != "paths")
+                {
+                    return Err(error(format!(
+                        "unknown key {key:?}, expected define or paths"
+                    )));
                 }
-                let define = match details.get("define") {
-                    Some(text) => {
-                        let define = Macro::parse(&string(text, "define").map_err(error)?);
-                        let define = define.map_err(error)?;
-                        if define.inverted {
-                            return Err(error("!NAME only works for a switch".into()));
-                        }
-                        define
-                    }
-                    None => conventional(name),
-                };
-                names.push((name.clone(), define));
+                let effect = effect(Some(details), name).map_err(error)?;
+                if effect.define.inverted {
+                    return Err(error("!NAME only works for a switch".into()));
+                }
+                names.push((name.clone(), effect));
             }
         }
         _ => return Err("choices must be a list of names or a table".into()),
@@ -154,15 +211,15 @@ fn declare(name: &str, value: &Value) -> Result<Declared, String> {
     if !is_name(name) {
         return Err("use letters, digits, - and _ in the name".into());
     }
-    let switch = |on, define| Kind::Switch { on, define };
+    let switch = |on, effect| Kind::Switch { on, effect };
     let kind = match value {
-        Value::Boolean(on) => switch(*on, Macro::conventional(name)),
+        Value::Boolean(on) => switch(*on, Effect::parse(None, name)?),
         Value::Array(_) => Kind::Choice {
             names: choices(name, value)?,
             default: 0,
         },
         Value::Table(table) => {
-            const KEYS: [&str; 4] = ["about", "choices", "default", "define"];
+            const KEYS: [&str; 5] = ["about", "choices", "default", "define", "paths"];
             if let Some(key) = table.keys().find(|key| !KEYS.contains(&key.as_str())) {
                 return Err(format!(
                     "unknown key {key:?}, expected one of {}",
@@ -175,11 +232,11 @@ fn declare(name: &str, value: &Value) -> Result<Declared, String> {
             let default = table.get("default");
             match table.get("choices") {
                 Some(list) => {
-                    if table.contains_key("define") {
-                        return Err(
-                            "set define for each choice, as in choices.NAME = { define = \"MACRO\" }"
-                                .into(),
-                        );
+                    if let Some(key) = ["define", "paths"].iter().find(|k| table.contains_key(**k))
+                    {
+                        return Err(format!(
+                            "set {key} for each choice, as in choices.NAME = {{ {key} = ... }}"
+                        ));
                     }
                     let names = choices(name, list)?;
                     let default = match default {
@@ -209,11 +266,7 @@ fn declare(name: &str, value: &Value) -> Result<Declared, String> {
                             );
                         }
                     };
-                    let define = match table.get("define") {
-                        Some(text) => Macro::parse(&string(text, "define")?)?,
-                        None => Macro::conventional(name),
-                    };
-                    switch(on, define)
+                    switch(on, Effect::parse(Some(table), name)?)
                 }
             }
         }
@@ -234,14 +287,27 @@ fn declare(name: &str, value: &Value) -> Result<Declared, String> {
 fn declarations(options: &toml::Table) -> Result<Vec<Declared>, String> {
     let mut declared: Vec<Declared> = Vec::new();
     let mut owners = BTreeMap::<String, String>::new();
+    let mut paths = BTreeMap::<String, String>::new();
     for (name, value) in options {
         let option = declare(name, value).map_err(|e| format!("options.{name}: {e}"))?;
         let mut own = BTreeSet::new();
-        let defines: Vec<_> = match &option.kind {
-            Kind::Switch { define, .. } => vec![define],
-            Kind::Choice { names, .. } => names.iter().map(|(_, define)| define).collect(),
+        let effects: Vec<_> = match &option.kind {
+            Kind::Switch { effect, .. } => vec![effect],
+            Kind::Choice { names, .. } => names.iter().map(|(_, effect)| effect).collect(),
         };
-        for define in defines {
+        for Effect {
+            define,
+            paths: own_paths,
+        } in effects
+        {
+            for path in own_paths {
+                if let Some(other) = paths.insert(path.0.as_str().into(), name.clone()) {
+                    return Err(format!(
+                        "options.{name}: {} is already in the paths of {other}. A folder belongs to one option or choice",
+                        path.0
+                    ));
+                }
+            }
             if !own.insert((&define.name, &define.value)) {
                 return Err(format!(
                     "options.{name}: two choices define {} with the same value",
@@ -267,7 +333,7 @@ pub(super) fn validate(options: &toml::Table) -> Result<(), String> {
 }
 
 /// How to select each choice, for messages.
-fn usage(name: &str, choices: &[(String, Macro)]) -> String {
+fn usage(name: &str, choices: &[(String, Effect)]) -> String {
     let choices: Vec<_> = choices
         .iter()
         .map(|(choice, _)| format!("--with {name}={choice}"))
@@ -311,7 +377,8 @@ pub fn select(
     for Declared { name, kind } in &declared {
         let request = requests.get(name.as_str());
         match kind {
-            Kind::Switch { on, define } => {
+            Kind::Switch { on, effect } => {
+                let define = &effect.define;
                 let state = match request {
                     None => *on,
                     Some((None, state)) => *state,
@@ -325,6 +392,13 @@ pub fn select(
                     let state = if state { "" } else { " off" };
                     selected.changed.push(format!("{name}{state}"));
                 }
+                if !state {
+                    selected.leave_out(name.clone(), effect);
+                }
+                selected
+                    .settings
+                    .insert(name.clone(), Setting::Switch(state));
+                selected.words.insert(define.value.clone());
                 let value = (state != define.inverted).then(|| define.value.clone());
                 selected.macros.insert(define.name.clone(), value);
             }
@@ -348,15 +422,26 @@ pub fn select(
                     }
                 };
                 let (choice, chosen) = &names[index];
+                selected
+                    .settings
+                    .insert(name.clone(), Setting::Choice(choice.clone()));
+                selected
+                    .words
+                    .extend(names.iter().map(|(_, effect)| effect.define.value.clone()));
                 if index != *default {
                     selected.changed.push(format!("{name}={choice}"));
                 }
-                for (_, define) in names {
-                    selected.macros.entry(define.name.clone()).or_default();
+                for (position, (choice, effect)) in names.iter().enumerate() {
+                    selected
+                        .macros
+                        .entry(effect.define.name.clone())
+                        .or_default();
+                    if position != index {
+                        selected.leave_out(format!("{name}={choice}"), effect);
+                    }
                 }
-                selected
-                    .macros
-                    .insert(chosen.name.clone(), Some(chosen.value.clone()));
+                let define = chosen.define.clone();
+                selected.macros.insert(define.name, Some(define.value));
             }
         }
     }
@@ -366,7 +451,7 @@ pub fn select(
 impl Configuration {
     /// Passes the macros of the selected options to every source, through the
     /// same rules that `[[compile]]` uses.
-    pub fn define_options(&mut self, known: &Known) -> Result<(), String> {
+    pub(super) fn define_options(&mut self, known: &Known) -> Result<(), String> {
         if known.options.is_empty() {
             return Ok(());
         }
@@ -401,7 +486,7 @@ impl Configuration {
             .filter_map(|(name, value)| Some(format!("-D{name}={}", value.as_ref()?)))
             .collect();
         if !flags.is_empty() {
-            let path = super::SourcePattern(Pattern::new("**").expect("a valid pattern"));
+            let path = SourcePattern(Pattern::new("**").expect("a valid pattern"));
             self.compile.insert(
                 0,
                 CompileRule {
@@ -509,6 +594,13 @@ mod tests {
                 "options.b and options.a both define M",
             ),
             ("a = ['b', 'c']\na_b = true", "both define WITH_A_B"),
+            ("a = { paths = 'src/bin/x' }", "paths must be a list"),
+            ("a = { paths = ['../x'] }", "project-relative"),
+            ("a = { paths = ['docs'] }", "is not inside src/"),
+            (
+                "a = { paths = ['src/bin/x'] }\nb = { paths = ['src/bin/x'] }",
+                "options.b: src/bin/x is already in the paths of a",
+            ),
         ] {
             let error = select(conf, &[], &[]).unwrap_err();
             assert!(error.contains(expected), "{conf}: {error}");

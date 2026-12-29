@@ -8,7 +8,18 @@ import sys
 import types
 
 
-def run_hook(snapshot, script, *args):
+class Options(dict):
+    """The selected options of easypp.conf, as in options["ui"] == "gtk"."""
+
+    def __missing__(self, name):
+        names = ", ".join(self) or "none"
+        raise KeyError(f"easypp.conf has no option {name!r}. It declares: {names}")
+
+
+def run_hook(state, script, *args):
+    # The plan has no job, so its state comes directly.
+    text = state if state.startswith("{") else Path(state).read_text(encoding="utf-8")
+    state = json.loads(text)
     rules = {}
 
     def generate(pattern, output, *, component=None):
@@ -25,10 +36,22 @@ def run_hook(snapshot, script, *args):
     sys.argv = [script, *args]
     sys.path[0] = str(Path(script).resolve().parent)
     module = types.ModuleType("easypp")
-    module.generate = generate
+    decorates = False
+
+    def attribute(name):
+        nonlocal decorates
+        if name != "generate":
+            raise AttributeError(f"module 'easypp' has no attribute {name!r}")
+        decorates = True
+        return generate
+
+    module.__getattr__ = attribute
+    module.options = Options(state.get("options", {}))
     sys.modules["easypp"] = module
     runpy.run_path(script, run_name="__main__")
-    if not rules:
+    # A manual hook has printed its own plan. A decorated one can have no
+    # function for the selected options.
+    if not decorates:
         return
 
     if args[0] == "plan":
@@ -50,7 +73,7 @@ def run_hook(snapshot, script, *args):
     else:
         # Use the validated job instead of scanning the directory for each file.
         _, name, directory, _ = args
-        job = json.loads(Path(snapshot).read_text(encoding="utf-8"))
+        job = state
         if "jobs" in job:  # CMake stores one snapshot for the whole project.
             job = next(item for item in job["jobs"] if item["name"] == name)
         callback = rules[name.partition("-")[0]][3]

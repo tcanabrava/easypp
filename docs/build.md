@@ -173,6 +173,22 @@ supply `component=` explicitly, for example
 Give each decorated function a distinct name. Keep top-level code free
 of side effects because the script loads during planning and for each job.
 
+The script can read the [options of the project](#project-options). A switch is
+`True` or `False`, and a choice is its name:
+
+```python
+from easypp import generate, options
+
+if options["ui"] == "gtk":
+    @generate("src/libs/ui_gtk/*.png", "{stem}.inc")
+    def icon(source, output):
+        subprocess.run(["img2bytes", source, output], check=True)
+```
+
+Use this to leave out jobs whose tools another selection does not need. Easypp plans
+and runs the jobs again when an option changes. A CMake export keeps the options that
+it was written with. Scripts that use the manual protocol can import `options` too.
+
 #### Manual generator protocol
 
 For multiple inputs or outputs per job, or dependencies between jobs,
@@ -755,10 +771,9 @@ macros with `#ifdef`, `#if` or `#if NAME == 2`:
 #endif
 ```
 
-easypp links only the libraries and packages that the selected side includes. It still
-builds every library in `src/libs`, so their packages must be installed. The selection
-applies to one command. A build prints the options that differ from their defaults.
-Use `--without ssl` to turn a switch off.
+easypp links only the libraries and packages that the selected side includes. The
+selection applies to one command. A build prints the options that differ from their
+defaults. Use `--without ssl` to turn a switch off.
 
 A table adds a description, or the macro that an existing project already uses:
 
@@ -772,6 +787,33 @@ default = "openssl"
 choices.openssl = { define = "CRYPTO=1" }
 choices.mbedtls = { define = "CRYPTO=2" }
 ```
+
+A library is left out of the build when only code that is switched off uses it, so its
+packages need not be installed. Here a Qt build skips `src/libs/ui_gtk` and prints
+`Skipped src/libs/ui_gtk (options)`. easypp still builds a library that nothing uses,
+or that an undeclared macro such as `HAVE_X` or another platform selects.
+
+List programs, tests and other files that belong to an option in `paths`. The patterns
+work as in `exclude` and must start with `src/`:
+
+```toml
+[options]
+gui = { paths = ["src/bin/viewer", "src/tests/gui_*"] }
+```
+
+Without `--with gui`, easypp skips the viewer, its tests and the libraries that only
+they use. A test that is not listed keeps the library it tests in the build. Code that
+is still built cannot include a file from `paths`, and easypp stops with an error that
+names the option.
+
+To find unused libraries, easypp follows `#include`, C++ module imports, headers named
+by a macro as in `#include UI_HEADER`, and the files that
+[`easypp/generate.py`](#project-specific-generators) writes. If a macro puts the name
+of a header together from parts, easypp asks the compiler. Should the compiler fail on
+such a source, easypp builds every library that the source could use.
+
+`easypp info` and the search for Lmod modules do not run `easypp/generate.py`. In a
+project with that script they treat every library outside `paths` as used.
 
 Do not set the macro of an option in `[[compile]]`, `CPPFLAGS`, `CFLAGS` or `CXXFLAGS`
 too. easypp stops with an error if you do. Only the `easypp.conf` at the project root can declare options.

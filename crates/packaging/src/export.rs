@@ -534,6 +534,8 @@ endif()
     if let Some(generator) = project.generator_export() {
         let mut layout = DefaultHasher::new();
         generator.plan.jobs.hash(&mut layout);
+        // Another selection must not reuse the files of this one.
+        generator.options.hash(&mut layout);
         let layout = layout.finish();
         let _ = writeln!(
             w,
@@ -550,8 +552,8 @@ endif()
             w,
             "set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS\n  \"${{PROJECT_SOURCE_DIR}}/{GENERATOR_SCRIPT}\" \"${{PROJECT_SOURCE_DIR}}/{RUN_GENERATOR}\"\n  \"${{PROJECT_SOURCE_DIR}}/{GENERATOR_PLAN}\" {inputs})\nexecute_process(\n  COMMAND \"${{Python3_EXECUTABLE}}\" -B \"${{PROJECT_SOURCE_DIR}}/{RUN_GENERATOR}\" check \"{GENERATOR_SCRIPT}\" \"{GENERATOR_PLAN}\"\n  WORKING_DIRECTORY \"${{PROJECT_SOURCE_DIR}}\"\n  COMMAND_ERROR_IS_FATAL ANY)\n"
         );
-        let snapshot =
-            serde_json::to_string_pretty(&generator.plan).map_err(|error| error.to_string())?;
+        let snapshot = serde_json::to_string_pretty(&generator.snapshot())
+            .map_err(|error| error.to_string())?;
         files.push((GENERATOR_PLAN.into(), format!("{snapshot}\n")));
         files.push(helper(RUN_GENERATOR, include_str!("export/generate.py")));
     }
