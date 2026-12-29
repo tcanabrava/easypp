@@ -47,6 +47,8 @@ def run_hook(state, script, *args):
 
     module.__getattr__ = attribute
     module.options = Options(state.get("options", {}))
+    # A star import takes only existing attributes without this list.
+    module.__all__ = ["generate", "options"]
     sys.modules["easypp"] = module
     runpy.run_path(script, run_name="__main__")
     # A manual hook has printed its own plan. A decorated one can have no

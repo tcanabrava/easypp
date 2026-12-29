@@ -407,8 +407,8 @@ pub(crate) fn generate(
     // snapshot. Only selected components contribute outputs or run jobs.
     let export_jobs = matches!(mode, Generation::Export)
         .then(|| plans.values().map(|plan| plan.task.clone()).collect());
-    let exclusions = project_config::read_exclusions(root)?;
-    plans.retain(|_, plan| !opts.leaves_out(&exclusions, &plan.task.component));
+    let exclusions = opts.exclusions(root)?;
+    plans.retain(|_, plan| !project_config::excluded(&exclusions, &plan.task.component));
 
     let mut generated = Generated::from_plans(&plans);
     generated.complete = true;

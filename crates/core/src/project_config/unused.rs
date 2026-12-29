@@ -8,7 +8,9 @@
 use super::{Configuration, SourcePattern, excluded};
 use crate::cond::Known;
 use crate::include_macros::{self, Definitions, Operand};
-use crate::layout::{BIN_DIR, ExecutableSelection, LIBS_DIR, TESTS_DIR, sorted_entries, walk};
+use crate::layout::{
+    BIN_DIR, ExecutableSelection, LIBS_DIR, TESTS_DIR, THIRDPARTY_DIR, sorted_entries, walk,
+};
 use crate::options::Options;
 use crate::source::{
     Lang, MACRO_INCLUDE, OPENMP_PRAGMA, entry_files, executable_entries, has_header_extension,
@@ -174,6 +176,8 @@ struct Walk {
     libraries: BTreeSet<usize>,
     /// Only the preprocessor can tell what some include names.
     pieces: bool,
+    /// The first use of something that is switched off.
+    problem: Option<String>,
 }
 
 struct Graph<'a> {
@@ -235,6 +239,7 @@ impl Graph<'_> {
             .chain(&self.generated_libraries)
             .chain(&dirs.flags)
             .chain(&toolchain::include_dirs(&self.compile_options(source)))
+            .chain([&PathBuf::from(THIRDPARTY_DIR)])
             .map(|dir| self.root.join(dir))
             .chain(self.vendors.iter().map(|dir| thirdparty_include_root(dir)))
             .collect()
@@ -304,15 +309,8 @@ impl Graph<'_> {
     }
 
     /// Resolves one include and continues in the header that it names.
-    /// With `active`, a switched-off header is an error.
-    fn include(
-        &self,
-        walk: &mut Walk,
-        search: usize,
-        file: &Path,
-        token: &str,
-        active: bool,
-    ) -> Result<(), String> {
+    /// With `active`, a switched-off header is a problem.
+    fn include(&self, walk: &mut Walk, search: usize, file: &Path, token: &str, active: bool) {
         let (name, quoted) = include_target(token);
         let search = &mut walk.searches[search];
         let here = file.parent().filter(|_| quoted);
@@ -322,13 +320,15 @@ impl Graph<'_> {
             .map(|dir| dir.join(name))
             .find_map(|path| Some((path.clone(), self.find(path)?)))
         else {
-            return Ok(());
+            return;
         };
         if active
             && self.is_built(walk.component)
             && let Some(off) = self.switched_off(&self.relative(&header))
         {
-            return Err(self.unavailable(file, "include", name, off));
+            walk.problem
+                .get_or_insert_with(|| self.unavailable(file, "include", name, off));
+            return;
         }
         match found.owner {
             Some(owner) if owner != walk.component => {
@@ -339,11 +339,10 @@ impl Graph<'_> {
             None if search.visited.contains(&found.canonical) => {}
             None => search.pending.push(header),
         }
-        Ok(())
     }
 
     /// Visits the pending files of a component.
-    fn follow(&self, walk: &mut Walk, modules: &Modules, active: bool) -> Result<(), String> {
+    fn follow(&self, walk: &mut Walk, modules: &Modules, active: bool) {
         for index in 0..walk.searches.len() {
             while let Some(file) = walk.searches[index].pending.pop() {
                 let Some(Found { canonical, .. }) = self.find(file.clone()) else {
@@ -365,7 +364,7 @@ impl Graph<'_> {
                         walk.macros
                             .extend(operands.map(|operand| (index, file.clone(), operand)));
                     } else if !token.starts_with('#') {
-                        self.include(walk, index, &file, token, active)?;
+                        self.include(walk, index, &file, token, active);
                     }
                 }
                 for name in &names.imports {
@@ -376,7 +375,8 @@ impl Graph<'_> {
                         && provider.components.is_empty()
                         && self.is_built(walk.component)
                     {
-                        return Err(self.unavailable(&file, "import", name, off));
+                        walk.problem
+                            .get_or_insert_with(|| self.unavailable(&file, "import", name, off));
                     }
                     let others = provider.components.iter().copied();
                     walk.libraries
@@ -384,7 +384,6 @@ impl Graph<'_> {
                 }
             }
         }
-        Ok(())
     }
 
     /// The values of all macros that can matter to an `#include MACRO`.
@@ -455,9 +454,7 @@ impl Graph<'_> {
 
     /// The libraries that each component includes from or imports. With
     /// `active`, only for code that this build compiles.
-    /// Also returns the components with an include that only the preprocessor
-    /// can put together.
-    fn uses(&self, active: bool) -> Result<(Uses, Vec<usize>), String> {
+    fn uses(&self, active: bool) -> References {
         let skip = |path: &Path| active && self.switched_off(&self.relative(path)).is_some();
         let modules = self.modules(active);
         let mut walks = Vec::new();
@@ -484,11 +481,12 @@ impl Graph<'_> {
                 macros: Vec::new(),
                 libraries: BTreeSet::new(),
                 pieces: false,
+                problem: None,
             });
         }
         loop {
             for walk in &mut walks {
-                self.follow(walk, &modules, active)?;
+                self.follow(walk, &modules, active);
             }
             if walks.iter().all(|walk| walk.macros.is_empty()) {
                 break;
@@ -501,7 +499,7 @@ impl Graph<'_> {
                     let (headers, pieces) = include_macros::expand(&operand, &definitions);
                     walk.pieces |= pieces;
                     for header in headers {
-                        self.include(walk, search, &file, &header, active)?;
+                        self.include(walk, search, &file, &header, active);
                     }
                 }
             }
@@ -510,14 +508,17 @@ impl Graph<'_> {
                 break;
             }
         }
-        let pieces: Vec<_> = (walks.iter())
-            .filter(|walk| walk.pieces)
-            .map(|walk| walk.component)
-            .collect();
-        let uses = (walks.into_iter())
-            .map(|walk| (walk.component, walk.libraries))
-            .collect();
-        Ok((uses, pieces))
+        let mut references = References::default();
+        for walk in walks {
+            if walk.pieces {
+                references.pieces.push(walk.component);
+            }
+            if let Some(problem) = walk.problem {
+                references.problems.insert(walk.component, problem);
+            }
+            references.uses.insert(walk.component, walk.libraries);
+        }
+        references
     }
 
     /// The libraries that some selection can put together from the value of an
@@ -538,7 +539,12 @@ impl Graph<'_> {
 
     /// Asks the compiler about the sources that can reach an include which is
     /// put together from pieces.
-    fn preprocess(&self, uses: &mut Uses, pieces: &[usize]) -> Result<(), String> {
+    fn preprocess(&self, references: &mut References) {
+        let References {
+            uses,
+            pieces,
+            problems,
+        } = references;
         let mut sources = Vec::new();
         for index in uses.keys().copied() {
             let reached = reach(vec![index], uses);
@@ -600,31 +606,46 @@ impl Graph<'_> {
                     && self.is_built(index)
                 {
                     let name = relative.display().to_string();
-                    return Err(self.unavailable(file, "include", &name, off));
+                    problems
+                        .entry(index)
+                        .or_insert_with(|| self.unavailable(file, "include", &name, off));
+                    continue;
                 }
                 uses.entry(index).or_default().insert(owner);
             }
         }
-        Ok(())
     }
 
     /// The libraries that only switched-off code uses.
     fn unused(&self) -> Result<Vec<usize>, String> {
-        let (mut active, pieces) = self.uses(true)?;
-        let (mut possible, composed) = self.uses(false)?;
-        for component in composed {
+        let mut active = self.uses(true);
+        let mut possible = self.uses(false);
+        for component in possible.pieces {
             possible
+                .uses
                 .entry(component)
                 .or_default()
                 .extend(self.named_by_options().filter(|other| *other != component));
         }
-        let unused = self.without_users(&active, &possible);
+        let unused = self.without_users(&active.uses, &possible.uses);
         // The compiler only has to answer if something could be left out.
-        if pieces.is_empty() || unused.is_empty() && self.opts.switched_off().is_empty() {
+        if active.pieces.is_empty() || unused.is_empty() && self.opts.switched_off().is_empty() {
+            self.check(&active, &unused)?;
             return Ok(unused);
         }
-        self.preprocess(&mut active, &pieces)?;
-        Ok(self.without_users(&active, &possible))
+        self.preprocess(&mut active);
+        let unused = self.without_users(&active.uses, &possible.uses);
+        self.check(&active, &unused)?;
+        Ok(unused)
+    }
+
+    /// Fails if code that is not left out uses something that is switched off.
+    fn check(&self, active: &References, unused: &[usize]) -> Result<(), String> {
+        let mut problems = active.problems.iter();
+        match problems.find(|(component, _)| !unused.contains(component)) {
+            Some((_, problem)) => Err(problem.clone()),
+            None => Ok(()),
+        }
     }
 
     fn is_test(&self, component: usize) -> bool {
@@ -633,8 +654,10 @@ impl Graph<'_> {
 
     /// Libraries of switched-off code that only tests keep in the build.
     fn kept_by_tests(&self) -> Result<Vec<KeptByTests>, String> {
-        let (active, _) = self.uses(true)?;
-        let (possible, _) = self.uses(false)?;
+        let active = self.uses(true);
+        let possible = self.uses(false).uses;
+        self.check(&active, &self.without_users(&active.uses, &possible))?;
+        let active = active.uses;
         let programs = |uses: &Uses| -> Uses {
             (uses.iter())
                 .filter(|(index, _)| !self.is_test(**index))
@@ -685,6 +708,17 @@ impl Graph<'_> {
 
 /// The libraries that each component uses directly.
 type Uses = BTreeMap<usize, BTreeSet<usize>>;
+
+/// What the includes and imports of the project lead to.
+#[derive(Default)]
+struct References {
+    uses: Uses,
+    /// Components with an include that only the preprocessor can put together.
+    pieces: Vec<usize>,
+    /// Components that use something which is switched off. This only matters
+    /// if the build needs them.
+    problems: BTreeMap<usize, String>,
+}
 
 /// Where the interface of each C++ module is.
 type Modules = HashMap<String, Provider>;

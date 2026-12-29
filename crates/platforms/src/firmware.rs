@@ -94,10 +94,17 @@ pub fn run(project: &Project, opts: &mut Options) -> Result<ExitCode, String> {
 }
 
 pub fn boards(root: &Path, opts: &Options) -> Result<Vec<String>, String> {
-    let rules = project_config::read_exclusions(root)?;
+    let rules = opts.exclusions(root)?;
     let excluded = |path: &Path| project_config::excluded(&rules, path);
     if let Some(board) = &opts.board {
-        if excluded(&Path::new(SOURCE_DIR).join(board)) {
+        let path = Path::new(SOURCE_DIR).join(board);
+        if let Some(off) = opts.switched_off().iter().find(|off| off.matches(&path)) {
+            return Err(format!(
+                "board '{board}' belongs to option {:?}, which is off. Turn it on with {}",
+                off.option, off.select
+            ));
+        }
+        if excluded(&path) {
             return Err(format!("board '{board}' is excluded by easypp.conf"));
         }
         return Ok(vec![board.clone()]);
@@ -388,7 +395,9 @@ fn compile(
         ]);
     } else if !assembly {
         cmd.extend([
-            "-MMD".into(),
+            // An option can matter to a header found through -isystem, which
+            // -MMD omits.
+            "-MD".into(),
             "-MP".into(),
             "-MF".into(),
             path_string(&depfile),

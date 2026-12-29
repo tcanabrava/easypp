@@ -17,7 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> {
+pub fn run(start: &Path, opts: &mut Options, explain: bool) -> Result<bool, String> {
     let root = layout::find_root(start).ok();
     match &root {
         Some(root) => ui::status("Checking", &root.display().to_string()),
@@ -48,7 +48,7 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
         && selection.kernel
     {
         use easypp_platforms::kernel;
-        if kernel::needs_build_tree(root)? {
+        if kernel::needs_build_tree(root, opts)? {
             let tree = kernel::build_tree(opts)?;
             ui::status("Kernel", &tree.display().to_string());
             ok &= tool("make", "Install GNU Make to build kernel modules.");
@@ -68,7 +68,11 @@ pub fn run(start: &Path, opts: &Options, explain: bool) -> Result<bool, String> 
     Ok(ok)
 }
 
-fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Result<bool, String> {
+fn check_userspace(
+    root: Option<PathBuf>,
+    opts: &mut Options,
+    explain: bool,
+) -> Result<bool, String> {
     let cc = toolchain::driver(opts, Lang::C);
     let cxx = toolchain::driver(opts, Lang::Cpp);
     let cxx_ready = check_tool(
@@ -169,6 +173,9 @@ fn check_userspace(root: Option<PathBuf>, opts: &Options, explain: bool) -> Resu
         let manager = dependency::configure(&root, opts, false)?;
         let sources = easypp_core::project_config::Sources::new(&root)?;
         dependency::sources::prepare(&root, sources, dependency::sources::Mode::Inspect)?;
+        opts.select_dependencies(&root)?;
+        let opts = &*opts;
+        let cxx = toolchain::driver(opts, Lang::Cpp);
         if manager == dependency::Kind::Conan && opts.cross.is_none() {
             ok &= check_conan(&root, opts);
         } else if manager != dependency::Kind::None {

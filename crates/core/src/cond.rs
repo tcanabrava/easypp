@@ -252,11 +252,31 @@ impl<'a> Parser<'a> {
     }
 
     fn and(&mut self) -> Option<Truth> {
-        let mut value = self.unary()?;
+        let mut value = self.comparison()?;
         while self.eat("&&") {
-            value = value.and(self.unary()?);
+            value = value.and(self.comparison()?);
         }
         Some(value)
+    }
+
+    /// `!` binds tighter, so `!X == 1` does not compare X itself. It stays
+    /// unknown, because the comparison is left in the input.
+    fn comparison(&mut self) -> Option<Truth> {
+        let start = self.input;
+        if let Some(token) = self.word()
+            && let Some(number) = self.number(token)
+        {
+            let equal = self.eat("==");
+            if equal || self.eat("!=") {
+                let other = self.word()?;
+                let options = &self.macros.known.options;
+                return (options.contains_key(token) || options.contains_key(other))
+                    .then_some((number == self.number(other)?) == equal)
+                    .map(Truth::from);
+            }
+        }
+        self.input = start;
+        self.unary()
     }
 
     fn unary(&mut self) -> Option<Truth> {
@@ -277,14 +297,6 @@ impl<'a> Parser<'a> {
             return Some(self.macros.defined(name));
         }
         if let Some(number) = self.number(token) {
-            let equal = self.eat("==");
-            if equal || self.eat("!=") {
-                let other = self.word()?;
-                let options = &self.macros.known.options;
-                return (options.contains_key(token) || options.contains_key(other))
-                    .then_some((number == self.number(other)?) == equal)
-                    .map(Truth::from);
-            }
             return Some(Truth::from(number != 0));
         }
         // An option can stand for a word, whose own value is not known.
@@ -521,6 +533,7 @@ mod tests {
             ("if 1 == BACKEND", false),
             ("if WITH_GUI == 0", true),
             ("if defined(NAME)", true),
+            ("if !(BACKEND == 1) && !WITH_GUI", true),
         ] {
             assert_eq!(active(&[condition]), (on, false), "{condition}");
             assert_eq!(active(&[condition, "else"]), (!on, false), "{condition}");
@@ -531,6 +544,9 @@ mod tests {
             "if NAME",
             "if NAME == lite",
             "if BACKEND == X",
+            // Compares !BACKEND, not BACKEND.
+            "if !BACKEND == 1",
+            "if !WITH_GUI != 0 && WITH_SSL",
         ] {
             assert_eq!(active(&[condition]), (true, true), "{condition}");
         }

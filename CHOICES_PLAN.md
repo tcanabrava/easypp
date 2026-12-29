@@ -4,7 +4,7 @@ A plan for letting a project declare its choices, such as an optional D-Bus
 dependency or a Qt or GTK interface. This is an exception to the
 [1.0 feature freeze](docs/compatibility.md), because almost every program has choices.
 
-**Status:** all steps are done on `feature/project-options`.
+**Status:** all steps are done.
 
 ## What it looks like
 

@@ -759,7 +759,8 @@ easypp build --with ssl --with ui=gtk
 easypp run --with ssl,ui=gtk
 ```
 
-A switch `ssl` defines `WITH_SSL=1` in every C, C++ and CUDA file when it is on. The
+A switch `ssl` defines `WITH_SSL=1` in every C, C++ and CUDA file when it is on,
+including firmware and kernel modules. The
 choice `ui=gtk` defines `WITH_UI_GTK=1`. Nothing is defined for the others. Test the
 macros with `#ifdef`, `#if` or `#if NAME == 2`:
 
@@ -793,6 +794,10 @@ After a change, easypp compiles only the files that can see the macro of the opt
 directly, in a header or module, or put together with `##`. Files that import a header
 unit are always compiled again.
 
+If two options take the same header from different packages, saving a value can leave
+them in conflict until you change the other one too. easypp saves the value with a
+warning, and builds stop with an error until the options agree.
+
 `easypp options` also warns about names that do not match: an option that no file uses,
 and a macro such as `WITH_SOUND` that the code tests but no option defines. It does not
 look inside comments, strings or `src/thirdparty` for the latter. In a project with
@@ -817,7 +822,8 @@ packages need not be installed. Here a Qt build skips `src/libs/ui_gtk` and prin
 `Skipped src/libs/ui_gtk (options)`. easypp still builds a library that nothing uses,
 or that an undeclared macro such as `HAVE_X` or another platform selects.
 
-List programs, tests and other files that belong to an option in `paths`. The patterns
+List programs, tests, firmware boards, kernel modules and other files that belong to an
+option in `paths`. The patterns
 work as in `exclude` and must start with `src/`:
 
 ```toml

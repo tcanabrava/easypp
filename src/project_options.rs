@@ -61,7 +61,14 @@ pub fn save(root: &Path, opts: &mut Options, name: &str, value: &str) -> Result<
         Some(environment) => format!(" in environment {environment}"),
         None => String::new(),
     };
-    opts.select_options(root)?;
+    // Two options can only move to another package one after the other.
+    if let Err(conflict) = opts.select_options(root) {
+        ui::status("Saved", &format!("{name} = {setting}{environment}"));
+        ui::warn(&format!(
+            "{conflict}. Change one of them before the next build"
+        ));
+        return Ok(());
+    }
     let options = project_config::describe(root, opts.selected())?;
     let usage = project_config::usage(root, &options, opts.jobs)?;
     let option = options.iter().find(|option| option.name == name);
@@ -236,8 +243,8 @@ pub fn explain(
                     opts.without.push(argument.into());
                 }
             }
-            opts.select_options(root)?;
-            opts.select_dependencies(root)
+            opts.select_options(root)
+                .and_then(|()| opts.select_dependencies(root))
                 .and_then(|()| {
                     project::load_selected(root, opts, &BuildSelection::USERSPACE, Generation::Skip)
                 })

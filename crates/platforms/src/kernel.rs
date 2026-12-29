@@ -66,14 +66,14 @@ struct Plan {
     has_components: bool,
 }
 
-pub fn module_names(root: &Path) -> Result<Vec<String>, String> {
-    Ok(plan(root, None, &project_config::read_exclusions(root)?)?.modules)
+pub fn module_names(project: &Project) -> Result<Vec<String>, String> {
+    Ok(plan(&project.root, None, project.exclusions())?.modules)
 }
 
 /// Inspection never runs the generator. An eligible component may get
 /// its entry point from the hook even if no handwritten file declares it.
-pub fn needs_build_tree(root: &Path) -> Result<bool, String> {
-    let plan = plan(root, None, &project_config::read_exclusions(root)?)?;
+pub fn needs_build_tree(root: &Path, opts: &Options) -> Result<bool, String> {
+    let plan = plan(root, None, &opts.exclusions(root)?)?;
     Ok(!plan.modules.is_empty()
         || (plan.has_components && easypp_build::project::has_generator(root)?))
 }
@@ -175,7 +175,7 @@ fn plan(
 pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> {
     let root = &project.root;
     let Plan {
-        kbuild,
+        mut kbuild,
         modules,
         files,
         ..
@@ -187,6 +187,12 @@ pub fn build(project: &Project, opts: &Options) -> Result<Vec<PathBuf>, String> 
             ));
         }
         return Ok(Vec::new());
+    }
+    // Kbuild applies this to every source, wherever the line is.
+    for (name, value) in &opts.known().options {
+        if let Some(value) = value {
+            writeln!(kbuild, "ccflags-y += -D{name}={value}").unwrap();
+        }
     }
     let (kernel, release, flags) = toolchain(opts)?;
     let kernel = kernel

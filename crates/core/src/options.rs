@@ -194,10 +194,11 @@ impl Options {
         &self.selected.words
     }
 
-    /// Whether `exclude` or an option that is off leaves out a source.
-    pub fn leaves_out(&self, exclude: &[SourcePattern], source: &Path) -> bool {
-        project_config::excluded(exclude, source)
-            || self.selected.off.iter().any(|off| off.matches(source))
+    /// What `exclude` and the options that are off leave out.
+    pub fn exclusions(&self, root: &Path) -> Result<Vec<SourcePattern>, String> {
+        let mut rules = project_config::read_exclusions(root)?;
+        rules.extend(self.selected.off.iter().map(|off| off.path.clone()));
+        Ok(rules)
     }
 
     /// What the include scan can assume about macros in this build.

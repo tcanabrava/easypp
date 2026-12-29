@@ -1709,3 +1709,172 @@ fn a_choice_selects_the_package_of_a_header() {
         "{out}"
     );
 }
+
+/// A library cannot use what is off, but only the switched-off program needs it.
+#[test]
+fn a_library_that_is_left_out_can_use_a_switched_off_folder() {
+    let p = gui_project(
+        "options-unneeded",
+        "[options]\ngui = { paths = ['src/bin/viewer', 'src/libs/charts'] }\n",
+    );
+    let (ok, out) = easypp_in(&p, &["build"]);
+    assert!(
+        ok && out.contains("Skipped src/bin/viewer, src/libs/charts, src/libs/widgets (options)"),
+        "{out}"
+    );
+    // A program that is still built needs the library.
+    p.write(
+        "src/bin/other.cpp",
+        "#include \"widgets/widgets.h\"\nint main() { return widgets(); }\n",
+    );
+    let (ok, out) = easypp_in(&p, &["build"]);
+    assert!(
+        !ok && out.contains("src/libs/widgets/widgets.cpp includes charts/charts.h, but src/libs/charts belongs to option \"gui\", which is off"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_vendored_library_is_found_by_its_folder_name() {
+    let p = Project::temporary("options-vendor");
+    p.write("easypp.conf", "[options]\nzip = false\n")
+        .write("src/thirdparty/zip/zip.h", "int zip(void);\n")
+        .write(
+            "src/thirdparty/zip/zip.c",
+            "#include \"zip.h\"\nint zip(void) { return 3; }\n",
+        )
+        .write(
+            "src/bin/app.c",
+            "#ifdef WITH_ZIP\n#include <zip/zip.h>\n#endif\nint main(void) { return 0; }\n",
+        );
+    let (ok, out) = easypp_in(&p, &["build"]);
+    assert!(
+        ok && out.contains("Skipped src/thirdparty/zip (options)"),
+        "{out}"
+    );
+    // The active code spells the header in another way than the rest.
+    p.write(
+        "src/bin/app.c",
+        "#include <zip/zip.h>\n#ifdef WITH_ZIP\n#include <zip.h>\n#endif\nint main(void) { return zip() - 3; }\n",
+    );
+    let (ok, out) = easypp_in(&p, &["run"]);
+    assert!(ok && !out.contains("Skipped"), "{out}");
+}
+
+#[test]
+fn a_recipe_has_the_generator_inputs_of_a_library_that_is_left_out() {
+    if !have("python3") || !have("cmake") {
+        return;
+    }
+    let p = backends(
+        "options-recipe",
+        CHOICES,
+        "#ifdef WITH_UI_TWO\n#include \"ui_two/ui.h\"\n#else\n#include \"ui_one/ui.h\"\n#endif\nint main() { return ui(); }\n",
+    );
+    p.write("src/libs/ui_two/icon.txt", "2").write(
+        "easypp/generate.py",
+        r#"from easypp import *
+
+@generate("src/libs/ui_two/*.txt", "{stem}.inc")
+def icon(source, output):
+    output.write_text(source.read_text())
+"#,
+    );
+    let (ok, out) = easypp_in(
+        &p,
+        &["package", "--format", "easybuild", "--output-dir", "out"],
+    );
+    assert!(ok && out.contains("Skipped src/libs/ui_two"), "{out}");
+    let archives = outputs_with_extension(&p.dir.join("out"), "gz");
+    let run = |command: &mut Command| {
+        let out = command.current_dir(&p.dir).output().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    };
+    fs::create_dir(p.dir.join("site")).unwrap();
+    run(Command::new("tar").arg("xf").arg(&archives[0]).args([
+        "-C",
+        "site",
+        "--strip-components",
+        "1",
+    ]));
+    assert!(p.exists("site/src/libs/ui_two/icon.txt"));
+    assert!(!p.exists("site/src/libs/ui_two/ui.cpp"));
+    run(Command::new("cmake").args(["-S", "site", "-B", "site/out"]));
+}
+
+/// Two options that take one header must move to another package together.
+#[test]
+fn a_conflicting_value_is_saved_with_a_warning() {
+    let p = Project::temporary("options-conflict");
+    let choices =
+        "{ headers = { 'blas.h' = 'one' } }\nchoices.two = { headers = { 'blas.h' = 'two' } }\n";
+    p.write(
+        "easypp.conf",
+        &format!(
+            "[options.blas]\ndefault = 'one'\nchoices.one = {choices}\
+             [options.solver]\ndefault = 'one'\nchoices.one = {choices}"
+        ),
+    )
+    .write("src/bin/app.c", "int main(void) { return 0; }\n");
+    let conflict = "takes <blas.h> from two, but";
+    // One value that is impossible now does not hide the others.
+    let (ok, out) = easypp_in(&p, &["options", "blas"]);
+    assert!(
+        ok && out.contains("defines WITH_BLAS_ONE=1")
+            && out.contains("cannot be built")
+            && out.contains(conflict),
+        "{out}"
+    );
+    let (ok, out) = easypp_in(&p, &["options", "blas", "two"]);
+    assert!(
+        ok && out.contains("Saved blas = two") && out.contains("warning: "),
+        "{out}"
+    );
+    let (ok, out) = easypp_in(&p, &["build"]);
+    assert!(!ok && out.contains("<blas.h>"), "{out}");
+    let (ok, out) = easypp_in(&p, &["options", "solver", "two"]);
+    assert!(ok && !out.contains("Change one of them"), "{out}");
+    let (ok, out) = easypp_in(&p, &["options"]);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn checks_and_kernel_tests_know_the_options_of_dependencies() {
+    let p = with_dependencies("options-dependency-checks");
+    p.write(
+        "net/src/tls/tls.cpp",
+        "#include \"tls.h\"\n#include <zlib.h>\nint tls() { return 7; }\n",
+    );
+    let (ok, out) = easypp_app(&p, &["build"]);
+    assert!(ok, "{out}");
+    let (_, out) = easypp_app(&p, &["info", "--explain"]);
+    assert!(out.contains("Ready") && !out.contains("zlib.h"), "{out}");
+    dependency_options(&p, ", with = ['tls']", "");
+    let (_, out) = easypp_app(&p, &["info", "--explain"]);
+    assert!(out.contains("zlib.h"), "{out}");
+
+    // This request fails wherever the options of dependencies are read.
+    dependency_options(&p, ", with = ['gone']", "");
+    p.write("app/src/kernel-module/module.c", "");
+    let kernel = ["--target", "aarch64-linux-gnu", "--kernel-build", "."];
+    for command in [
+        &["test", "--program", "app"][..],
+        &["cuda-arch"],
+        &["info", "--check"],
+    ] {
+        let target = if command[0] == "test" {
+            &kernel[..]
+        } else {
+            &[]
+        };
+        let (ok, out) = easypp_app(&p, &[command, target].concat());
+        assert!(!ok && out.contains("net only has:"), "{command:?}: {out}");
+    }
+    // In a fresh checkout, the GPU can be chosen before the first build.
+    fs::remove_dir_all(p.dir.join("app/src/thirdparty")).unwrap();
+    let (_, out) = easypp_app(&p, &["cuda-arch"]);
+    assert!(
+        out.contains("this project has no .cu sources to configure"),
+        "{out}"
+    );
+}

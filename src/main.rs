@@ -315,7 +315,7 @@ fn run_action(
         }
         let ok = match &opts.board {
             Some(board) => doctor::board(&invoked_from, board)?,
-            None => doctor::run(&invoked_from, &opts, explain)?,
+            None => doctor::run(&invoked_from, &mut opts, explain)?,
         };
         return Ok(command_status(ok));
     }
@@ -456,7 +456,7 @@ fn run_action(
         Actions::Info { .. } | Actions::Options { .. } => (Dependencies::Check, Generation::Skip),
         Actions::Lint => (Dependencies::Check, Generation::Build),
         Actions::ExportCmake { .. } => (Dependencies::Check, Generation::Export),
-        Actions::KernelTest { .. } => (Dependencies::Skip, Generation::Build),
+        Actions::KernelTest { .. } => (Dependencies::Check, Generation::Build),
         _ => (Dependencies::Skip, Generation::Skip),
     };
     let builds_project = matches!(dependencies, Dependencies::Build | Dependencies::Install);
@@ -479,6 +479,13 @@ fn run_action(
             sources::prepare(&root, sources, mode)?;
         }
         opts.select_dependencies(&root)?;
+    } else if matches!(action, Actions::CudaArch { .. }) {
+        // The GPU can be chosen before the sources are there.
+        let copies = root.join(project_config::MANAGED_SOURCES);
+        let sources = project_config::read_with_libraries(&root, true)?.dependencies;
+        if sources.keys().all(|name| copies.join(name).is_dir()) {
+            opts.select_dependencies(&root)?;
+        }
     }
     // Resolve a named debug target when first needed. Only an HPC header scan
     // needs to know the target before package preparation.
@@ -1258,7 +1265,7 @@ fn print_info(project: &Project, opts: &Options, selection: &BuildSelection) -> 
     #[cfg(target_os = "linux")]
     if selection.kernel {
         println!("kernel modules:");
-        let modules = kernel::module_names(&project.root)?;
+        let modules = kernel::module_names(project)?;
         if modules.is_empty() {
             println!("  (none)");
         }

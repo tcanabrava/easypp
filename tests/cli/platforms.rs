@@ -1321,3 +1321,113 @@ fn firmware_driver_links_cpp_libraries_without_board_startup_files() {
     p.write("src/firmware/demo/startup/reset.c", "void reset(void) {}\n");
     assert!(p.fails(&["build"]).contains("contains startup sources"));
 }
+
+#[test]
+fn a_board_can_belong_to_an_option() {
+    if !have("arm-none-eabi-gcc") {
+        return;
+    }
+    let p = Project::temporary("firmware-options");
+    p.write(
+        "easypp.conf",
+        "[options]\ndevkit = { paths = ['src/firmware/devkit'] }\nfast = false\n",
+    )
+    .write(
+        "src/firmware/devkit/board.toml",
+        "extends = \"mps2-an385\"\n",
+    )
+    .write(
+        "src/firmware/devkit/main.c",
+        "int main(void) { return 0; }\n",
+    )
+    .write(
+        "src/firmware/kit/board.toml",
+        &format!(
+            "extends = \"mps2-an385\"\ncflags = [\"-mcpu=cortex-m3\", \"-mthumb\", \"-isystem\", {:?}]\n",
+            p.dir.join("sdk")
+        ),
+    )
+    .write(
+        "sdk/config.h",
+        "#ifdef WITH_FAST\n#define SPEED 2\n#else\n#define SPEED 1\n#endif\n",
+    )
+    .write(
+        "src/firmware/kit/main.c",
+        "#include <config.h>\nvolatile int speed = SPEED;\nint main(void) { return speed; }\n",
+    );
+    p.ok(&["build"]);
+    assert!(p.exists("build/firmware/kit") && !p.exists("build/firmware/devkit"));
+    let out = p.fails(&["build", "--board", "devkit"]);
+    assert!(
+        out.contains("board 'devkit' belongs to option \"devkit\", which is off. Turn it on with --with devkit"),
+        "{out}"
+    );
+    p.ok(&["build", "--board", "devkit", "--with", "devkit"]);
+
+    // Only a system header sees this option.
+    assert!(!p.ok(&["build"]).contains("Compiling"));
+    let out = p.ok(&["build", "--with", "fast"]);
+    assert!(out.contains("Compiling src/firmware/kit/main.c"), "{out}");
+}
+
+#[test]
+fn kernel_modules_get_the_macros_of_options() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::temporary("kernel-options");
+    let module = "module_init(start); module_exit(stop); MODULE_LICENSE(\"GPL\");";
+    p.write(
+        "easypp.conf",
+        "[options]\ntrace = false\nlevel = { define = 'LEVEL=3', default = true }\n\
+         extra = { paths = ['src/kernel-module/extra.c'] }\n",
+    )
+    .write("src/kernel-module/sample.c", module)
+    .write("src/kernel-module/extra.c", module)
+    .write("kernel/include/config/auto.conf", "CONFIG_ARM64=y\n")
+    .write("kernel/include/config/kernel.release", "6.12.0\n")
+    .write(
+        "tools/make",
+        r#"#!/bin/sh
+set -eu
+for arg do
+    case "$arg" in M=*) stage=${arg#M=} ;; esac
+done
+: >"$stage/sample.ko"
+: >"$stage/extra.ko"
+cp "$stage/Kbuild" kbuild
+"#,
+    );
+    fs::set_permissions(p.dir.join("tools/make"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(p.dir.join("tools"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let build = |args: &[&str]| {
+        let out = Command::new(easypp())
+            .args(["build", "--target", "aarch64-linux-gnu", "--sysroot", "."])
+            .args(["--kernel-build", "kernel"])
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        fs::read_to_string(p.dir.join("kbuild")).unwrap()
+    };
+    let kbuild = build(&[]);
+    assert!(
+        kbuild.contains("ccflags-y += -DLEVEL=3\n")
+            && !kbuild.contains("WITH_TRACE")
+            && !kbuild.contains("extra"),
+        "{kbuild}"
+    );
+    assert!(!p.ok(&["info"]).contains("extra.ko"));
+    let kbuild = build(&["--with", "trace,extra", "--without", "level"]);
+    assert!(
+        kbuild.contains("ccflags-y += -DWITH_TRACE=1\n")
+            && !kbuild.contains("LEVEL")
+            && kbuild.contains("obj-m += extra.o\n"),
+        "{kbuild}"
+    );
+}

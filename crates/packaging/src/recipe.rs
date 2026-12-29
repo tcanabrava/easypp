@@ -141,11 +141,18 @@ fn source_files(project: &Project, output_dir: &Path) -> Result<Vec<PathBuf>, St
     let output_dir = root.join(output_dir);
     let build = root.join("build");
     let managed = root.join(project_config::MANAGED_SOURCES);
+    // CMake plans the generator again and compares the result, so it needs the
+    // inputs of every job, also in a library that this build leaves out.
+    let inputs: Vec<_> = (project.generator_export().into_iter())
+        .flat_map(|export| &export.plan.jobs)
+        .flat_map(|job| &job.inputs)
+        .map(|input| root.join(input))
+        .collect();
     let include = |path: &Path| {
         path != build
             && path != output_dir
             && !path.file_name().is_some_and(is_hidden)
-            && !project.excluded(path)
+            && (!project.excluded(path) || inputs.iter().any(|input| input.starts_with(path)))
     };
     let mut files = Vec::new();
     let mut visit = |path: PathBuf, kind: fs::FileType| {

@@ -12,7 +12,7 @@ on the final candidate. Record the commit and archive checksum alongside
 the results so a passing rehearsal can be traced to the binary tested.
 
 [Project options](build.md#project-options) are an exception to the freeze, because
-almost every program has choices. See the [plan](../CHOICES_PLAN.md) for what is left.
+almost every program has choices. The [plan](../CHOICES_PLAN.md) explains the design.
 
 Windows MSVC cross-compilation was added during the freeze and is covered
 by the Windows MSVC CI job.
