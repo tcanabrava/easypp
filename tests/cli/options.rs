@@ -1100,3 +1100,283 @@ fn a_submitted_job_keeps_the_selection() {
         }
     }
 }
+
+/// Three libraries whose headers change with the options, and one macro that
+/// only a source file uses.
+fn sdk(name: &str) -> Project {
+    let p = Project::temporary(name);
+    p.write(
+        "easypp.conf",
+        "version = '1.2'\n[options]\nssl = false\nlog = false\nzip = false\nport = { define = 'NET_PORT=2' }\n",
+    )
+    .write(
+        "src/libs/base/base.h",
+        "#pragma once\n#define HAS(name) (WITH_##name + 0)\nstruct Base {\n#ifdef WITH_SSL\n    long secure;\n#endif\n    int value;\n};\n",
+    )
+    .write(
+        "src/libs/net/net.h",
+        "#pragma once\n#include \"base/base.h\"\nstruct Net {\n    Base base;\n#if HAS(ZIP)\n    long packed[4];\n#endif\n#if NET_PORT == 2\n    long port[8];\n#endif\n};\nint net_size();\n",
+    )
+    .write(
+        "src/libs/net/net.cpp",
+        "#include \"net.h\"\n#ifdef WITH_LOG\n#define EXTRA 0\n#else\n#define EXTRA 0\n#endif\nint net_size() { return int(sizeof(Net)) + EXTRA; }\n",
+    )
+    .write(
+        "src/bin/check.cpp",
+        "#include \"net/net.h\"\nint main() { return net_size() != int(sizeof(Net)); }\n",
+    );
+    p
+}
+
+#[test]
+#[cfg(unix)]
+fn users_of_an_installed_library_get_the_options_that_its_headers_need() {
+    if !have("cmake") || !have("ninja") || !have("pkg-config") {
+        return;
+    }
+    let p = sdk("options-installed");
+    let client = p.dir.join("client");
+    p.write("client/main.cpp", "#include <net/net.h>\nint main() { return net_size() != int(sizeof(Net)); }\n")
+        .write(
+            "client/CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.25)\nproject(client CXX)\nset(CMAKE_CXX_STANDARD 23)\n\
+             find_package(p REQUIRED CONFIG)\nadd_executable(client main.cpp)\ntarget_link_libraries(client p::net)\n",
+        );
+    let run = |command: &mut Command| {
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{command:?}: {}", text(&out));
+        text(&out)
+    };
+    let selection = ["--with", "ssl,log,zip,port"];
+    let native = p.dir.join("native");
+    p.ok(&[
+        &["install", "--release", "--prefix", native.to_str().unwrap()][..],
+        &selection,
+    ]
+    .concat());
+    p.ok(&[&["export-cmake"][..], &selection].concat());
+    let exported = p.dir.join("exported");
+    let build = p.dir.join("out");
+    run(Command::new("cmake")
+        .args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-S"])
+        .arg(&p.dir)
+        .arg("-B")
+        .arg(&build)
+        .arg(format!("-DCMAKE_INSTALL_PREFIX={}", exported.display())));
+    run(Command::new("cmake").arg("--build").arg(&build));
+    run(Command::new("cmake").arg("--install").arg(&build));
+    let listed = fs::read_to_string(p.dir.join("CMakeLists.txt")).unwrap();
+    assert!(
+        listed.contains("# With the project options log, port, ssl, zip."),
+        "{listed}"
+    );
+
+    for prefix in [&native, &exported] {
+        let config = outputs_with_extension(prefix, "pc");
+        assert_eq!(config.len(), 2, "{config:?}");
+        let metadata = config[0].parent().unwrap();
+        let flags = |package: &str, kind: &str| {
+            let out = run(Command::new("pkg-config")
+                .args([kind, "--static", package])
+                .env("PKG_CONFIG_PATH", metadata));
+            out.split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let mut compile = flags("net", "--cflags");
+        let mut defined: Vec<_> = (compile.iter())
+            .filter(|flag| flag.starts_with("-D"))
+            .map(String::as_str)
+            .collect();
+        defined.sort_unstable();
+        assert_eq!(defined, ["-DNET_PORT=2", "-DWITH_SSL=1", "-DWITH_ZIP=1"]);
+        let base = flags("base", "--cflags");
+        let base: Vec<_> = base.iter().filter(|flag| flag.starts_with("-D")).collect();
+        assert_eq!(base, ["-DWITH_SSL=1"]);
+
+        compile.extend(flags("net", "--libs"));
+        let program = client.join("direct");
+        run(Command::new("c++")
+            .arg(client.join("main.cpp"))
+            .arg("-o")
+            .arg(&program)
+            .args(&compile));
+        run(&mut Command::new(&program));
+
+        let out = client.join("out");
+        let _ = fs::remove_dir_all(&out);
+        run(Command::new("cmake")
+            .args(["-G", "Ninja", "-S"])
+            .arg(&client)
+            .arg("-B")
+            .arg(&out)
+            .arg(format!("-DCMAKE_PREFIX_PATH={}", prefix.display())));
+        run(Command::new("cmake").arg("--build").arg(&out));
+        run(&mut Command::new(out.join("client")));
+    }
+
+    // With the defaults there is nothing to define.
+    let plain = p.dir.join("plain");
+    p.ok(&["install", "--release", "--prefix", plain.to_str().unwrap()]);
+    for file in outputs_with_extension(&plain, "pc") {
+        assert!(
+            !fs::read_to_string(&file).unwrap().contains("-D"),
+            "{file:?}"
+        );
+    }
+}
+
+#[test]
+fn a_package_cannot_change_what_an_option_means() {
+    let p = project("options-package-clash");
+    p.write(
+        "sdk/extra.pc",
+        "Name: extra\nDescription: fixture\nVersion: 1\nCflags: -I${pcfiledir} -DWITH_UI_TWO=1\n",
+    );
+    let (ok, out) = easypp_in(&p, &["build", "--with", "extra"]);
+    assert!(
+        !ok && out.contains(
+            "extra defines WITH_UI_TWO=1, but an option in easypp.conf has the same macro and leaves it undefined"
+        ),
+        "{out}"
+    );
+    // The package does not matter to a build without it, or if both agree.
+    for (args, value) in [(&["run"][..], 1), (&["run", "--with", "extra,ui=two"], 42)] {
+        let (ok, out) = easypp_in(&p, args);
+        assert!(ok && out.contains(&format!("value {value}\n")), "{out}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn packages_of_two_variants_do_not_replace_each_other() {
+    let p = sdk("options-packages");
+    p.write(
+        "easypp.conf",
+        "version = '1.2'\n[options]\nssl = false\nlog = true\nui = ['qt', 'gtk']\n",
+    )
+    .write(
+        "src/libs/net/net.h",
+        "#pragma once\n#include \"base/base.h\"\nstruct Net { Base base; };\nint net_size();\n",
+    );
+    let package = |args: &[&str]| {
+        p.ok(&[&["package", "--release", "--output-dir", "dist"][..], args].concat());
+    };
+    let binary = ["--format", "deb", "--format", "zip"];
+    let recipes = ["--format", "easybuild", "--format", "spack"];
+    let variant = ["--with", "ssl,ui=gtk", "--without", "log"];
+    package(&binary);
+    package(&[&binary[..], &variant].concat());
+    package(&recipes);
+    package(&[&recipes[..], &variant].concat());
+    let suffix = "-no-log-ssl-ui-gtk";
+    let files: Vec<_> = ["deb", "zip", "eb"]
+        .iter()
+        .flat_map(|extension| outputs_with_extension(&p.dir.join("dist"), extension))
+        .map(|file| file.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    for extension in [".zip", ".eb", ".deb"] {
+        let (variants, plain): (Vec<_>, Vec<_>) = (files.iter())
+            .filter(|file| file.ends_with(extension))
+            .partition(|file| file.ends_with(&format!("{suffix}{extension}")));
+        assert_eq!((variants.len(), plain.len()), (1, 1), "{files:?}");
+    }
+    let recipe = p.dir.join(format!("dist/easybuild/p-1.2{suffix}.eb"));
+    let recipe = fs::read_to_string(recipe).unwrap();
+    assert!(
+        recipe.contains(&format!("versionsuffix = \"{suffix}\"\n"))
+            && recipe.contains(&format!("sources = [\"p-1.2{suffix}.tar.gz\"]"))
+            && recipe.contains("with the options log off, ssl, ui=gtk"),
+        "{recipe}"
+    );
+    assert!(p.exists(&format!("dist/easybuild/p-1.2{suffix}.tar.gz")));
+    let plain = fs::read_to_string(p.dir.join("dist/easybuild/p-1.2.eb")).unwrap();
+    assert!(
+        plain.contains("sources = [SOURCE_TAR_GZ]") && !plain.contains("versionsuffix"),
+        "{plain}"
+    );
+    let spack = outputs_with_extension(&p.dir.join("dist/spack"), "py");
+    let spack = fs::read_to_string(&spack[0]).unwrap();
+    assert!(
+        spack.contains("\"\"\"p 1.2 with the options log off, ssl, ui=gtk\"\"\""),
+        "{spack}"
+    );
+}
+
+#[test]
+fn a_frozen_build_names_the_option_that_differs() {
+    let p = project("options-frozen");
+    let (ok, out) = easypp_in(&p, &["build", "--report", "--with", "ui=two"]);
+    assert!(ok, "{out}");
+    let report = p.dir.join("report.json");
+    fs::rename(p.dir.join("build/debug/build-report.json"), &report).unwrap();
+    let recorded = &read_json(&report)["options"];
+    assert_eq!(recorded, &serde_json::json!({"extra": false, "ui": "two"}));
+    let frozen = |args: &[&str]| {
+        easypp_in(
+            &p,
+            &[&["build", "--frozen", "report.json"][..], args].concat(),
+        )
+    };
+    let (ok, out) = frozen(&["--with", "ui=two"]);
+    assert!(ok, "{out}");
+    let (ok, out) = frozen(&["--with", "extra"]);
+    let expected = "frozen build: option \"extra\" is on, not off, option \"ui\" is one, not two. Repeat the build of the report with --without extra --with ui=two";
+    assert!(!ok && out.contains(expected), "{out}");
+    assert!(!out.contains("Compiling"), "{out}");
+}
+
+/// The compiler flags that the exported CMake files give users of a library.
+fn exported_definitions(p: &Project, library: &str) -> Vec<String> {
+    let file = p.dir.join(format!("cmake/{library}.pc.in"));
+    let config = fs::read_to_string(file).unwrap();
+    (config.split_whitespace())
+        .filter_map(|flag| flag.strip_prefix("-D"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn exported_modules_and_generated_headers_need_their_options_too() {
+    let selection = ["export-cmake", "--with", "wide,log"];
+    if have("clang++") && have("clang-scan-deps") {
+        let p = Project::temporary("options-export-module");
+        p.write("easypp.conf", "[options]\nwide = false\nlog = false\n")
+            .write(
+                "src/libs/net/net.cppm",
+                "export module net;\nexport struct Net {\n#ifdef WITH_WIDE\n    long wide;\n#endif\n    int value;\n};\n",
+            )
+            .write(
+                "src/libs/net/log.cpp",
+                "#ifdef WITH_LOG\nint log() { return 1; }\n#endif\n",
+            );
+        let (ok, out) = easypp_clang(&p, &selection);
+        assert!(ok, "{out}");
+        assert_eq!(exported_definitions(&p, "net"), ["WITH_WIDE=1"]);
+    }
+    if have("python3") {
+        let p = Project::temporary("options-export-generated");
+        p.write("easypp.conf", "[options]\nwide = false\nlog = false\n")
+            .write(
+                "src/libs/net/net.cpp",
+                "#include \"made.h\"\nint net() { return int(sizeof(Net)); }\n",
+            )
+            .write(
+                "src/libs/net/net.txt",
+                "struct Net {\n#ifdef WITH_WIDE\n    long wide;\n#endif\n    int value;\n};\n",
+            )
+            .write(
+                "easypp/generate.py",
+                r#"from easypp import generate
+
+@generate("src/libs/net/net.txt", "made.h")
+def header(source, output):
+    output.write_text(source.read_text())
+"#,
+            );
+        // Only a template of the generator names the macro.
+        let (ok, out) = easypp_in(&p, &selection);
+        assert!(ok && !out.contains("changes nothing"), "{out}");
+        assert_eq!(exported_definitions(&p, "net"), ["WITH_WIDE=1"]);
+    }
+}

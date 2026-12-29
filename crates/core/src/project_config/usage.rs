@@ -22,7 +22,7 @@ pub struct Usage {
     /// The files that mention each option, by its name. An option that
     /// nothing uses has an empty list.
     pub files: BTreeMap<String, BTreeSet<PathBuf>>,
-    /// Options that only have an effect through `paths`, the generator or a
+    /// Options that can have an effect through `paths`, the generator or a
     /// name that the preprocessor puts together.
     pub indirect: BTreeSet<String>,
     /// Macros such as `WITH_SSL` that the code tests without an option for
@@ -135,13 +135,9 @@ pub fn usage(root: &Path, options: &[Description], jobs: usize) -> Result<Usage,
     for name in names.named(&found.words) {
         usage.indirect.insert(owners[name].to_owned());
     }
-    // A generator can ask for an option by its name or write its macro.
-    if let Ok(script) = fs::read_to_string(root.join(GENERATOR_SCRIPT)) {
-        for option in options {
-            if script.contains(&option.name) || option.macros().any(|name| script.contains(name)) {
-                usage.indirect.insert(option.name.clone());
-            }
-        }
+    // A generator can ask for an option or copy its macro from any other file.
+    if root.join(GENERATOR_SCRIPT).is_file() {
+        (usage.indirect).extend(options.iter().map(|option| option.name.clone()));
     }
 
     // Flags define macros for the whole project or a part of it.

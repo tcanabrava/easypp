@@ -4,7 +4,8 @@ A plan for letting a project declare its choices, such as an optional D-Bus
 dependency or a Qt or GTK interface. This is an exception to the
 [1.0 feature freeze](docs/compatibility.md), because almost every program has choices.
 
-**Status:** steps 1 to 3 are done on `feature/project-options`. Step 4 is next.
+**Status:** steps 1 to 3 are done on `feature/project-options`, and step 4 is half done.
+The other half needs new syntax in `easypp.conf`.
 
 ## What it looks like
 
@@ -102,10 +103,10 @@ Each step is tested and usable before the next one starts.
       is on if anyone asks for it. Different choices are an error that names both.
 - [ ] `headers` in a choice, to pick between packages with the same header, such
       as OpenBLAS and the reference BLAS
-- [ ] CMake exports, packages and recipes, including what users of an installed
+- [x] CMake exports, packages and recipes, including what users of an installed
       library must define
-- [ ] Build reports and `--frozen`. A frozen build with other
-      options already fails, but the message does not name the option.
+- [x] An error for a package that defines the macro of an option with another value
+- [x] Build reports and `--frozen`, which names the option that differs
 
 ### Not planned for 1.0
 

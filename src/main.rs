@@ -413,6 +413,7 @@ fn run_action(
     }
     let expected = if let Some(path) = environment.and_then(|args| args.frozen.as_deref()) {
         let report = report::read(path)?;
+        report::check_options(&report, &opts)?;
         if full_build
             && (opts.board.is_some()
                 || root.join(firmware::SOURCE_DIR).is_dir()

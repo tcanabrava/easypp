@@ -220,6 +220,37 @@ impl Description {
     }
 }
 
+/// What sets this build of a project apart from one with other options.
+#[derive(Clone, Debug, Default)]
+pub struct Variant {
+    /// Each macro of the options, with its value if it is defined.
+    pub macros: BTreeMap<String, Option<String>>,
+    /// The options that differ from their defaults.
+    changed: Vec<(String, Setting)>,
+}
+
+impl Variant {
+    /// The options that differ from their defaults, as in `ssl, ui=gtk`.
+    pub fn options(&self) -> String {
+        let options: Vec<_> = (self.changed.iter())
+            .map(|(name, setting)| setting.describe(name))
+            .collect();
+        options.join(", ")
+    }
+
+    /// Tells the files of this variant from the ones with the defaults, as in
+    /// `-ssl-ui-gtk`.
+    pub fn suffix(&self) -> String {
+        (self.changed.iter())
+            .map(|(name, setting)| match setting {
+                Setting::Switch(true) => format!("-{name}"),
+                Setting::Switch(false) => format!("-no-{name}"),
+                Setting::Choice(choice) => format!("-{name}-{choice}"),
+            })
+            .collect()
+    }
+}
+
 /// The state of every declared option in one build.
 #[derive(Debug, Default)]
 pub struct Selected {
@@ -227,6 +258,8 @@ pub struct Selected {
     pub macros: BTreeMap<String, Option<String>>,
     pub settings: BTreeMap<String, Setting>,
     origins: BTreeMap<String, Origin>,
+    /// The names of the options that differ from their defaults.
+    differing: BTreeSet<String>,
     /// The words that the macros stand for with any selection.
     pub words: BTreeSet<String>,
     /// The options that differ from their defaults, for messages.
@@ -240,6 +273,17 @@ pub struct Selected {
 }
 
 impl Selected {
+    pub fn variant(&self) -> Variant {
+        let differs = |(name, _): &(&String, &Setting)| self.differing.contains(*name);
+        Variant {
+            macros: self.macros.clone(),
+            changed: (self.settings.iter())
+                .filter(differs)
+                .map(|(name, setting)| (name.clone(), setting.clone()))
+                .collect(),
+        }
+    }
+
     fn leave_out(&mut self, option: String, effect: &Effect) {
         self.off.extend(effect.paths.iter().map(|path| SwitchedOff {
             path: path.clone(),
@@ -547,6 +591,7 @@ pub fn select(
             let described = setting.describe(name);
             selected.changed.push(format!("{described}{note}"));
             selected.arguments.push(setting.argument(name));
+            selected.differing.insert(name.clone());
         }
         match &option.kind {
             Kind::Switch { effect, .. } => {

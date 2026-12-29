@@ -5,7 +5,10 @@ use crate::{
     cuda,
     project::{BuildInputs, Kind, Project, Target},
 };
-use easypp_core::{generated, layout, options::Options, process, source::Lang, toolchain, ui};
+use easypp_core::{
+    generated, layout, options::Options, process, project_config::Setting, source::Lang, toolchain,
+    ui,
+};
 use easypp_deps::{
     dependency,
     system::{self, SysDep},
@@ -104,6 +107,32 @@ pub fn read(path: &Path) -> Result<Value, String> {
         return Err(error(format!("expected schema version {SCHEMA_VERSION}")));
     }
     Ok(report)
+}
+
+/// Names the options that differ, before their many consequences do.
+pub fn check_options(expected: &Value, opts: &Options) -> Result<(), String> {
+    let Some(recorded) = expected.get("options").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    let mut different = Vec::new();
+    let mut arguments = Vec::new();
+    for (name, setting) in opts.settings() {
+        let Some(Ok(before)) = recorded.get(name).map(Setting::deserialize) else {
+            continue;
+        };
+        if before != *setting {
+            different.push(format!("option {name:?} is {setting}, not {before}"));
+            arguments.push(before.argument(name).replacen('=', " ", 1));
+        }
+    }
+    if different.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "frozen build: {}. Repeat the build of the report with {}",
+        different.join(", "),
+        arguments.join(" ")
+    ))
 }
 
 pub fn check(
@@ -408,6 +437,9 @@ pub fn snapshot(
     });
     if let Some(name) = &opts.environment {
         report["environment"] = json!(name);
+    }
+    if !opts.settings().is_empty() {
+        report["options"] = json!(opts.settings());
     }
     let responses = project.response_files(opts, targets.iter().copied());
     if !responses.is_empty() {

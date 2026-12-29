@@ -1,7 +1,11 @@
 //! Development metadata shared by the native installer and the CMake export.
 
 use easypp_build::project::{Library, Project, private_header};
-use easypp_core::{layout::is_hidden, source::has_header_extension};
+use easypp_core::{
+    layout::is_hidden,
+    macro_names::{MacroNames, Words},
+    source::has_header_extension,
+};
 use easypp_deps::{soap, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -126,6 +130,49 @@ pub(crate) fn headers<T>(
         }
     }
     Ok(headers)
+}
+
+/// The option macros that users of each library have to define, because the
+/// installed headers depend on them. Without them a type could have another
+/// size than in the library.
+pub(crate) fn option_definitions(
+    project: &Project,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let macros = &project.variant.macros;
+    let mut definitions = BTreeMap::new();
+    if macros.is_empty() {
+        return Ok(definitions);
+    }
+    let names = MacroNames::new(macros.keys());
+    let packages = libraries(project);
+    let mut words = BTreeMap::<&str, Words>::new();
+    let order = project.lib_order.iter().map(String::as_str);
+    for name in order.filter(|name| packages.contains(name)) {
+        let lib = &project.libs[name];
+        let headers = headers(project, lib, |path| Ok(path.to_owned()), std::iter::empty())?;
+        let modules = lib.build.sources.iter();
+        let modules = modules.filter(|source| project.modules.provides(source));
+        let mut own = Words::default();
+        for path in headers.values().chain(modules) {
+            let path = project.root.join(path);
+            let text =
+                fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            own.extend(&names.words(&text));
+        }
+        for dep in lib.public_libs() {
+            if let Some(found) = words.get(dep.as_str()) {
+                own.extend(found);
+            }
+        }
+        let defined: Vec<_> = (names.named(&own))
+            .filter_map(|name| Some(format!("{name}={}", macros[name].as_ref()?)))
+            .collect();
+        if !defined.is_empty() {
+            definitions.insert(name.to_owned(), defined);
+        }
+        words.insert(name, own);
+    }
+    Ok(definitions)
 }
 
 /// Package trees must report unreadable entries and never follow symlinks.
@@ -478,7 +525,20 @@ pub(crate) fn link_dependencies<'a>(
     links
 }
 
-pub(crate) fn target_options(out: &mut String, target: &str, lib: &Library, shared: bool) {
+pub(crate) fn target_options(
+    out: &mut String,
+    target: &str,
+    lib: &Library,
+    definitions: &[String],
+    shared: bool,
+) {
+    if !definitions.is_empty() {
+        let _ = writeln!(
+            out,
+            "target_compile_definitions({target} INTERFACE {})",
+            definitions.join(" ")
+        );
+    }
     if shared && lib.build.codegen.has_resources() {
         let _ = writeln!(
             out,
@@ -497,6 +557,7 @@ pub(crate) fn target_options(out: &mut String, target: &str, lib: &Library, shar
 pub(crate) fn pkg_config(
     project: &Project,
     lib: &Library,
+    definitions: &[String],
     dirs: &str,
     library: Option<&str>,
     sanitizer: &str,
@@ -510,6 +571,11 @@ pub(crate) fn pkg_config(
     let mut libs = Vec::new();
     let mut cflags = include_dirs(lib, "-I${includedir}");
     cflags.extend(lib.abi_flags.iter().cloned());
+    cflags.extend(
+        definitions
+            .iter()
+            .map(|definition| format!("-D{definition}")),
+    );
     if let Some(library) = library {
         libs.extend(["-L${libdir}".to_string(), library.to_owned()]);
         if !sanitizer.is_empty() {

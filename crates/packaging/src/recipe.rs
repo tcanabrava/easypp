@@ -44,7 +44,8 @@ pub fn write(
             Recipe::EasyBuild => {
                 let dir = output_dir.join("easybuild");
                 let recipe = easyconfig(project, &name, version, &requirements, &archive)?;
-                put(&dir.join(format!("{base}.tar.gz")), &archive.bytes)?;
+                let archive_name = format!("{base}{}.tar.gz", project.variant.suffix());
+                put(&dir.join(archive_name), &archive.bytes)?;
                 put(&dir.join(recipe.file), recipe.text.as_bytes())?;
                 recipe.missing.report("EasyBuild");
             }
@@ -609,28 +610,42 @@ fn easyconfig(
         build.extend(build_tool("pkgconf", &roots, &loaded));
     }
 
+    // Sites can install several variants, so EasyBuild names them differently.
+    let suffix = project.variant.suffix();
+    let (variant, sources) = if suffix.is_empty() {
+        (String::new(), "SOURCE_TAR_GZ".into())
+    } else {
+        (
+            format!("versionsuffix = {}\n", python(&suffix)),
+            python(&format!("{name}-{version}{suffix}.tar.gz")),
+        )
+    };
+    let description = match project.variant.options().as_str() {
+        "" => format!("{name} {version}"),
+        options => format!("{name} {version} with the options {options}"),
+    };
     let (file, toolchain_text) = match &toolchain {
         Some((tc, tc_version)) => (
-            format!("{name}-{version}-{tc}-{tc_version}.eb"),
+            format!("{name}-{version}-{tc}-{tc_version}{suffix}.eb"),
             format!(
                 "{{'name': {}, 'version': {}}}",
                 python(tc),
                 python(tc_version)
             ),
         ),
-        None => (format!("{name}-{version}.eb"), "SYSTEM".into()),
+        None => (format!("{name}-{version}{suffix}.eb"), "SYSTEM".into()),
     };
     let mut text = format!(
         "# Written by `easypp package --format easybuild`.\n\
          easyblock = 'CMakeMake'\n\n\
-         name = {}\nversion = {}\n\n\
+         name = {}\nversion = {}\n{variant}\n\
          # Describe the project before you publish this recipe.\n\
          homepage = ''\ndescription = {}\n\n\
          toolchain = {toolchain_text}\n\n\
-         sources = [SOURCE_TAR_GZ]\nchecksums = [{}]\n\n",
+         sources = [{sources}]\nchecksums = [{}]\n\n",
         python(name),
         python(version),
-        python(&format!("{name} {version}")),
+        python(&description),
         python(&archive.sha256),
     );
     if !project.modules.is_empty() {
@@ -784,11 +799,15 @@ fn spack_package(
          from spack_repo.builtin.build_systems.cmake import CMakePackage\n\n\
          from spack.package import *\n\n\n\
          class {}(CMakePackage):\n    \
-         \"\"\"{name} {version}\"\"\"\n\n    \
+         \"\"\"{name} {version}{}\"\"\"\n\n    \
          # Replace this with the address of a release before you publish the recipe.\n    \
          url = (Path(__file__).parent / {}).as_uri()\n\n    \
          version({}, sha256={})\n\n",
         spack_class(name),
+        match project.variant.options().as_str() {
+            "" => String::new(),
+            options => format!(" with the options {options}"),
+        },
         python(&format!("{name}-{version}.tar.gz")),
         python(version),
         python(&archive.sha256),

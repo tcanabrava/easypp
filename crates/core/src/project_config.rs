@@ -15,7 +15,8 @@ mod sources;
 mod unused;
 mod usage;
 pub use options::{
-    Description, Origin, SAVED_FILE, Selected, Setting, describe, save, select_for, unknown_option,
+    Description, Origin, SAVED_FILE, Selected, Setting, Variant, describe, save, select_for,
+    unknown_option,
 };
 pub use sources::{Sources, read_with_libraries};
 pub use unused::{GeneratedFiles, KeptByTests, SwitchedOff};

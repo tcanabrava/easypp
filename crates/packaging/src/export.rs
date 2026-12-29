@@ -324,6 +324,8 @@ struct TargetNames<'a> {
     programs: BTreeMap<&'a Path, String>,
     build: BTreeMap<&'a str, String>,
     qml_interfaces: BTreeMap<&'a str, String>,
+    /// Option macros that the headers of each library depend on.
+    definitions: BTreeMap<String, Vec<String>>,
     foreign_metatypes: BTreeSet<&'a str>,
     generator_prefix: String,
     bison_prefix: String,
@@ -331,6 +333,10 @@ struct TargetNames<'a> {
 }
 
 impl TargetNames<'_> {
+    fn definitions(&self, library: &str) -> &[String] {
+        self.definitions.get(library).map_or(&[], Vec::as_slice)
+    }
+
     fn link(&self, library: &str) -> &str {
         self.qml_interfaces
             .get(library)
@@ -402,6 +408,7 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
             .map(|(&name, target)| (name, format!("{qml_prefix}{target}")))
             .collect(),
         build: lib_target,
+        definitions: package::option_definitions(project)?,
         foreign_metatypes: project.qml_dependencies(),
         bison_prefix,
         shared,
@@ -420,6 +427,10 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
     }
     let mut out = GENERATED.to_string();
     let w = &mut out;
+    let options = project.variant.options();
+    if !options.is_empty() {
+        let _ = writeln!(w, "# With the project options {options}.\n");
+    }
     let standard_modules = project.modules.standard_sources().next().is_some();
     let version = if standard_modules {
         "4.5"
@@ -609,6 +620,7 @@ endif()
             let pc = package::pkg_config(
                 project,
                 lib,
+                names.definitions(name),
                 "prefix=${pcfiledir}/@EASYPP_PC_PREFIX@\nlibdir=${pcfiledir}/..\nincludedir=${pcfiledir}/@EASYPP_PC_INCLUDE@",
                 compiled.then_some("@EASYPP_PC_LIBRARY@"),
                 if compiled { &pkg_config_sanitizers } else { "" },
@@ -1523,7 +1535,7 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &TargetNames
         w,
         "target_include_directories({target} {system}{scope} {include_dir})"
     );
-    package::target_options(w, target, lib, shared);
+    package::target_options(w, target, lib, names.definitions(&lib.name), shared);
     link_dependencies(
         w,
         target,

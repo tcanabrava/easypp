@@ -374,6 +374,7 @@ fn install_libraries(
         config,
         "get_filename_component(_easypp_prefix \"${{CMAKE_CURRENT_LIST_DIR}}/../../..\" ABSOLUTE)"
     );
+    let definitions = package::option_definitions(project)?;
     for name in project
         .lib_order
         .iter()
@@ -381,6 +382,7 @@ fn install_libraries(
         .filter(|name| packages.contains(name))
     {
         let lib = &project.libs[name];
+        let definitions = definitions.get(name).map_or(&[][..], Vec::as_slice);
         let path = plan.library_artifact(name);
         let import = plan.import_library(name);
         if let Some(import) = &import {
@@ -402,7 +404,7 @@ fn install_libraries(
             None
         };
         let include = Path::new("include").join(package::header_dir(lib));
-        let (has_headers, modules) = install_headers(project, opts, lib, &include, files)?;
+        let headers = install_headers(project, opts, lib, &include, files)?;
         let sanitizer = if artifact.is_some() && opts.sanitizers() {
             builder::native_sanitizer_flags(project.cuda.is_some())[0]
         } else {
@@ -419,6 +421,7 @@ fn install_libraries(
         let pc = package::pkg_config(
             project,
             lib,
+            definitions,
             "prefix=${pcfiledir}/../..\nlibdir=${prefix}/lib\nincludedir=${prefix}/include",
             artifact.is_some().then_some(link.as_str()),
             sanitizer,
@@ -428,11 +431,11 @@ fn install_libraries(
         config.push_str(&installed_target(
             &namespace,
             lib,
+            definitions,
             artifact,
             opts,
-            has_headers,
             &include,
-            &modules,
+            headers,
         ));
         if !sanitizer.is_empty() {
             let _ = writeln!(
@@ -487,11 +490,11 @@ fn install_headers(
 fn installed_target(
     namespace: &str,
     lib: &Library,
+    definitions: &[String],
     artifact: Option<(&str, &str, Option<&Path>)>,
     opts: &Options,
-    has_headers: bool,
     include: &Path,
-    modules: &[PathBuf],
+    (has_headers, modules): (bool, Vec<PathBuf>),
 ) -> String {
     let target = format!("{namespace}::{}", lib.name);
     let mut out = String::new();
@@ -532,7 +535,7 @@ fn installed_target(
             );
         }
     }
-    package::target_options(&mut out, &target, lib, opts.shared);
+    package::target_options(&mut out, &target, lib, definitions, opts.shared);
     let deps = package::link_dependencies(
         &mut out,
         &target,

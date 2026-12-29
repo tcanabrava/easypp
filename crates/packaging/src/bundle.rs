@@ -60,6 +60,8 @@ pub fn run(
     let arch = target.map_or(std::env::consts::ARCH, Target::arch);
     // Packages for several targets can share a directory.
     let suffix = target.map_or(String::new(), |target| format!("-{}", target.triple));
+    // So can packages with different options.
+    let variant = project.variant.suffix();
     let mut done = Vec::new();
     for &format in formats {
         if done.contains(&format) {
@@ -67,8 +69,12 @@ pub fn run(
         }
         done.push(format);
         let file = match format {
-            Format::Deb => format!("{}_{version}_{}.deb", debian_name(&name), debian_arch(arch)),
-            _ => format!("{name}-{version}{suffix}.{}", format.extension()),
+            Format::Deb => format!(
+                "{}_{version}_{}{variant}.deb",
+                debian_name(&name),
+                debian_arch(arch)
+            ),
+            _ => format!("{name}-{version}{variant}{suffix}.{}", format.extension()),
         };
         let output = output_dir.join(file);
         let error = |e: io::Error| format!("cannot write {}: {e}", output.display());
@@ -76,7 +82,10 @@ pub fn run(
         match format {
             Format::TarZst => tar_zst(&mut out, &entries).map_err(error)?,
             Format::Zip => zip(&mut out, &entries).map_err(error)?,
-            Format::Deb => deb(&mut out, &entries, &name, version, arch).map_err(error)?,
+            Format::Deb => {
+                let options = project.variant.options();
+                deb(&mut out, &entries, &name, version, arch, &options).map_err(error)?
+            }
         }
         drop(out);
         let checksum = File::open(&output)
@@ -197,6 +206,7 @@ fn deb(
     name: &str,
     version: &str,
     arch: &str,
+    options: &str,
 ) -> io::Result<()> {
     let size: u64 = entries
         .iter()
@@ -204,8 +214,13 @@ fn deb(
         .filter(|meta| meta.is_file())
         .map(|meta| meta.len())
         .sum();
+    // More lines of a description start with a space.
+    let options = match options {
+        "" => String::new(),
+        options => format!(" Built with the options {options}.\n"),
+    };
     let control = format!(
-        "Package: {}\nVersion: {version}\nArchitecture: {}\nMaintainer: {name} <{}@localhost>\nInstalled-Size: {}\nDescription: {name} packaged by easypp\n",
+        "Package: {}\nVersion: {version}\nArchitecture: {}\nMaintainer: {name} <{}@localhost>\nInstalled-Size: {}\nDescription: {name} packaged by easypp\n{options}",
         debian_name(name),
         debian_arch(arch),
         debian_name(name),

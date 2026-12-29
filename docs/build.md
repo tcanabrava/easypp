@@ -795,7 +795,9 @@ unit are always compiled again.
 
 `easypp options` also warns about names that do not match: an option that no file uses,
 and a macro such as `WITH_SOUND` that the code tests but no option defines. It does not
-look inside comments, strings or `src/thirdparty` for the latter.
+look inside comments, strings or `src/thirdparty` for the latter. In a project with
+`easypp/generate.py` it does not report unused options, because the script can write code
+that uses them.
 
 A table adds a description, or the macro that an existing project already uses:
 
@@ -839,7 +841,21 @@ such a source, easypp builds every library that the source could use.
 `paths` as used.
 
 Do not set the macro of an option in `[[compile]]`, `CPPFLAGS`, `CFLAGS` or `CXXFLAGS`
-too. easypp stops with an error if you do. Only the `easypp.conf` at the project root can declare options.
+too. easypp stops with an error if you do. The same holds for a package that defines the
+macro with another value. Only the `easypp.conf` at the project root can declare options.
+
+`easypp install`, `easypp export-cmake` and `easypp package` use the selected options.
+A program that uses an [installed library](#installed-libraries) must see the same macros
+in its headers, so easypp adds them to the pkg-config and CMake files. The program then
+sees them in all of its own code too. Give an option that your public headers test a name
+that no other project has:
+
+```toml
+[options]
+ssl = { define = "IMAGEKIT_WITH_SSL" }
+```
+
+Macros that only the source files of a library test are not passed on.
 
 ### Environment files
 
@@ -1128,6 +1144,10 @@ In a prepared environment, put the intended pkg-config installation first in
 For an isolated SDK, set `PKG_CONFIG_LIBDIR` to its metadata directories and
 clear inherited `PKG_CONFIG_PATH` entries. Verify the selected provider with
 `easypp info --explain` before recording the reference build.
+
+The report records the values of [project options](#project-options), including saved
+ones. If they differ, a frozen build names each option and the arguments that repeat the
+recorded build, such as `--with ssl`.
 
 For grading, record the environment used to build the tests separately. This
 captures test-only dependencies, the selected test executables, the arguments
@@ -1762,6 +1782,11 @@ staging directory and writes a `.tar.zst` archive with a `.sha256` file under
 `build/packages`. Use `--format deb` or `--format zip` for the other formats,
 and `--prefix` to replace the default `/usr`. With `--target`, the names of
 `.tar.zst` and `.zip` files include the target triple.
+
+[Project options](#project-options) that differ from their defaults become part of the file
+name, as in `imagekit-1.2.3-ssl-ui-gtk.zip`, so you can keep several variants in one
+directory. A `.deb` also lists them in its description. All variants of a `.deb` have the
+same package name, so installing one replaces the other.
 
 Use `--format easybuild` or `--format spack` to write a
 [recipe for a cluster](hpc.md#recipes-for-easybuild-and-spack) with a source

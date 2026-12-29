@@ -657,6 +657,18 @@ name and, for EasyBuild, the exact version and toolchain.
 - A library from anywhere else, such as `/usr`, becomes a comment in the
   recipe and a warning in the terminal. Add its package before you install.
 
+A recipe builds the project with the
+[project options](build.md#project-options) that you select when you write it:
+
+```sh
+easypp package --format easybuild --with ssl
+```
+
+The EasyBuild recipe gets a `versionsuffix` such as `-ssl`, so a site can install several
+variants side by side. A Spack recipe names the options in its description but keeps the
+same package name, and replaces the recipe of another variant. Use `--output-dir` to keep
+both.
+
 Fill in the description and homepage before you publish a recipe. A Spack
 recipe reads the archive from its own folder until you replace `url` with the
 address of a release. The recipes need Spack 1.0 or newer. We installed the

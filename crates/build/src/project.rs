@@ -275,6 +275,7 @@ pub struct Project {
     exclude: Vec<project_config::SourcePattern>,
     /// What the selected options leave out, for messages.
     pub skipped: Vec<String>,
+    pub variant: project_config::Variant,
     pub libs: BTreeMap<String, Library>,
     /// Library names with dependencies before dependents (build order).
     pub lib_order: Vec<String>,
@@ -581,6 +582,7 @@ fn discover(
             exclude: configuration.exclude,
             version: configuration.version,
             skipped,
+            variant: opts.selected().variant(),
             ..Project::default()
         });
     };
@@ -869,6 +871,12 @@ fn discover(
         discovery.prepare_flags(build, &target.entry, None, &abi, metatypes);
     }
 
+    for build in (libs.values().map(|lib| &lib.build))
+        .chain(bins.iter().chain(&tests).map(|target| &target.build))
+    {
+        check_option_macros(opts, &system, build)?;
+    }
+
     let cuda = uses_cuda
         .then(|| {
             if !cfg!(target_os = "linux") {
@@ -894,6 +902,7 @@ fn discover(
         root: root.to_path_buf(),
         version: configuration.version,
         skipped,
+        variant: opts.selected().variant(),
         compile: configuration.compile,
         exclude: configuration.exclude,
         libs,
@@ -1211,6 +1220,38 @@ pub fn debug_target(
 
 pub fn test_names(root: &Path, opts: &Options, filter: &NameFilter) -> Result<Vec<String>, String> {
     preview_names(root, opts, Kind::Test, filter).map(|(names, _)| names)
+}
+
+/// A package can define the macro of an option, most likely because easypp
+/// built it with an option of the same name. The code would then see another
+/// value than the one that is selected.
+fn check_option_macros(opts: &Options, system: &System, build: &BuildInputs) -> Result<(), String> {
+    let options = &opts.known().options;
+    if options.is_empty() {
+        return Ok(());
+    }
+    for dep in &build.compile_system {
+        let flags = system.compile_flags(&BTreeSet::from([dep.clone()]));
+        let flags = toolchain::expanded_compile_flags(&flags);
+        for (kind, definition) in toolchain::compile_args(&flags) {
+            let (name, value) = definition.split_once('=').unwrap_or((definition, "1"));
+            if kind == toolchain::Flag::Define
+                && let Some(selected) = options.get(name)
+                && selected.as_deref() != Some(value)
+            {
+                let state = match selected {
+                    Some(value) => format!("defines it as {value}"),
+                    None => "leaves it undefined".into(),
+                };
+                return Err(format!(
+                    "{} defines {name}={value}, but an option in {} has the same macro and {state}. Give the option another macro with define, or select the value of the package",
+                    dep.label(),
+                    project_config::FILE
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A static-only .pc must work with plain --libs. Requires.private would
