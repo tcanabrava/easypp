@@ -23,29 +23,32 @@ The EasyPP proposals below can use isolated fixtures.
 
 ## 2. Run external tools in the resolved environment
 
-- [ ] Consider `easypp exec -- cmake ...`. Reuse the selected environment,
-  pinned modules, EasyBuild prefix and package views from dependency preparation.
-  Allow this before generated headers exist. Pass arguments directly to the
-  child process and propagate its exit status.
-- [ ] Verify configure, build and install see the same MPI wrappers and
-  pkg-config paths as the later C++ build. Cover `--no-provision`, failed
-  module loads and an unchanged parent shell.
-
-`easypp deps install` prepares modules for its own process. INQ currently
-reads the same module list again for the shell that starts CMake. See
-`src/main.rs` and `crates/hpc/src/hpc.rs`.
+- [x] Add [`easypp exec -- cmake ...`](docs/hpc.md#hpc-module-environments).
+  Prepare dependencies and replay pinned or saved modules before generated
+  headers exist. The CLI tests cover package paths, the EasyBuild prefix,
+  `--no-provision`, failed module loads, literal arguments and exit status.
+- [x] Check configure, build and install locally with a simulated Lmod module
+  and real `mpifort`. The C++ program used the installed Fortran library
+  and a transitive pkg-config dependency from the module. The parent shell
+  kept its original environment.
+- [x] Run CMake's `pkg_check_modules` via `easypp exec` in a scratch copy of
+  INQ. With only `pkg_config_prefix` configured for package lookup, CMake
+  found the existing `inq-fortran.pc` and its Open MPI and FFTW dependencies.
+- [ ] Verify the `ulhpc` profile on Aion and Iris before replacing INQ's
+  separate shell module setup. Keep the `EASYBUILD_ROBOT_PATHS` and
+  `EASYBUILD_PREFIX` assignments when testing without the activation script.
 
 ## 3. Track project-local EasyBuild recipes during replay
 
-- [ ] Check whether changing a local recipe under the same filename leaves
-  a stale selection in `easypp.lock`. Cover local and site recipes together.
-  Keep the existing checks for the exact module in the EasyBuild plan.
-
-Local and site recipes already work together through `EASYBUILD_ROBOT_PATHS`.
-INQ used local Catch2 and spglib recipes and the site spdlog recipe on both
-clusters. Frozen reports check installed recipes. The discovery key in
-`crates/hpc/src/config.rs` covers configured names, the package manifest
-and the project's pkg-config prefix and metadata.
+- [x] Reproduced stale replay after a same-size edit to a local recipe.
+  [Replay](docs/hpc.md#hpc-module-environments) now checks the contents of
+  configured and discovered recipes in the project root and directly inside
+  project-local `EASYBUILD_ROBOT_PATHS` directories. The lockfile format and
+  EasyBuild's exact module check are unchanged.
+- [x] Tested copies of INQ's `ulhpc` profile and local Catch2 and spglib
+  recipes with the site spdlog pin and simulated Lmod. Editing either local
+  recipe invalidated the saved selection. An unrelated edit and moving the
+  project preserved it. Already installed modules can still be reused.
 
 ## 4. Handle derived CUDA guards in external headers
 
@@ -100,6 +103,12 @@ clients with dependencies in `src/thirdparty`.
 
 ## 6. Select CUDA compilation for existing C++ files
 
+- [x] Verify the compiler invocation separately. In a copy of
+  `tests/fixtures/cuda`, renamed both library sources to `.cpp` and ran
+  NVCC 13.5 via `easypp exec` with `-x cu`, relocatable device code,
+  extended lambdas and relaxed constexpr. The host driver compiled the
+  program, NVCC linked it and the executable reported CUDA runtime 13050.
+  This smoke test did not launch a GPU kernel.
 - [ ] In **EasyPP**, let an option select CUDA for a set of `.cpp` files.
   Keep the CPU driver when the option is off. Apply the selection to
   dependency scanning, compilation, device linking, build reports and cache
