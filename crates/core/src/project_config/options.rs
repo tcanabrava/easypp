@@ -2,12 +2,18 @@
 
 use super::{CompileRule, Configuration, FILE, SourcePattern, SwitchedOff};
 use crate::cond::Known;
+use crate::generated;
 use crate::toolchain::{self, Flag};
 use glob::Pattern;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use toml::Value;
+
+/// The saved choices of one environment, in its build folder.
+pub const SAVED_FILE: &str = "options.toml";
 
 /// What a switch or one of several choices defines when it is selected.
 #[derive(Clone, Debug, PartialEq)]
@@ -106,15 +112,112 @@ impl Effect {
 #[derive(Debug)]
 struct Declared {
     name: String,
+    about: Option<String>,
     kind: Kind,
 }
 
-/// What a generator script sees of an option.
-#[derive(Clone, Debug, Hash, PartialEq, Serialize)]
+impl Declared {
+    fn default(&self) -> Setting {
+        match &self.kind {
+            Kind::Switch { on, .. } => Setting::Switch(*on),
+            Kind::Choice { names, default } => Setting::Choice(names[*default].0.clone()),
+        }
+    }
+
+    fn allows(&self, setting: &Setting) -> bool {
+        match (&self.kind, setting) {
+            (Kind::Switch { .. }, Setting::Switch(_)) => true,
+            (Kind::Choice { names, .. }, Setting::Choice(choice)) => {
+                names.iter().any(|(name, _)| name == choice)
+            }
+            _ => false,
+        }
+    }
+
+    /// The values that `easypp options NAME VALUE` accepts.
+    fn values(&self) -> String {
+        match &self.kind {
+            Kind::Switch { .. } => "on, off or default".into(),
+            Kind::Choice { names, .. } => {
+                let names: Vec<_> = names.iter().map(|(name, _)| name.as_str()).collect();
+                format!("{} or default", names.join(", "))
+            }
+        }
+    }
+}
+
+/// The value of an option.
+#[derive(Clone, Debug, Deserialize, Hash, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Setting {
     Switch(bool),
     Choice(String),
+}
+
+impl Setting {
+    /// Selects the value for one command.
+    pub fn argument(&self, option: &str) -> String {
+        match self {
+            Self::Switch(true) => format!("--with={option}"),
+            Self::Switch(false) => format!("--without={option}"),
+            Self::Choice(choice) => format!("--with={option}={choice}"),
+        }
+    }
+
+    /// The option with its value, for messages.
+    fn describe(&self, option: &str) -> String {
+        match self {
+            Self::Switch(true) => option.into(),
+            Self::Switch(false) => format!("{option} off"),
+            Self::Choice(choice) => format!("{option}={choice}"),
+        }
+    }
+}
+
+impl fmt::Display for Setting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Switch(true) => "on",
+            Self::Switch(false) => "off",
+            Self::Choice(choice) => choice,
+        })
+    }
+}
+
+/// The choices that `easypp options NAME VALUE` remembers.
+pub type Saved = BTreeMap<String, Setting>;
+
+/// Why an option has its value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Origin {
+    Default,
+    Saved,
+    CommandLine,
+}
+
+/// One option, for `easypp options`.
+#[derive(Debug)]
+pub struct Description {
+    pub name: String,
+    pub about: Option<String>,
+    pub setting: Setting,
+    pub origin: Origin,
+    pub default: Setting,
+    /// Every value of a choice, or both values of a switch.
+    pub values: Vec<Setting>,
+    /// The macro of each value that defines one, as `NAME=VALUE`.
+    pub defines: Vec<(Setting, String)>,
+    /// The folders and files that exist only with a value.
+    pub paths: Vec<(Setting, String)>,
+}
+
+impl Description {
+    /// The names of the macros, whatever the value is.
+    pub fn macros(&self) -> impl Iterator<Item = &str> {
+        self.defines
+            .iter()
+            .map(|(_, define)| define.split('=').next().unwrap_or(define))
+    }
 }
 
 /// The state of every declared option in one build.
@@ -123,10 +226,15 @@ pub struct Selected {
     /// Each macro of the options, with its value if it is defined.
     pub macros: BTreeMap<String, Option<String>>,
     pub settings: BTreeMap<String, Setting>,
+    origins: BTreeMap<String, Origin>,
     /// The words that the macros stand for with any selection.
     pub words: BTreeSet<String>,
     /// The options that differ from their defaults, for messages.
     pub changed: Vec<String>,
+    /// Selects the same values in a copy of the project.
+    pub arguments: Vec<String>,
+    /// Why saved values are not used, for messages.
+    pub outdated: Vec<String>,
     /// The files of everything that is not selected.
     pub off: Vec<SwitchedOff>,
 }
@@ -197,6 +305,11 @@ fn choices(option: &str, value: &Value) -> Result<Vec<(String, Effect)>, String>
                 "invalid choice {name:?}, use letters, digits, - and _"
             ));
         }
+        if name == "default" {
+            return Err(
+                "a choice cannot be named \"default\", which stands for the default choice".into(),
+            );
+        }
         if !seen.insert(name) {
             return Err(format!("{name:?} is listed twice"));
         }
@@ -212,6 +325,7 @@ fn declare(name: &str, value: &Value) -> Result<Declared, String> {
         return Err("use letters, digits, - and _ in the name".into());
     }
     let switch = |on, effect| Kind::Switch { on, effect };
+    let mut about = None;
     let kind = match value {
         Value::Boolean(on) => switch(*on, Effect::parse(None, name)?),
         Value::Array(_) => Kind::Choice {
@@ -226,9 +340,10 @@ fn declare(name: &str, value: &Value) -> Result<Declared, String> {
                     KEYS.join(", ")
                 ));
             }
-            if let Some(about) = table.get("about") {
-                string(about, "about")?;
-            }
+            about = table
+                .get("about")
+                .map(|text| string(text, "about"))
+                .transpose()?;
             let default = table.get("default");
             match table.get("choices") {
                 Some(list) => {
@@ -279,6 +394,7 @@ fn declare(name: &str, value: &Value) -> Result<Declared, String> {
     };
     Ok(Declared {
         name: name.into(),
+        about,
         kind,
     })
 }
@@ -341,9 +457,47 @@ fn usage(name: &str, choices: &[(String, Effect)]) -> String {
     choices.join(" or ")
 }
 
-/// Applies `--with` and `--without` to the defaults of a project.
+fn unknown(declared: &[Declared], name: &str) -> String {
+    let names: Vec<_> = declared.iter().map(|option| option.name.as_str()).collect();
+    if names.is_empty() {
+        format!("there is no option {name:?}, because {FILE} has no [options]")
+    } else {
+        format!(
+            "there is no option {name:?}. This project has: {}",
+            names.join(", ")
+        )
+    }
+}
+
+/// The value that `--with` or `--without` asks for.
+fn requested(option: &Declared, value: Option<&str>, on: bool) -> Result<Setting, String> {
+    let name = &option.name;
+    match (&option.kind, value) {
+        (Kind::Switch { .. }, None) => Ok(Setting::Switch(on)),
+        (Kind::Switch { .. }, Some(_)) => Err(format!(
+            "option {name:?} is a switch. Use --with {name} or --without {name}"
+        )),
+        (Kind::Choice { names, .. }, Some(value)) if on => {
+            let setting = Setting::Choice(value.into());
+            if !option.allows(&setting) {
+                return Err(format!(
+                    "option {name:?} has no choice {value:?}. Use {}",
+                    usage(name, names)
+                ));
+            }
+            Ok(setting)
+        }
+        (Kind::Choice { names, .. }, _) => Err(format!(
+            "option {name:?} needs one of its choices. Use {}",
+            usage(name, names)
+        )),
+    }
+}
+
+/// The command line wins over a saved choice, which wins over the default.
 pub fn select(
     options: &toml::Table,
+    saved: &Saved,
     with: &[String],
     without: &[String],
 ) -> Result<Selected, String> {
@@ -357,15 +511,7 @@ pub fn select(
                 (name, Some(value))
             });
         if !declared.iter().any(|option| option.name == name) {
-            let names: Vec<_> = declared.iter().map(|option| option.name.as_str()).collect();
-            return Err(if names.is_empty() {
-                format!("there is no option {name:?}, because {FILE} has no [options]")
-            } else {
-                format!(
-                    "there is no option {name:?}. This project has: {}",
-                    names.join(", ")
-                )
-            });
+            return Err(unknown(&declared, name));
         }
         if let Some(before) = requests.insert(name, (value, on))
             && before != (value, on)
@@ -374,78 +520,182 @@ pub fn select(
         }
     }
     let mut selected = Selected::default();
-    for Declared { name, kind } in &declared {
-        let request = requests.get(name.as_str());
-        match kind {
-            Kind::Switch { on, effect } => {
+    for option in &declared {
+        let name = &option.name;
+        let default = option.default();
+        let (setting, origin) = if let Some((value, on)) = requests.get(name.as_str()) {
+            (requested(option, *value, *on)?, Origin::CommandLine)
+        } else if let Some(setting) = saved.get(name) {
+            if option.allows(setting) {
+                (setting.clone(), Origin::Saved)
+            } else {
+                selected.outdated.push(format!(
+                    "the saved value {setting} of option {name:?} no longer exists, so {default} is used. Change it with `easypp options {name} VALUE`, where VALUE is {}",
+                    option.values()
+                ));
+                (default.clone(), Origin::Default)
+            }
+        } else {
+            (default.clone(), Origin::Default)
+        };
+        if setting != default {
+            let note = if origin == Origin::Saved {
+                " (saved)"
+            } else {
+                ""
+            };
+            let described = setting.describe(name);
+            selected.changed.push(format!("{described}{note}"));
+            selected.arguments.push(setting.argument(name));
+        }
+        match &option.kind {
+            Kind::Switch { effect, .. } => {
                 let define = &effect.define;
-                let state = match request {
-                    None => *on,
-                    Some((None, state)) => *state,
-                    Some((Some(_), _)) => {
-                        return Err(format!(
-                            "option {name:?} is a switch. Use --with {name} or --without {name}"
-                        ));
-                    }
-                };
-                if state != *on {
-                    let state = if state { "" } else { " off" };
-                    selected.changed.push(format!("{name}{state}"));
-                }
+                let state = setting == Setting::Switch(true);
                 if !state {
                     selected.leave_out(name.clone(), effect);
                 }
-                selected
-                    .settings
-                    .insert(name.clone(), Setting::Switch(state));
                 selected.words.insert(define.value.clone());
                 let value = (state != define.inverted).then(|| define.value.clone());
                 selected.macros.insert(define.name.clone(), value);
             }
-            Kind::Choice { names, default } => {
-                let index = match request {
-                    None => *default,
-                    Some((Some(value), true)) => names
-                        .iter()
-                        .position(|(choice, _)| choice == value)
-                        .ok_or_else(|| {
-                            format!(
-                                "option {name:?} has no choice {value:?}. Use {}",
-                                usage(name, names)
-                            )
-                        })?,
-                    Some(_) => {
-                        return Err(format!(
-                            "option {name:?} needs one of its choices. Use {}",
-                            usage(name, names)
-                        ));
-                    }
-                };
-                let (choice, chosen) = &names[index];
-                selected
-                    .settings
-                    .insert(name.clone(), Setting::Choice(choice.clone()));
-                selected
-                    .words
-                    .extend(names.iter().map(|(_, effect)| effect.define.value.clone()));
-                if index != *default {
-                    selected.changed.push(format!("{name}={choice}"));
-                }
-                for (position, (choice, effect)) in names.iter().enumerate() {
-                    selected
-                        .macros
-                        .entry(effect.define.name.clone())
-                        .or_default();
-                    if position != index {
+            Kind::Choice { names, .. } => {
+                let mut chosen = None;
+                for (choice, effect) in names {
+                    let define = &effect.define;
+                    selected.words.insert(define.value.clone());
+                    selected.macros.entry(define.name.clone()).or_default();
+                    if setting == Setting::Choice(choice.clone()) {
+                        chosen = Some(define);
+                    } else {
                         selected.leave_out(format!("{name}={choice}"), effect);
                     }
                 }
-                let define = chosen.define.clone();
-                selected.macros.insert(define.name, Some(define.value));
+                let define = chosen.expect("a value that the option allows");
+                selected
+                    .macros
+                    .insert(define.name.clone(), Some(define.value.clone()));
             }
         }
+        selected.settings.insert(name.clone(), setting);
+        selected.origins.insert(name.clone(), origin);
     }
     Ok(selected)
+}
+
+/// Reads the choices that are saved in a build folder.
+pub fn read_saved(directory: &Path) -> Result<Saved, String> {
+    let path = directory.join(SAVED_FILE);
+    let text = match generated::read_text(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Saved::new()),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    // Never build with other options than the ones that were saved.
+    toml::from_str(&text).map_err(|error| {
+        format!(
+            "{} is damaged: {}\nRemove the file and select the options again.",
+            path.display(),
+            error.message()
+        )
+    })
+}
+
+/// Remembers a value, or forgets the saved one if it is the default. Returns
+/// the value that is now used.
+pub fn save(root: &Path, directory: &Path, name: &str, value: &str) -> Result<Setting, String> {
+    let declared = declarations(&super::read(root)?.options)?;
+    let mut saved = read_saved(directory)?;
+    let setting = match declared.iter().find(|option| option.name == name) {
+        Some(option) => {
+            let setting = match (&option.kind, value) {
+                (_, "default") => option.default(),
+                (Kind::Switch { .. }, "on") => Setting::Switch(true),
+                (Kind::Switch { .. }, "off") => Setting::Switch(false),
+                _ => Setting::Choice(value.into()),
+            };
+            if !option.allows(&setting) {
+                return Err(format!(
+                    "option {name:?} cannot be {value:?}. Use {}",
+                    option.values()
+                ));
+            }
+            if setting == option.default() {
+                saved.remove(name);
+            } else {
+                saved.insert(name.into(), setting.clone());
+            }
+            setting
+        }
+        None => return Err(unknown(&declared, name)),
+    };
+    // Options that another branch declares keep their values.
+    let path = directory.join(SAVED_FILE);
+    let result = if saved.is_empty() {
+        generated::remove_file(&path).or_else(|error| match error.kind() {
+            ErrorKind::NotFound => Ok(()),
+            _ => Err(error),
+        })
+    } else {
+        let text = toml::to_string(&saved).map_err(|error| error.to_string())?;
+        generated::ensure_directory(directory).and_then(|()| generated::publish(&path, &text, true))
+    };
+    result.map_err(|error| format!("cannot save {}: {error}", path.display()))?;
+    Ok(setting)
+}
+
+/// Explains that a project has no such option.
+pub fn unknown_option(root: &Path, name: &str) -> String {
+    match super::read(root).and_then(|configuration| declarations(&configuration.options)) {
+        Ok(declared) => unknown(&declared, name),
+        Err(error) => error,
+    }
+}
+
+/// Describes every option with the values of `selected`.
+pub fn describe(root: &Path, selected: &Selected) -> Result<Vec<Description>, String> {
+    let declared = declarations(&super::read(root)?.options)?;
+    let describe = |option: Declared| {
+        let default = option.default();
+        let mut values = Vec::new();
+        let mut defines = Vec::new();
+        let mut paths = Vec::new();
+        let mut add = |setting: Setting, effect: &Effect| {
+            let define = &effect.define;
+            let defined = match (&setting, define.inverted) {
+                (Setting::Switch(on), true) => Setting::Switch(!on),
+                _ => setting.clone(),
+            };
+            defines.push((defined, format!("{}={}", define.name, define.value)));
+            paths.extend(
+                (effect.paths.iter()).map(|path| (setting.clone(), path.0.as_str().to_owned())),
+            );
+        };
+        match &option.kind {
+            Kind::Switch { effect, .. } => {
+                add(Setting::Switch(true), effect);
+                values.extend([Setting::Switch(true), Setting::Switch(false)]);
+            }
+            Kind::Choice { names, .. } => {
+                for (name, effect) in names {
+                    add(Setting::Choice(name.clone()), effect);
+                    values.push(Setting::Choice(name.clone()));
+                }
+            }
+        }
+        Description {
+            setting: (selected.settings.get(&option.name).cloned())
+                .unwrap_or_else(|| default.clone()),
+            origin: (selected.origins.get(&option.name).copied()).unwrap_or(Origin::Default),
+            name: option.name,
+            about: option.about,
+            default,
+            values,
+            defines,
+            paths,
+        }
+    };
+    Ok(declared.into_iter().map(describe).collect())
 }
 
 impl Configuration {
@@ -500,9 +750,20 @@ impl Configuration {
     }
 }
 
-/// The options of the project at `root`.
-pub fn select_for(root: &Path, with: &[String], without: &[String]) -> Result<Selected, String> {
-    select(&super::read(root)?.options, with, without)
+/// The options of the project at `root`, with the choices saved in a build folder.
+pub fn select_for(
+    root: &Path,
+    directory: &Path,
+    with: &[String],
+    without: &[String],
+) -> Result<Selected, String> {
+    let options = super::read(root)?.options;
+    let saved = if options.is_empty() {
+        Saved::new()
+    } else {
+        read_saved(&root.join(directory))?
+    };
+    select(&options, &saved, with, without)
 }
 
 #[cfg(test)]
@@ -513,6 +774,7 @@ mod tests {
         let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         super::select(
             &toml::from_str(conf).unwrap(),
+            &Saved::new(),
             &owned(with),
             &owned(without),
         )

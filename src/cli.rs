@@ -68,13 +68,23 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
             }
             "clean" => matches!(flag, "env" | "environment" | "target" | "sysroot"),
             "cuda-arch" => matches!(flag, "env" | "environment" | "verbose" | "no_cache"),
+            "options" if matches!(flag, "with" | "without") => {
+                let state = if flag == "with" { "on" } else { "off" };
+                return arg
+                    .hide(false)
+                    .help(format!("Show the project with this option turned {state}"));
+            }
+            "options" => matches!(
+                flag,
+                "env" | "environment" | "no_cache" | "target" | "sysroot"
+            ),
             _ => {
                 let visible = match flag {
                     "no_cache" | "no_sanitize" | "no_provision" | "linkage" => name != "deps",
                     "board" => matches!(name, "build" | "run" | "info"),
                     "kernel_build" => matches!(name, "build" | "test" | "info"),
                     "target" | "sysroot" => !matches!(name, "debug" | "export-cmake" | "submit"),
-                    "with" | "without" => !matches!(name, "deps" | "submit"),
+                    "with" | "without" => name != "deps",
                     _ => true,
                 };
                 let heading = match flag {
@@ -405,6 +415,8 @@ impl BuildArgs {
             },
             array,
             target: program.name,
+            with: self.with,
+            without: self.without,
             jobs: self.jobs,
             provision: !self.no_provision,
             args,
@@ -627,6 +639,16 @@ Example: easypp package --format deb --format zip --release"
         /// Replace existing files at the generated CMake paths.
         #[arg(long)]
         force: bool,
+    },
+    /// Show the options of this project, explain one or change it.
+    #[command(
+        after_help = "The value applies to every later command in this project, until you change it or run `easypp clean`. Use --with and --without for a single command.\n\nExamples:\n  easypp options\n  easypp options ssl\n  easypp options ssl on\n  easypp options ui gtk\n  easypp options ssl default"
+    )]
+    Options {
+        /// Option to explain or change. Omit to list all of them.
+        name: Option<String>,
+        /// Value to remember: on, off, one of the choices, or default to forget the saved one.
+        value: Option<String>,
     },
     /// Change the CUDA architecture saved for this project.
     #[command(after_help = "Example: easypp cuda-arch sm_86")]

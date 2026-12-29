@@ -129,10 +129,7 @@ impl Options {
     }
 
     pub fn environment_dir(&self) -> PathBuf {
-        match self.named_environment() {
-            Some(name) => Path::new(BUILD_DIR).join("environment").join(name),
-            None => BUILD_DIR.into(),
-        }
+        layout::environment_dir(self.environment.as_deref())
     }
 
     /// The system that this build's programs are for.
@@ -145,7 +142,8 @@ impl Options {
 
     /// Reads the options that the project declares and applies the requested choices.
     pub fn select_options(&mut self, root: &Path) -> Result<(), String> {
-        let selected = project_config::select_for(root, &self.with, &self.without)?;
+        let directory = self.environment_dir();
+        let selected = project_config::select_for(root, &directory, &self.with, &self.without)?;
         self.known = OnceLock::from(Known {
             platform: self.platform(),
             options: selected.macros.clone(),
@@ -162,6 +160,11 @@ impl Options {
     /// The options that differ from their defaults, for messages.
     pub fn changed_options(&self) -> &[String] {
         &self.selected.changed
+    }
+
+    /// The selection, with the reason for each value.
+    pub fn selected(&self) -> &Selected {
+        &self.selected
     }
 
     /// The state of each declared option, by its name in `easypp.conf`.

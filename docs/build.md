@@ -771,9 +771,31 @@ macros with `#ifdef`, `#if` or `#if NAME == 2`:
 #endif
 ```
 
-easypp links only the libraries and packages that the selected side includes. The
-selection applies to one command. A build prints the options that differ from their
-defaults. Use `--without ssl` to turn a switch off.
+easypp links only the libraries and packages that the selected side includes. A build
+prints the options that differ from their defaults, and `easypp info` lists them too.
+`--with` and `--without` apply to one command. Use `easypp options` to see the options
+and to remember a value:
+
+```sh
+easypp options              # all options and their values
+easypp options ssl          # what ssl defines, builds and links, and where it is used
+easypp options ssl on       # remember it for later commands
+easypp options ui gtk
+easypp options ui default   # forget the saved value
+```
+
+The command line wins over a saved value, which wins over the default. easypp keeps the
+saved values in `build/options.toml`, and separately for each
+[environment](#project-environments) in `build/environment/NAME/options.toml`. `easypp clean`
+removes them and says so. `easypp jobs submit` passes them on to the job.
+
+After a change, easypp compiles only the files that can see the macro of the option,
+directly, in a header or module, or put together with `##`. Files that import a header
+unit are always compiled again.
+
+`easypp options` also warns about names that do not match: an option that no file uses,
+and a macro such as `WITH_SOUND` that the code tests but no option defines. It does not
+look inside comments, strings or `src/thirdparty` for the latter.
 
 A table adds a description, or the macro that an existing project already uses:
 
@@ -802,9 +824,9 @@ gui = { paths = ["src/bin/viewer", "src/tests/gui_*"] }
 ```
 
 Without `--with gui`, easypp skips the viewer, its tests and the libraries that only
-they use. A test that is not listed keeps the library it tests in the build. Code that
-is still built cannot include a file from `paths`, and easypp stops with an error that
-names the option.
+they use. A test that is not listed keeps the library it tests in the build, and
+`easypp options` names such tests. Code that is still built cannot include a file from
+`paths`, and easypp stops with an error that names the option.
 
 To find unused libraries, easypp follows `#include`, C++ module imports, headers named
 by a macro as in `#include UI_HEADER`, and the files that
@@ -812,8 +834,9 @@ by a macro as in `#include UI_HEADER`, and the files that
 of a header together from parts, easypp asks the compiler. Should the compiler fail on
 such a source, easypp builds every library that the source could use.
 
-`easypp info` and the search for Lmod modules do not run `easypp/generate.py`. In a
-project with that script they treat every library outside `paths` as used.
+`easypp info`, `easypp options` and the search for Lmod modules do not run
+`easypp/generate.py`. In a project with that script they treat every library outside
+`paths` as used.
 
 Do not set the macro of an option in `[[compile]]`, `CPPFLAGS`, `CFLAGS` or `CXXFLAGS`
 too. easypp stops with an error if you do. Only the `easypp.conf` at the project root can declare options.

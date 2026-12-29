@@ -47,6 +47,13 @@ pub struct GeneratedFiles {
     pub files: Vec<PathBuf>,
 }
 
+/// A library that would be left out if tests did not use it.
+#[derive(Debug, PartialEq)]
+pub struct KeptByTests {
+    pub library: String,
+    pub tests: Vec<PathBuf>,
+}
+
 struct Component {
     /// Relative to the project root.
     entry: PathBuf,
@@ -618,6 +625,37 @@ impl Graph<'_> {
         Ok(self.without_users(&active, &possible))
     }
 
+    fn is_test(&self, component: usize) -> bool {
+        self.components[component].entry.starts_with(TESTS_DIR)
+    }
+
+    /// Libraries of switched-off code that only tests keep in the build.
+    fn kept_by_tests(&self) -> Result<Vec<KeptByTests>, String> {
+        let (active, _) = self.uses(true)?;
+        let (possible, _) = self.uses(false)?;
+        let programs = |uses: &Uses| -> Uses {
+            (uses.iter())
+                .filter(|(index, _)| !self.is_test(**index))
+                .map(|(index, libraries)| (*index, libraries.clone()))
+                .collect()
+        };
+        let unused = self.without_users(&active, &possible);
+        let without_tests = self.without_users(&programs(&active), &programs(&possible));
+        let kept = without_tests
+            .into_iter()
+            .filter(|library| !unused.contains(library));
+        Ok(kept
+            .map(|library| KeptByTests {
+                library: self.components[library].entry.display().to_string(),
+                tests: (active.keys())
+                    .filter(|index| self.is_test(**index))
+                    .filter(|index| reach(vec![**index], &active).contains(&library))
+                    .map(|index| self.components[*index].entry.clone())
+                    .collect(),
+            })
+            .collect())
+    }
+
     /// The libraries that something could use, but nothing active does.
     fn without_users(&self, active: &Uses, possible: &Uses) -> Vec<usize> {
         let mut possible = possible.clone();
@@ -703,6 +741,18 @@ impl Configuration {
             skipped.push(entry.display().to_string());
         }
         Ok(skipped)
+    }
+
+    /// Libraries of switched-off code that this build has only for its tests.
+    pub fn kept_by_tests(&self, root: &Path, opts: &Options) -> Result<Vec<KeptByTests>, String> {
+        let graph = self.graph(
+            root,
+            opts,
+            Some(&ExecutableSelection::ALL),
+            &BTreeMap::new(),
+        );
+        graph.scan_components();
+        graph.kept_by_tests()
     }
 
     fn graph<'a>(

@@ -87,6 +87,7 @@ pub fn run(root: &Path, opts: &mut Options, requested: Option<&str>) {
             .iter()
             .cloned()
             .chain([PathBuf::from(project_config::FILE)])
+            .chain([opts.environment_dir().join(project_config::SAVED_FILE)])
             .chain(dependency::watch_inputs(root, opts))
             .chain(easypp_deps::system::watched_packages(opts.cross.as_ref()))
         {

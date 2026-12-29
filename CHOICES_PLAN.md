@@ -4,7 +4,7 @@ A plan for letting a project declare its choices, such as an optional D-Bus
 dependency or a Qt or GTK interface. This is an exception to the
 [1.0 feature freeze](docs/compatibility.md), because almost every program has choices.
 
-**Status:** steps 1 and 2 are done on `feature/project-options`. Step 3 is next.
+**Status:** steps 1 to 3 are done on `feature/project-options`. Step 4 is next.
 
 ## What it looks like
 
@@ -24,8 +24,10 @@ choices.mbedtls = { define = "CRYPTO_BACKEND=2" }
 ```sh
 easypp build --with ssl --with ui=gtk     # this command only, or --with ssl,ui=gtk
 easypp build --without tls
-easypp option ssl on                      # remembered for this project (step 3)
-easypp options                            # what exists, what is on, and why (step 3)
+easypp options                            # what exists, what is on, and why
+easypp options ssl                        # what ssl adds and where it is used
+easypp options ssl on                     # remembered for this project
+easypp options ssl default                # forgotten again
 ```
 
 A switch `ssl` defines `WITH_SSL=1` when it is on. The choice `ui=gtk` defines
@@ -79,16 +81,20 @@ Each step is tested and usable before the next one starts.
 
 ### 3. Remember and show
 
-- [ ] `easypp option NAME on|off|VALUE|default`, saved in the project database.
-      Save one choice per environment, not one per linkage or target. Keep it
-      when the database schema changes, as for `cuda-arch`.
-- [ ] `easypp options [NAME]` with the value, the reason, the libraries and
-      packages it adds and the files that use it
-- [ ] Warn about a declared option that no file uses, and about `WITH_*` macros
-      that are not declared
-- [ ] Point out a test that keeps the library of a switched-off option in the build
-- [ ] Rebuild only the files that can see the macro when an option changes.
-      At first every file is rebuilt, because all of them get the definition.
+- [x] One command: `easypp options` lists, `easypp options NAME` explains, and
+      `easypp options NAME on|off|CHOICE|default` remembers a value
+- [x] Save the values in `build/options.toml`, one file per environment. The
+      database cannot hold them: it does not exist on Windows, `--no-cache` and a
+      second easypp skip it, and a damaged one is replaced. Each would build
+      other options than the saved ones without a word.
+- [x] Explain the value, its reason, the libraries and packages it adds and the
+      files that use it
+- [x] Warn about an option that no file uses, and about `WITH_*` macros that are
+      not declared
+- [x] Point out a test that keeps the library of a switched-off option in the build
+- [x] Compile only the files that can see the macro when an option changes
+- [x] Pass the selection to `easypp jobs submit`, which copies the project without
+      its build folder
 
 ### 4. Everything else that reads a project
 
@@ -98,7 +104,7 @@ Each step is tested and usable before the next one starts.
       as OpenBLAS and the reference BLAS
 - [ ] CMake exports, packages and recipes, including what users of an installed
       library must define
-- [ ] Build reports, `--frozen` and `easypp jobs submit`. A frozen build with other
+- [ ] Build reports and `--frozen`. A frozen build with other
       options already fails, but the message does not name the option.
 
 ### Not planned for 1.0
@@ -116,5 +122,5 @@ easypp links both and the program shows the Qt window even with `WITH_UI_GTK`.
 |---|---|
 | 1 | `--with ui=gtk` shows the GTK window and links no Qt. `--with dbus` adds libsystemd |
 | 2 | The same without `exclude`, on a machine that lacks the other toolkit |
-| 3 | `easypp option ui gtk`, then plain `build`, `run` and `test` |
+| 3 | `easypp options ui gtk`, then plain `build`, `run` and `test` |
 | 4 | The CMake export and a package of each variant |

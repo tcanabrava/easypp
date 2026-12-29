@@ -154,6 +154,9 @@ pub struct Submission {
     pub backend: Backend,
     pub array: Option<String>,
     pub target: Option<String>,
+    /// `--with` and `--without`, as given.
+    pub with: Vec<String>,
+    pub without: Vec<String>,
     pub jobs: Option<std::num::NonZeroUsize>,
     pub provision: bool,
     pub args: Vec<OsString>,
@@ -166,6 +169,8 @@ pub fn submit(request: Submission) -> Result<String, String> {
         backend,
         array,
         target,
+        with,
+        without,
         jobs,
         provision,
         mut args,
@@ -197,6 +202,17 @@ pub fn submit(request: Submission) -> Result<String, String> {
     if let Some(name) = &environment {
         args.splice(0..0, ["--environment".into(), name.into()]);
     }
+    // The snapshot has no build folder, and with it no saved options.
+    let selected = easypp_core::project_config::select_for(
+        &root,
+        &layout::environment_dir(environment.as_deref()),
+        &with,
+        &without,
+    )?;
+    if !selected.changed.is_empty() {
+        easypp_core::ui::status("Options", &selected.changed.join(", "));
+    }
+    args.splice(0..0, selected.arguments.into_iter().map(Into::into));
     Array::parse(array.as_deref()).map_err(|e| e.to_string())?;
     // Capture external checkouts now, including uncommitted local changes.
     let sources = easypp_core::project_config::Sources::new(&root)?;

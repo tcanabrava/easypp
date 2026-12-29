@@ -665,3 +665,438 @@ fn a_missing_path_of_an_option_is_reported() {
     );
     assert!(!out.contains("none_* in the paths"), "{out}");
 }
+
+#[test]
+fn a_saved_value_applies_until_it_is_reset() {
+    let p = project("options-saved");
+    let conf = "[options]\nui = ['one', 'two']\nextra = { define = 'OUR_EXTRA', about = 'Adds forty' }\n\
+                [environment.lab]\n";
+    p.write("easypp.conf", conf);
+    let run = |args: &[&str], value: u32, message: &str| {
+        let (ok, out) = easypp_in(&p, args);
+        assert!(ok, "{args:?}: {out}");
+        assert!(out.contains(&format!("value {value}\n")), "{args:?}: {out}");
+        assert!(out.contains(message), "{args:?}: {out}");
+    };
+    let options = |args: &[&str], expected: &str| {
+        let (_, out) = easypp_in(&p, &[&["options"], args].concat());
+        assert!(out.contains(expected), "{args:?}: {out}");
+        out
+    };
+    options(&["ui", "two"], "Saved ui = two");
+    options(&["extra", "on"], "Saved extra = on");
+    run(&["run"], 42, "Options extra (saved), ui=two (saved)");
+    // The saved values do not depend on the discovery cache or the profile.
+    run(&["run", "--no-cache", "--release"], 42, "ui=two (saved)");
+    run(&["run", "--with", "ui=one"], 41, "Options extra (saved)\n");
+    run(
+        &["run", "--without", "extra"],
+        2,
+        "Options ui=two (saved)\n",
+    );
+    for (command, expected) in [
+        ("info", "options: extra (saved), ui=two (saved)\n"),
+        ("export-cmake", "Options extra (saved), ui=two (saved)\n"),
+    ] {
+        let (ok, out) = easypp_in(&p, &[command]);
+        assert!(ok && out.contains(expected), "{out}");
+    }
+    let list = options(
+        &[],
+        "extra  on   Adds forty (saved, the default is off)\n  ui     two  [one, two] (saved, the default is one)",
+    );
+    assert!(!list.contains("warning"), "{list}");
+    options(
+        &["--without", "extra"],
+        "extra  off  Adds forty (from the command line, the default is off)",
+    );
+
+    // Each environment has its own values.
+    options(&["--environment", "lab"], "ui     one  [one, two]\n");
+    options(
+        &["ui", "two", "--environment", "lab"],
+        "Saved ui = two in environment lab",
+    );
+    options(&["ui", "default"], "Reset ui to its default, one");
+    run(&["run"], 41, "Options extra (saved)\n");
+    options(&["--environment", "lab"], "ui     two  [one, two] (saved");
+
+    // Cleaning one linkage keeps the values, and cleaning everything says that
+    // the next build uses the defaults.
+    let (ok, out) = easypp_in(&p, &["clean", "--linkage", "static"]);
+    assert!(ok && !out.contains("Reset"), "{out}");
+    run(&["run"], 41, "Options extra (saved)\n");
+    let (ok, out) = easypp_in(&p, &["clean"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("Reset the saved options\n")
+            && out.contains("Reset the saved options of environment lab"),
+        "{out}"
+    );
+    run(&["run"], 1, "");
+    options(&["extra", "on"], "Saved extra = on");
+    options(&["extra", "off"], "Reset extra to its default, off");
+    assert!(!p.exists("build/options.toml"));
+}
+
+#[test]
+fn mistakes_with_saved_values_are_explained() {
+    let p = project("options-saved-mistakes");
+    for (args, expected) in [
+        (
+            &["ui", "three"][..],
+            "option \"ui\" cannot be \"three\". Use one, two or default",
+        ),
+        (
+            &["extra", "yes"],
+            "option \"extra\" cannot be \"yes\". Use on, off or default",
+        ),
+        (
+            &["ssl", "on"],
+            "there is no option \"ssl\". This project has: extra, ui",
+        ),
+        (&["ssl"], "there is no option \"ssl\""),
+        (
+            &["ui", "two", "--with", "extra"],
+            "--with and --without apply to one command",
+        ),
+    ] {
+        let (ok, out) = easypp_in(&p, &[&["options"], args].concat());
+        assert!(!ok && out.contains(expected), "{args:?}: {out}");
+    }
+    assert!(!p.exists("build/options.toml"));
+
+    // The choice disappears, for example on another branch.
+    let (ok, out) = easypp_in(&p, &["options", "ui", "two"]);
+    assert!(ok, "{out}");
+    p.write(
+        "easypp.conf",
+        "[options]\nui = ['one', 'zero']\nextra = { define = 'OUR_EXTRA' }\n",
+    );
+    let expected = "the saved value two of option \"ui\" no longer exists, so one is used";
+    for command in ["run", "options"] {
+        let (ok, out) = easypp_in(&p, &[command]);
+        assert!(ok && out.contains(expected), "{out}");
+    }
+    // An option that this branch does not have keeps its value.
+    p.write(
+        "easypp.conf",
+        "[options]\nextra = { define = 'OUR_EXTRA' }\n",
+    );
+    for args in [
+        &["options", "extra", "on"][..],
+        &["options", "extra", "off"],
+    ] {
+        let (ok, out) = easypp_in(&p, args);
+        assert!(ok && !out.contains("no longer exists"), "{out}");
+    }
+    let saved = fs::read_to_string(p.dir.join("build/options.toml")).unwrap();
+    assert_eq!(saved, "ui = \"two\"\n");
+
+    // A damaged file must not turn into a build with other options.
+    p.write("build/options.toml", "extra = maybe\n");
+    let (ok, out) = easypp_in(&p, &["build"]);
+    assert!(
+        !ok && out.contains("options.toml is damaged") && out.contains("Remove the file"),
+        "{out}"
+    );
+}
+
+#[test]
+fn an_option_is_explained_with_what_it_adds() {
+    let p = project("options-explain");
+    p.write(
+        "easypp.conf",
+        "[options]\nui = ['one', 'two']\n\
+         extra = { define = 'OUR_EXTRA', about = 'Adds forty', paths = ['src/tests/extra.cpp'] }\n",
+    )
+    .write("src/tests/extra.cpp", "#include <extra.h>\nint main() {}\n");
+    let explain = |args: &[&str]| {
+        let (ok, out) = easypp_in(&p, &[&["options"], args].concat());
+        assert!(ok, "{out}");
+        out
+    };
+    assert_eq!(
+        explain(&["extra"]),
+        "extra: Adds forty\n\n  value: off (the default)\n  used in: src/bin/app.cpp\n\n  \
+         extra = on\n    defines OUR_EXTRA=1\n    only here: src/tests/extra.cpp\n    \
+         packages: extra\n    tests: extra\n"
+    );
+    let ui = explain(&["ui", "--with", "ui=two"]);
+    assert!(
+        ui.contains("value: two (from the command line, the default is one)")
+            && ui.contains("ui = one\n    defines WITH_UI_ONE=1\n    libraries: ui_one\n")
+            && ui.contains("ui = two\n    defines WITH_UI_TWO=1\n    libraries: ui_two\n"),
+        "{ui}"
+    );
+}
+
+#[test]
+fn names_that_do_not_match_are_reported() {
+    let p = project("options-names");
+    p.write(
+        "easypp.conf",
+        "[options]\nui = ['one', 'two']\nextra = { define = 'OUR_EXTRA' }\nsound = false\n\
+         by_path = { paths = ['src/tests/one.cpp'] }\npasted = false\n\
+         [[compile]]\npath = '**'\nflags = ['-DWITH_FLAG=1']\n",
+    )
+    .write("src/tests/one.cpp", "int main() {}\n")
+    // The library of the side that is off, in a test that no option lists.
+    .write(
+        "src/tests/two.cpp",
+        "#include \"ui_two/ui.h\"\nint main() { return ui() != 2; }\n",
+    )
+    .write(
+        "src/libs/names/names.h",
+        "// WITH_COMMENT\n#ifdef WITH_FLAG\n#endif\n#define WITH_LOCAL 1\n#if WITH_LOCAL\n#endif\n\
+         #define WITH(name) (WITH_##name + 0)\n#if WITH(PASTED)\n#endif\n\
+         #if defined(__linux__) \\\n    && defined(WITH_SOUNDS)\n#endif\n",
+    )
+    .write(
+        "src/thirdparty/other/other.h",
+        "#ifdef WITH_VENDOR\n#endif\n",
+    );
+    let (ok, out) = easypp_in(&p, &["options"]);
+    assert!(ok, "{out}");
+    let warnings: Vec<_> = out.lines().filter(|l| l.starts_with("warning")).collect();
+    assert_eq!(warnings.len(), 3, "{out}");
+    for (warning, expected) in warnings.iter().zip([
+        "option \"sound\" changes nothing, because no file uses WITH_SOUND",
+        "tests WITH_SOUNDS, which no option defines. Add `sounds = false` to [options]",
+        "src/libs/ui_two is still built, but only src/tests/two.cpp uses it",
+    ]) {
+        assert!(warning.contains(expected), "{out}");
+    }
+    let expected = "option \"sound\" changes nothing";
+    for (args, warned) in [
+        (&["build", "--with", "sound"][..], true),
+        (&["build", "--with", "pasted,by_path"], false),
+        (&["build"], false),
+        (&["options", "sound", "on"], true),
+        (&["options", "extra", "on"], false),
+    ] {
+        let (ok, out) = easypp_in(&p, args);
+        assert!(ok, "{args:?}: {out}");
+        assert_eq!(out.contains(expected), warned, "{args:?}: {out}");
+    }
+
+    // A project without options learns what it could offer.
+    p.write("easypp.conf", "");
+    let (ok, out) = easypp_in(&p, &["options"]);
+    assert!(
+        ok && out.contains("declares no options") && out.contains("tests WITH_UI_TWO"),
+        "{out}"
+    );
+}
+
+#[test]
+fn switching_an_option_rebuilds_only_the_files_that_see_it() {
+    let p = Project::temporary("options-rebuild");
+    let value = |name: &str, code: &str| {
+        p.write(
+            &format!("src/libs/parts/{name}.cpp"),
+            &format!("#include \"parts.h\"\n{code}\nint {name}() {{ return VALUE; }}\n"),
+        );
+    };
+    let test = |condition: &str| {
+        format!("#if {condition}\n#define VALUE 1\n#else\n#define VALUE 0\n#endif")
+    };
+    p.write(
+        "easypp.conf",
+        "[options]\nssl = false\nzip = false\n\
+         [[compile]]\npath = 'src/libs/parts/flag.cpp'\nflags = ['-DSECURE=WITH_SSL']\n",
+    )
+    .write(
+        "src/libs/parts/parts.h",
+        "#pragma once\n#include <string>\n#include <vector>\n\
+         int direct(); int header(); int pasted(); int flag(); int other();\n",
+    )
+    .write(
+        "src/libs/parts/config.h",
+        "#if defined WITH_SSL\n#define VALUE 1\n#else\n#define VALUE 0\n#endif\n",
+    )
+    .write(
+        "src/libs/parts/has.h",
+        "#define HAS(name) (WITH_##name + 0)\n",
+    )
+    .write(
+        "src/bin/app.cpp",
+        "#include \"parts/parts.h\"\n#include <cstdio>\n\
+         int main() { std::printf(\"value %d%d%d%d%d\\n\", direct(), header(), pasted(), flag(), other()); }\n",
+    );
+    value("direct", &test("WITH_SSL"));
+    value("header", "#include \"config.h\"");
+    value(
+        "pasted",
+        &format!("#include \"has.h\"\n{}", test("HAS(SSL)")),
+    );
+    value("flag", &test("SECURE"));
+    value("other", &format!("// Without SSL\n{}", test("WITH_ZIP")));
+
+    let run = |args: &[&str], value: &str, compiled: &[&str]| {
+        let (ok, out) = easypp_in(&p, &[&["run"], args].concat());
+        assert!(ok, "{args:?}: {out}");
+        assert!(out.contains(&format!("value {value}\n")), "{args:?}: {out}");
+        let mut files: Vec<_> = (out.lines())
+            .filter_map(|line| line.trim().strip_prefix("Compiling src/"))
+            .collect();
+        files.sort_unstable();
+        assert_eq!(files, compiled, "{args:?}: {out}");
+    };
+    let all = [
+        "bin/app.cpp",
+        "libs/parts/direct.cpp",
+        "libs/parts/flag.cpp",
+        "libs/parts/header.cpp",
+        "libs/parts/other.cpp",
+        "libs/parts/pasted.cpp",
+    ];
+    let ssl = [
+        "libs/parts/direct.cpp",
+        "libs/parts/flag.cpp",
+        "libs/parts/header.cpp",
+        "libs/parts/pasted.cpp",
+    ];
+    run(&[], "00000", &all);
+    run(&["--with", "ssl"], "11110", &ssl);
+    run(&["--with", "ssl"], "11110", &[]);
+    run(&["--with", "ssl,zip"], "11111", &["libs/parts/other.cpp"]);
+    run(&["--with", "zip"], "00001", &ssl);
+
+    // A file that starts to use the option gets its current value.
+    run(&["--with", "ssl"], "11110", &all[1..]);
+    value("other", &test("WITH_SSL"));
+    run(&["--with", "ssl"], "11111", &["libs/parts/other.cpp"]);
+    run(&[], "00000", &all[1..]);
+    // Any other change of the command still counts.
+    let (ok, out) = easypp_in(&p, &["build", "--with", "zip", "--no-sanitize"]);
+    assert!(ok && out.matches("Compiling").count() == all.len(), "{out}");
+}
+
+#[test]
+fn an_option_in_a_module_reaches_its_importers() {
+    if !have("clang++") || !have("clang-scan-deps") {
+        return;
+    }
+    let p = Project::temporary("options-module-rebuild");
+    p.write("easypp.conf", "[options]\nssl = false\n")
+        .write(
+            "src/libs/port/port.cppm",
+            "export module port;\n#ifdef WITH_SSL\nexport constexpr int port = 44;\n#else\nexport constexpr int port = 80;\n#endif\n",
+        )
+        .write(
+            "src/bin/app.cpp",
+            "import port;\nint main() { return port; }\n",
+        )
+        .write("src/libs/names/names.cppm", "export module names;\nexport constexpr int names = 0;\n")
+        .write("src/bin/other.cpp", "import names;\nint main() { return names; }\n");
+    let (ok, out) = easypp_clang(&p, &["build"]);
+    assert!(ok, "{out}");
+    let (ok, out) = easypp_clang(&p, &["build", "--with", "ssl"]);
+    assert!(ok, "{out}");
+    for (file, compiled) in [
+        ("src/libs/port/port.cppm", true),
+        ("src/bin/app.cpp", true),
+        ("src/libs/names/names.cppm", false),
+        ("src/bin/other.cpp", false),
+    ] {
+        let line = format!("Compiling {file}\n");
+        assert_eq!(out.contains(&line), compiled, "{file}: {out}");
+    }
+    for (args, status) in [
+        (&["run", "app"][..], 80),
+        (&["run", "app", "--with", "ssl"], 44),
+        (&["run", "app"], 80),
+    ] {
+        let out = Command::new(easypp())
+            .args(args)
+            .current_dir(&p.dir)
+            .env("CC", "clang")
+            .env("CXX", "clang++")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(status), "{args:?}: {}", text(&out));
+    }
+}
+
+#[test]
+fn moc_runs_again_only_for_headers_that_see_an_option() {
+    if !package("Qt6Core") {
+        return;
+    }
+    let p = Project::temporary("options-moc");
+    let counter = |name: &str, signal: &str| {
+        format!(
+            "#pragma once\n#include <QObject>\nclass {name} : public QObject {{\n    Q_OBJECT\nQ_SIGNALS:\n{signal}\n}};\n"
+        )
+    };
+    p.write("easypp.conf", "[options]\nssl = false\n")
+        .write(
+            "src/bin/app/one.h",
+            &counter("One", "#ifdef WITH_SSL\n    void secure();\n#endif"),
+        )
+        .write("src/bin/app/two.h", &counter("Two", "    void plain();"))
+        .write(
+            "src/bin/app/main.cpp",
+            "#include \"one.h\"\n#include \"two.h\"\n#include <cstdio>\n\
+             int main() { std::printf(\"value %d\\n\", One::staticMetaObject.methodCount() - Two::staticMetaObject.methodCount()); }\n",
+        );
+    let run = |args: &[&str]| {
+        let out = p.run(args);
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let first = run(&["run"]);
+    assert!(first.contains("value -1\n"), "{first}");
+    let second = run(&["run", "--with", "ssl"]);
+    assert!(
+        second.contains("value 0\n")
+            && second.contains("Generating moc src/bin/app/one.h")
+            && !second.contains("Generating moc src/bin/app/two.h"),
+        "{second}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn watch_follows_a_saved_value() {
+    let p = project("options-watch");
+    let mut watch = Watch::start(&p, Command::new(easypp()));
+    let database = |text: &str| {
+        fs::read_to_string(p.dir.join("compile_commands.json")).is_ok_and(|db| db.contains(text))
+    };
+    watch.until(|_| database("-DWITH_UI_ONE=1"));
+    let (ok, out) = easypp_in(&p, &["options", "ui", "two"]);
+    assert!(ok, "{out}");
+    watch.until(|_| database("-DWITH_UI_TWO=1"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_submitted_job_keeps_the_selection() {
+    let p = project("options-submit");
+    let (ok, out) = easypp_in(&p, &["options", "ui", "two"]);
+    assert!(ok, "{out}");
+    for (args, value) in [(&[][..], 2), (&["--with", "ui=one"], 1)] {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env_remove("SLURM_JOB_ID")
+            .env_remove("SLURM_CLUSTER_NAME")
+            .env_remove("SLURM_CONF")
+            .args(["jobs", "submit", "--backend", "local"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let id = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let log = text(&p.run(&["jobs", "logs", &id]));
+            if log.contains(&format!("value {value}\n")) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{args:?}: {log}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}

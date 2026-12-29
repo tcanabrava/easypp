@@ -537,10 +537,11 @@ pub(super) fn run_codegen(
     }
     let mut executed = project.generated.jobs_run;
     for stage in Stage::ALL {
+        let mut freshness = super::Freshness::default();
         let jobs = steps
             .clone()
             .filter(|step| step.stage == stage)
-            .filter_map(|step| generation_job(opts, step))
+            .filter_map(|step| generation_job(opts, step, &mut freshness))
             .collect();
         executed += run_jobs(jobs, opts, None)?;
     }
@@ -569,14 +570,18 @@ impl GeneratorInputs {
     }
 }
 
-fn generation_job(opts: &Options, s: &CodegenStep) -> Option<Job> {
+fn generation_job(
+    opts: &Options,
+    s: &CodegenStep,
+    freshness: &mut super::Freshness,
+) -> Option<Job> {
     let inputs = GeneratorInputs {
         declared: s.inputs.clone(),
         depfile: s.tool.zip(s.depfile.clone()),
     };
     match inputs.paths() {
         Err(reason) => opts.explain_rebuild(&s.output, reason),
-        Ok(paths) if super::up_to_date(opts, &s.output, &s.additional_outputs, &s.cmd, &paths) => {
+        Ok(paths) if freshness.step_up_to_date(opts, s, &paths) => {
             if !s.track_auxiliary
                 || auxiliary_outputs(&s.output)
                     .is_some_and(|paths| paths.iter().all(|path| path.is_file()))

@@ -4,6 +4,7 @@ mod documentation;
 mod invocation_env;
 #[cfg(target_os = "linux")]
 mod jobs;
+mod project_options;
 mod project_templates;
 mod template_catalog;
 mod tools;
@@ -247,6 +248,28 @@ fn run_action(
         }
         return Ok(ExitCode::SUCCESS);
     }
+    if let Actions::Options { name, value } = &action
+        && (name.is_none() || value.is_some())
+    {
+        let root = layout::find_root(&invoked_from)?;
+        opts.lock_project(&root)?;
+        if let (Some(name), Some(value)) = (name, value) {
+            if !opts.with.is_empty() || !opts.without.is_empty() {
+                return Err(
+                    "--with and --without apply to one command. Leave them out to save a value"
+                        .into(),
+                );
+            }
+            opts.environment =
+                project_config::select_environment(&root, requested.as_deref(), false)?;
+            project_options::save(&root, &mut opts, name, value)?;
+        } else {
+            select_environment(&mut opts, &root, false)?;
+            std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
+            project_options::show(&root, &opts)?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     // Serialize project changes without requiring a toolchain or resolved dependencies.
     if matches!(
         action,
@@ -429,7 +452,7 @@ fn run_action(
         Actions::Build { .. } | Actions::Run { .. } | Actions::Test(_) | Actions::Debug(_) => {
             (Dependencies::Build, Generation::Build)
         }
-        Actions::Info { .. } => (Dependencies::Check, Generation::Skip),
+        Actions::Info { .. } | Actions::Options { .. } => (Dependencies::Check, Generation::Skip),
         Actions::Lint => (Dependencies::Check, Generation::Build),
         Actions::ExportCmake { .. } => (Dependencies::Check, Generation::Export),
         Actions::KernelTest { .. } => (Dependencies::Skip, Generation::Build),
@@ -552,8 +575,12 @@ fn run_action(
     if let Some(targets) = &mut selection.userspace {
         resolve_debug(targets)?;
     }
-    if builds_project && !opts.changed_options().is_empty() {
-        ui::status("Options", &opts.changed_options().join(", "));
+    if builds_project || matches!(action, Actions::Lint | Actions::ExportCmake { .. }) {
+        project_options::warn_outdated(&opts);
+        if !opts.changed_options().is_empty() {
+            ui::status("Options", &opts.changed_options().join(", "));
+            project_options::warn_without_effect(&root, &opts)?;
+        }
     }
     let project =
         project::load_selected(&root, &opts, &selection, generation).map_err(|error| {
@@ -704,6 +731,11 @@ fn run_action(
                 .filter(|_| project.has_cuda_sources())
                 .ok_or("this project has no .cu sources to configure")?;
             cuda.reconfigure(architecture.as_deref())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Actions::Options { name, .. } => {
+            let name = name.expect("a list of all options needs no project");
+            project_options::explain(&root, &mut opts, &project, &name)?;
             Ok(ExitCode::SUCCESS)
         }
         Actions::Info { .. } => {
@@ -1189,6 +1221,9 @@ fn print_info(project: &Project, opts: &Options, selection: &BuildSelection) -> 
             println!("test runner: native");
         }
         println!();
+    }
+    if !opts.changed_options().is_empty() {
+        println!("options: {}\n", opts.changed_options().join(", "));
     }
     if let Some(target) = &opts.cross {
         println!("target: {}\n", target.description());

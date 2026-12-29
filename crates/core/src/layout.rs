@@ -28,6 +28,14 @@ pub(crate) struct ProjectLock {
     pub ancestors: String,
 }
 
+/// The build folder of an environment, where "local" is the project's own.
+pub fn environment_dir(environment: Option<&str>) -> PathBuf {
+    match environment.filter(|name| *name != "local") {
+        Some(name) => Path::new(BUILD_DIR).join("environment").join(name),
+        None => BUILD_DIR.into(),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NameFilter {
     #[default]

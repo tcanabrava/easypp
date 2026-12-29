@@ -29,17 +29,19 @@ use easypp_core::{
     cond::{Known, Platform},
     generated,
     layout::{ExecutableSelection, NameFilter},
+    macro_names::{MacroNames, Words},
     options::Options,
     process,
     source::Lang,
     toolchain, ui,
 };
 use easypp_deps::system::SysDep;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
@@ -727,6 +729,34 @@ fn remove_build_dir(path: &Path) -> std::io::Result<()> {
 }
 
 pub fn clean(opts: &Options, linkage_selected: bool) -> Result<(), String> {
+    let saved = saved_options();
+    clean_outputs(opts, linkage_selected)?;
+    // The next build must not surprise with other options.
+    for path in saved.iter().filter(|path| !path.exists()) {
+        let environment = path
+            .strip_prefix(Path::new(easypp_core::layout::BUILD_DIR).join("environment"))
+            .ok()
+            .and_then(Path::parent);
+        let environment = environment
+            .map(|name| format!(" of environment {}", name.display()))
+            .unwrap_or_default();
+        ui::status("Reset", &format!("the saved options{environment}"));
+    }
+    Ok(())
+}
+
+/// The files with the saved options of all environments.
+fn saved_options() -> Vec<PathBuf> {
+    let build = Path::new(easypp_core::layout::BUILD_DIR);
+    let environments = easypp_core::layout::sorted_entries(&build.join("environment"));
+    std::iter::once(build.to_owned())
+        .chain(environments)
+        .map(|dir| dir.join(easypp_core::project_config::SAVED_FILE))
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+fn clean_outputs(opts: &Options, linkage_selected: bool) -> Result<(), String> {
     let build = opts.cache_dir();
     // Native static profiles share their parent with other linkages, targets,
     // package metadata and named environments. Never remove that parent here.
@@ -1483,6 +1513,101 @@ pub struct Freshness<'a> {
     include_times: crate::cache::IncludeTimes,
     programs: HashMap<OsString, String>,
     inputs: HashMap<PathBuf, Option<(SystemTime, Option<FileId>)>>,
+    options: OptionUses,
+    /// Whether `inputs` names every file that the command read.
+    complete_inputs: bool,
+}
+
+/// Finds out which project options can matter to a compiled file.
+#[derive(Default)]
+struct OptionUses {
+    names: OnceCell<MacroNames>,
+    /// The words of each input that can name the macro of an option.
+    words: HashMap<PathBuf, Option<Words>>,
+}
+
+impl OptionUses {
+    /// The options whose macros differ between two stamps of otherwise equal
+    /// commands, and None if the commands differ in anything else.
+    fn changed<'a>(
+        opts: &Options,
+        recorded: &'a str,
+        stamp: &'a str,
+        same_machine: bool,
+    ) -> Option<BTreeSet<&'a str>> {
+        let options = &opts.known().options;
+        if options.is_empty() {
+            return None;
+        }
+        fn split<'a>(
+            options: &BTreeMap<String, Option<String>>,
+            stamp: &'a str,
+        ) -> (BTreeSet<(&'a str, &'a str)>, String) {
+            let mut definitions = BTreeSet::new();
+            let mut others = String::new();
+            for line in stamp.lines() {
+                match line
+                    .strip_prefix("-D")
+                    .and_then(|line| line.split_once('='))
+                {
+                    Some((name, value)) if options.contains_key(name) => {
+                        definitions.insert((name, value));
+                    }
+                    _ => {
+                        others.push_str(line);
+                        others.push('\n');
+                    }
+                }
+            }
+            (definitions, others)
+        }
+        let (before, recorded) = split(options, recorded);
+        let (after, stamp) = split(options, stamp);
+        same_command(&recorded, &stamp, same_machine).then(|| {
+            before
+                .symmetric_difference(&after)
+                .map(|(name, _)| *name)
+                .collect()
+        })
+    }
+
+    /// The first changed macro that a file can see. `inputs` has to name every
+    /// file that the compiler read.
+    fn visible<'a>(
+        &mut self,
+        opts: &Options,
+        changed: &BTreeSet<&'a str>,
+        cmd: &[impl AsRef<OsStr>],
+        inputs: &[PathBuf],
+    ) -> Option<&'a str> {
+        let options = &opts.known().options;
+        let names = self.names.get_or_init(|| MacroNames::new(options.keys()));
+        let mut words = Words::default();
+        // Another macro on the command line can stand for the option.
+        for argument in cmd {
+            let argument = argument.as_ref().to_string_lossy();
+            let argument = match argument.strip_prefix("-D").and_then(|a| a.split_once('=')) {
+                Some((name, value)) if options.contains_key(name) => value,
+                _ => &argument,
+            };
+            words.extend(&names.words(argument.as_bytes()));
+        }
+        for path in inputs {
+            let found = self.words.entry(path.clone()).or_insert_with(|| {
+                let mut text = Vec::new();
+                generated::open_regular(path)
+                    .and_then(|mut file| file.read_to_end(&mut text))
+                    .ok()?;
+                Some(names.words(&text))
+            });
+            match found {
+                Some(found) => words.extend(found),
+                None => return changed.first().copied(),
+            }
+        }
+        let named: BTreeSet<_> = names.named(&words).collect();
+        changed.iter().find(|name| named.contains(*name)).copied()
+    }
 }
 
 /// Check timestamps for `inputs` and `untracked`, and also which files
@@ -1500,12 +1625,12 @@ fn check_freshness(
         opts.explain_rebuild(output, "missing or inaccessible output");
         return None;
     };
-    let Ok(recorded) = generated::read_text(&stamp_path(output)) else {
+    let Ok(record) = generated::read_text(&stamp_path(output)) else {
         opts.explain_rebuild(output, "missing or unreadable command stamp");
         return None;
     };
     let parse_stamp = || {
-        let (header, command) = recorded.split_once('\n')?;
+        let (header, command) = record.split_once('\n')?;
         let (state, rest) = header.split_once(' ')?;
         let (nanos, identities) = rest.split_once(' ')?;
         let started = UNIX_EPOCH.checked_add(Duration::from_nanos(nanos.parse().ok()?))?;
@@ -1536,8 +1661,20 @@ fn check_freshness(
             stamp_with_program(cmd, identity)
         }
     };
+    let mut other_options = false;
     if !same_command(recorded, &stamp, same_machine) {
-        if opts.explain {
+        let changed = OptionUses::changed(opts, recorded, &stamp, same_machine);
+        let visible = match (&changed, &mut cache) {
+            (Some(changed), Some(cache)) if cache.complete_inputs => {
+                cache.options.visible(opts, changed, cmd, inputs)
+            }
+            (Some(changed), _) => changed.first().copied(),
+            (None, _) => None,
+        };
+        other_options = changed.is_some() && visible.is_none();
+        if let Some(name) = visible {
+            opts.explain_rebuild(output, format_args!("project option changed: {name}"));
+        } else if opts.explain && !other_options {
             // Match stamp_with_program's fields without printing command or environment values.
             let mut before = recorded.lines().peekable();
             let mut after = stamp.lines().peekable();
@@ -1580,7 +1717,9 @@ fn check_freshness(
                 opts.explain_rebuild(output, reason);
             }
         }
-        return None;
+        if !other_options {
+            return None;
+        }
     }
     // A generator can deliberately preserve an older output timestamp.
     let mut observe = |path: &Path| match &mut cache {
@@ -1607,6 +1746,10 @@ fn check_freshness(
     if !unchanged {
         opts.explain_rebuild(output, "an input was replaced by another file");
         return None;
+    }
+    if other_options && let Some((header, _)) = record.split_once('\n') {
+        // Without this, every build with these options compares the inputs again.
+        let _ = generated::publish(&stamp_path(output), &format!("{header}\n{stamp}"), true);
     }
     Some(started)
 }
@@ -1653,6 +1796,27 @@ impl<'a> Freshness<'a> {
         }
     }
 
+    /// Check a code generator. Only moc gets the macros of project options,
+    /// and like a compiler it lists what it read.
+    fn step_up_to_date(
+        &mut self,
+        opts: &Options,
+        step: &easypp_deps::codegen::Step,
+        inputs: &[PathBuf],
+    ) -> bool {
+        self.complete_inputs = step.depfile.is_some();
+        check_freshness(
+            opts,
+            &step.output,
+            &step.additional_outputs,
+            &step.cmd,
+            inputs,
+            &[],
+            Some(self),
+        )
+        .is_some()
+    }
+
     pub fn compiler_up_to_date(
         &mut self,
         opts: &Options,
@@ -1664,6 +1828,8 @@ impl<'a> Freshness<'a> {
     ) -> bool {
         // Check timestamps for every dependency, but only scan depfile inputs
         // for quoted includes. A compiled module is not a source file.
+        // If it sees another option, it is newer than the files that import it.
+        self.complete_inputs = true;
         let Some(cutoff) = check_freshness(
             opts,
             output,

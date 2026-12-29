@@ -13,9 +13,13 @@ use std::path::{Component, Path, PathBuf};
 mod options;
 mod sources;
 mod unused;
-pub use options::{Selected, Setting, select_for};
+mod usage;
+pub use options::{
+    Description, Origin, SAVED_FILE, Selected, Setting, describe, save, select_for, unknown_option,
+};
 pub use sources::{Sources, read_with_libraries};
-pub use unused::{GeneratedFiles, SwitchedOff};
+pub use unused::{GeneratedFiles, KeptByTests, SwitchedOff};
+pub use usage::{Usage, usage};
 
 pub const FILE: &str = "easypp.conf";
 
