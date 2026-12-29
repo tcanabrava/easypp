@@ -29,6 +29,7 @@ pub const FILE: &str = "easypp.conf";
 pub struct Configuration {
     pub version: Option<String>,
     pub dependency_manager: Option<DependencyManagerKind>,
+    pub pkg_config_prefix: Option<PathBuf>,
     #[serde(default)]
     pub environment: BTreeMap<String, Environment>,
     #[serde(default)]
@@ -452,6 +453,16 @@ pub fn read_exclusions(root: &Path) -> Result<Vec<SourcePattern>, String> {
 pub fn read(root: &Path) -> Result<Configuration, String> {
     let path = root.join(FILE);
     let configuration: Configuration = read_file(&path)?;
+    if let Some(prefix) = &configuration.pkg_config_prefix {
+        if prefix.as_os_str().is_empty() {
+            return Err(format!(
+                "{}: pkg_config_prefix cannot be empty",
+                path.display()
+            ));
+        }
+        std::env::join_paths([root.join(prefix)])
+            .map_err(|e| format!("{}: invalid pkg_config_prefix: {e}", path.display()))?;
+    }
     validate_sources(&path, &configuration.dependencies)?;
     options::validate(&configuration.options).map_err(|e| format!("{}: {e}", path.display()))?;
     for (name, profile) in &configuration.environment {

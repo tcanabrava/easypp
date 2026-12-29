@@ -95,6 +95,7 @@ struct Configured {
     manifest: Option<(PathBuf, String)>,
     mxe_packages: Vec<String>,
     kind: Kind,
+    project_dirs: Vec<PathBuf>,
     metadata_dirs: Vec<PathBuf>,
 }
 
@@ -108,6 +109,7 @@ static CONFIGURED: RwLock<Configured> = RwLock::new(Configured {
     },
     manifest: None,
     mxe_packages: Vec::new(),
+    project_dirs: Vec::new(),
     metadata_dirs: Vec::new(),
 });
 
@@ -212,11 +214,16 @@ fn configure_packages(
         Kind::Vcpkg => manifests::vcpkg_dirs(&dirs, opts.release)?,
         Kind::Spack => manifests::spack_dirs(&dirs.manifests),
     };
+    let project_dirs = match (&config.pkg_config_prefix, &opts.cross) {
+        (Some(prefix), None) => prefix_dirs(&root.join(prefix)),
+        _ => Vec::new(),
+    };
     *CONFIGURED.write().unwrap() = Configured {
         kind,
         dirs,
         manifest,
         mxe_packages,
+        project_dirs,
         metadata_dirs,
     };
     Ok(kind)
@@ -226,13 +233,30 @@ pub fn kind() -> Kind {
     CONFIGURED.read().unwrap().kind
 }
 
+pub fn prefix_dirs(prefix: &Path) -> Vec<PathBuf> {
+    ["lib/pkgconfig", "lib64/pkgconfig", "share/pkgconfig"]
+        .map(|suffix| prefix.join(suffix))
+        .into()
+}
+
 pub fn metadata_dirs() -> Vec<PathBuf> {
     CONFIGURED.read().unwrap().metadata_dirs.clone()
 }
 
-/// Existing package-manager search paths, in precedence order.
+pub fn has_project_prefix() -> bool {
+    !CONFIGURED.read().unwrap().project_dirs.is_empty()
+}
+
+/// A prefix extends PKG_CONFIG_PATH. Only the package manager's own files
+/// get priority over other providers sharing the same include directory.
 pub fn pkg_config_dirs() -> impl Iterator<Item = PathBuf> {
-    metadata_dirs().into_iter().filter(|dir| dir.is_dir())
+    let config = CONFIGURED.read().unwrap();
+    config
+        .metadata_dirs
+        .clone()
+        .into_iter()
+        .chain(config.project_dirs.clone())
+        .filter(|dir| dir.is_dir())
 }
 
 pub fn metadata_files() -> Vec<PathBuf> {
@@ -281,7 +305,7 @@ pub fn pc_paths(dir: impl AsRef<Path>) -> impl Iterator<Item = PathBuf> {
         .filter(|file| file.extension().is_some_and(|ext| ext == "pc"))
 }
 
-pub(crate) fn pc_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+pub fn pc_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
     pc_paths(dir).filter(|path| path.is_file())
 }
 

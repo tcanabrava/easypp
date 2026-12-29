@@ -130,6 +130,12 @@ but preserves variables already exported by your shell.
 Projects without environment tables can still discover modules automatically
 in an initialized Lmod shell. Easypp saves those choices in `easypp.lock`.
 
+If CMake installs a Fortran library into `build_prefix`, set
+[`pkg_config_prefix = "build_prefix"`](build.md#system-dependencies) at the
+top of `easypp.conf`. Easypp can then find its `.pc` file and follow
+`Requires: ompi-fort` through the Open MPI module. Leave `PKG_CONFIG_PATH`
+out of `.env` so it keeps the module's directories.
+
 For a reproducible build, load your stack and run `easypp build --release
 --report` on a compute node. Save `build/environment/hpc/release/build-report.json` for the
 `hpc` profile or `build/release/build-report.json` for the default build. In another allocation, reload the same stack and run

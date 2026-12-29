@@ -511,10 +511,11 @@ endif()
     } else {
         let _ = writeln!(w, "set(EASYPP_WARNINGS {})\n", builder::WARNINGS.join(" "));
     }
-    if deps
-        .pc
-        .keys()
-        .any(|name| dependency::provider(name).is_some())
+    if (!deps.pc.is_empty() && dependency::has_project_prefix())
+        || deps
+            .pc
+            .keys()
+            .any(|name| dependency::provider(name).is_some())
     {
         let mut paths = Vec::new();
         for dir in dependency::pkg_config_dirs() {

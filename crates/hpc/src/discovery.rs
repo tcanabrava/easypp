@@ -90,7 +90,9 @@ pub(super) fn resolve(
                 if let Some(providers) = system::header_providers(opts) {
                     command.env(easypp_core::toolchain::HEADER_PROVIDERS, providers);
                 }
-                if easypp_deps::dependency::kind() != easypp_deps::dependency::Kind::None {
+                if easypp_deps::dependency::kind() != easypp_deps::dependency::Kind::None
+                    || easypp_deps::dependency::has_project_prefix()
+                {
                     command.arg("--managed");
                     if let Some(name) = &opts.environment {
                         command.arg("--environment").arg(name);

@@ -19,6 +19,121 @@ fn invoke(project: &Project, args: &[&str]) -> Output {
     command(project, args).output().unwrap()
 }
 
+#[test]
+fn project_prefix_keeps_module_packages_and_tracks_metadata() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("prefix");
+    p.write(
+        "easypp.conf",
+        "pkg_config_prefix = 'build_prefix'\n[environment.hpc.lmod]\nmodules = ['mpi/1']\n",
+    )
+    .write(
+        "lmod",
+        r#"#!/bin/sh
+case "$2 $3" in
+    'load mpi/1') echo 'export LOADEDMODULES=mpi/1 PKG_CONFIG_PATH="$MODULEPATH"' ;;
+    *) echo "$@" >> "$MODULEPATH/unexpected"; exit 1 ;;
+esac
+"#,
+    )
+    .write(
+        "src/bin/check.c",
+        "#include <inq_fortran.h>\n#include <solver.h>\n#include <stdio.h>\n\
+             int main(void) { printf(\"version=%d\\n\", LOCAL_VERSION); }\n",
+    )
+    .write(
+        "build_prefix/include/inq_fortran.h",
+        "#include <module_mpi.h>\n#include <support.h>\n",
+    )
+    .write("build_prefix/support/support.h", "")
+    .write("module/mpi/module_mpi.h", "")
+    // An older installation in the prefix also references the solver's
+    // headers. It must not outrank the module that actually supplies them.
+    .write(
+        "module/include/solver.h",
+        "#ifndef SOLVER\n#error wrong provider\n#endif\n",
+    )
+    .write(
+        "module/solver.pc",
+        "Name: solver\nDescription: module\nVersion: 1\nCflags: -I${pcfiledir}/include -DSOLVER\n",
+    )
+    .write(
+        "build_prefix/lib/pkgconfig/old.pc",
+        &format!(
+            "Name: old\nDescription: fixture\nVersion: 1\nCflags: -I{}/module/include\n",
+            p.dir.display()
+        ),
+    )
+    .write(
+        "module/ompi-fort.pc",
+        "Name: MPI\nDescription: module\nVersion: 1\nCflags: -I${pcfiledir}/mpi\n",
+    )
+    .write(
+        "module/inq-fortran.pc",
+        "Name: old\nDescription: shadowed\nVersion: 0\nCflags: -DLOCAL_VERSION=0\n",
+    )
+    .write(
+        "build_prefix/lib/pkgconfig/inq-fortran.pc",
+        "Name: INQ\nDescription: fixture\nVersion: 1\nRequires: ompi-fort support\n\
+             Cflags: -I${pcfiledir}/../../include\n",
+    )
+    .write(
+        "build_prefix/lib64/pkgconfig/support.pc",
+        "Name: support\nDescription: fixture\nVersion: 1\nRequires: settings\n\
+             Cflags: -I${pcfiledir}/../../support\n",
+    );
+    fs::set_permissions(p.dir.join("lmod"), fs::Permissions::from_mode(0o755)).unwrap();
+    for version in [1, 2] {
+        p.write(
+            "build_prefix/share/pkgconfig/settings.pc",
+            &format!("Name: settings\nDescription: fixture\nVersion: 1\nCflags: -DLOCAL_VERSION={version}\n"),
+        );
+        let out = command(
+            &p,
+            &["run", "--release", "--no-provision", "--environment", "hpc"],
+        )
+        .current_dir(p.dir.join("src"))
+        .env("LMOD_CMD", p.dir.join("lmod"))
+        .env("MODULEPATH", p.dir.join("module"))
+        .env_remove("LOADEDMODULES")
+        .env_remove("PKG_CONFIG_PATH")
+        .env("PKG_CONFIG_LIBDIR", p.dir.join("empty"))
+        .output()
+        .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(!p.exists("module/unexpected"), "{}", text(&out));
+        assert!(
+            text(&out).contains(&format!("version={version}")),
+            "{}",
+            text(&out)
+        );
+    }
+    let export = command(&p, &["export-cmake", "--environment", "local"])
+        .env("PKG_CONFIG_PATH", p.dir.join("module"))
+        .env("PKG_CONFIG_LIBDIR", p.dir.join("empty"))
+        .output()
+        .unwrap();
+    assert!(export.status.success(), "{}", text(&export));
+    let cmake = fs::read_to_string(p.dir.join("CMakeLists.txt")).unwrap();
+    assert!(cmake.contains("${PROJECT_SOURCE_DIR}/build_prefix/lib/pkgconfig"));
+    assert!(cmake.contains("$ENV{PKG_CONFIG_PATH}"));
+}
+
+#[test]
+fn invalid_pkg_config_prefix_is_diagnosed() {
+    let p = Project::temporary("bad-prefix");
+    p.write("src/bin/check.c", "int main(void) { return 0; }\n");
+    for prefix in ["", "one:two"] {
+        p.write("easypp.conf", &format!("pkg_config_prefix = '{prefix}'\n"));
+        let error = p.fails(&["info"]);
+        assert!(error.contains("pkg_config_prefix"), "{error}");
+    }
+}
+
 fn fixture(project: &Project, name: &str, body: &str) {
     use std::os::unix::fs::PermissionsExt;
     let script = format!("tools/{name}");

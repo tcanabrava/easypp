@@ -115,6 +115,24 @@ impl Config {
             hash.update(file);
             hash.update(contents);
         }
+        // A newly installed package may replace a previously discovered module.
+        if let Some(prefix) = easypp_core::project_config::read(root)?.pkg_config_prefix {
+            hash.update(prefix.as_os_str().as_encoded_bytes());
+            for dir in easypp_deps::dependency::prefix_dirs(&prefix) {
+                let files: BTreeSet<_> =
+                    easypp_deps::dependency::pc_files(&root.join(&dir)).collect();
+                for file in files {
+                    hash.update(
+                        dir.join(file.file_name().unwrap())
+                            .as_os_str()
+                            .as_encoded_bytes(),
+                    );
+                    easypp_core::generated::open_regular(&file)
+                        .and_then(|mut data| io::copy(&mut data, &mut hash))
+                        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+                }
+            }
+        }
         Ok(format!("{:x}", hash.finalize()))
     }
 
@@ -302,6 +320,19 @@ mod tests {
         fs::write(&path, profile).unwrap();
         let original = inputs();
         fs::write(&path, profile.replace('2', "4")).unwrap();
+        assert_eq!(inputs(), original);
+
+        fs::write(&path, format!("pkg_config_prefix = 'local'\n{profile}")).unwrap();
+        let empty = inputs();
+        assert_ne!(empty, original);
+        let pc = root.join("local/lib/pkgconfig/example.pc");
+        fs::create_dir_all(pc.parent().unwrap()).unwrap();
+        fs::write(&pc, "Version: 1\n").unwrap();
+        let installed = inputs();
+        assert_ne!(installed, empty);
+        fs::write(&pc, "Version: 2\n").unwrap();
+        assert_ne!(inputs(), installed);
+        fs::write(&path, profile).unwrap();
         assert_eq!(inputs(), original);
 
         fs::write(root.join("spack.yaml"), "spack: {specs: [fmt]}").unwrap();

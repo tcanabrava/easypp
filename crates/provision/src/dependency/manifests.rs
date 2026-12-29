@@ -54,10 +54,7 @@ pub(super) fn install_vcpkg(dirs: &ProviderDirs, opts: &Options) -> Result<(), S
 }
 
 pub(super) fn spack_dirs(root: &Path) -> Vec<PathBuf> {
-    let view = spack_view(root);
-    ["lib/pkgconfig", "lib64/pkgconfig", "share/pkgconfig"]
-        .map(|suffix| view.join(suffix))
-        .into()
+    super::prefix_dirs(&spack_view(root))
 }
 
 pub(super) fn spack_current(dirs: &ProviderDirs, request: Option<&str>) -> Result<bool, String> {

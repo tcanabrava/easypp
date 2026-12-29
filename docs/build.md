@@ -385,6 +385,20 @@ package looks up pkg-config dependencies when configuring the client.
 
 ### System dependencies
 
+If another build installs dependencies with `.pc` files, put its install
+prefix at the top of `easypp.conf`, before any tables.
+
+```toml
+pkg_config_prefix = "build_prefix"
+```
+
+Relative paths start at the project root. For native builds, easypp searches
+`lib/pkgconfig`, `lib64/pkgconfig` and `share/pkgconfig` under that prefix
+after managed packages and before the shell's `PKG_CONFIG_PATH`. This lets a
+local package require libraries from loaded modules. Leave the setting out
+when pkg-config already finds your dependencies. Cross builds keep using
+their target's search paths.
+
 - **System libraries** (Linux): `#include` a system header and easypp
   links the library that provides it. It checks these rules in order:
   1. A pkg-config package named like the header: `<SDL2/SDL.h>` → `sdl2`,
