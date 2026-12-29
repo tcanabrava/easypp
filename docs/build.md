@@ -31,10 +31,11 @@ own builds may make additional decisions that easypp cannot report.
   the compiler that `CC` and `CXX` select. Other macros, such as `HAVE_HDF5`,
   can come from anywhere, so easypp still links the packages of those blocks.
   Declare them as [project options](#project-options) to link only what is selected.
-  The build ignores the CUDA runtime and NCCL, and `export-cmake` and recipes ignore every
-  package, when the compiler finds that the current flags switch its blocks off.
-  This also works when a configuration header defines the guard and a header
-  under a project `-I` directory includes the CUDA runtime.
+  Easypp asks the compiler whether the current flags switch off includes
+  for the CUDA runtime, NCCL and pkg-config dependencies inferred from
+  headers whose packages link the CUDA driver, runtime or cuBLAS. This
+  also works through configuration headers and project `-I` directories.
+  `export-cmake` and recipes check all packages this way.
   Blocks that depend on `__has_include` or `NDEBUG` always count.
   For macro-based includes, easypp asks the C or C++ compiler which project
   headers the macro selects. Probes across libraries share the build's job

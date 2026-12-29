@@ -415,6 +415,80 @@ fn cuda_guard_in_vendor_header_follows_project_option() {
     }
 }
 
+#[test]
+fn inactive_cuda_packages_stay_out_of_links_and_installs() {
+    let p = Project::temporary("gpu-packages");
+    p.write(
+        "easypp.conf",
+        "[options]\naccel = false\n[[compile]]\npath = 'src'\nflags = ['-Ivendor']\n",
+    )
+    .write("src/bin/app.cpp", "#include <sim/sim.h>\nint main() {}\n")
+    .write("src/libs/sim/sim.cpp", "#include \"sim.h\"\n")
+    .write(
+        "src/libs/sim/sim.h",
+        "#ifdef WITH_ACCEL\n#define ENABLE_GPU\n#endif\n\
+         #ifdef ENABLE_GPU\n#include <adapter.h>\n#endif\n",
+    )
+    .write(
+        "vendor/adapter.h",
+        "#include <driver_types.h>\n#include <cublas_v2.h>\n",
+    );
+    for (lib, header) in [("cuda", "driver_types.h"), ("cublas", "cublas_v2.h")] {
+        p.write(&format!("sdk/{lib}/{header}"), "")
+            .write(&format!("sdk/lib{lib}.a"), "!<arch>\n")
+            .write(
+                &format!("sdk/{lib}.pc"),
+                &format!(
+                    "Name: {lib}\nDescription: fixture\nVersion: 1\n\
+                     Cflags: -I${{pcfiledir}}/{lib}\nLibs: -L${{pcfiledir}} -l{lib}\n"
+                ),
+            );
+    }
+    let run = |args: &[&str]| {
+        let out = Command::new(easypp())
+            .args(["-r", "-v"])
+            .args(args)
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("sdk"))
+            .env_remove("PKG_CONFIG_PATH")
+            .env_remove("DESTDIR")
+            .output()
+            .unwrap();
+        let log = text(&out);
+        assert!(out.status.success(), "{log}");
+        log
+    };
+    for (flag, enabled) in [("--without", false), ("--with", true)] {
+        let prefix = p.dir.join(flag);
+        let log = run(&[
+            "install",
+            flag,
+            "accel",
+            "--prefix",
+            prefix.to_str().unwrap(),
+        ]);
+        let pc = fs::read_to_string(prefix.join("lib/pkgconfig/sim.pc")).unwrap();
+        let cmake = fs::read_to_string(prefix.join("lib/cmake/p/pConfig.cmake")).unwrap();
+        for lib in ["cuda", "cublas"] {
+            let link = format!("-l{lib}");
+            assert_eq!(
+                log.split_whitespace().any(|arg| arg == link),
+                enabled,
+                "{log}"
+            );
+            assert_eq!(pc.contains(lib), enabled, "{pc}");
+            assert_eq!(cmake.contains(lib), enabled, "{cmake}");
+        }
+    }
+    // The driver is also needed by an unguarded source. Only cuBLAS is inactive.
+    p.write(
+        "src/bin/other.cpp",
+        "#include <driver_types.h>\nint main() {}\n",
+    );
+    let log = run(&["build", "--without", "accel"]);
+    assert!(log.contains("-lcuda") && !log.contains("-lcublas"), "{log}");
+}
+
 /// Portable codes include CUDA behind a macro. A machine without the toolkit
 /// must build them while the macro is off.
 #[test]

@@ -6,7 +6,7 @@ use super::{
     shared_export_symbol,
 };
 use crate::{builder, cache::CompilePaths};
-use easypp_core::source::{CUDA_RUNTIME_HEADERS, Lang, NCCL_HEADER};
+use easypp_core::source::{Lang, NCCL_HEADER};
 use easypp_core::{depfile, generated, inactive, options::Options, parallel, process, ui};
 use easypp_deps::system::{SysDep, System};
 use serde::{Deserialize, Serialize};
@@ -61,7 +61,7 @@ impl Discovery<'_> {
     pub(super) fn inactive_header(&self, header: &str) -> bool {
         // Wait for the scan to reach a candidate. Headers found through -I
         // can introduce CUDA without appearing in the component inventory.
-        if !self.exports && !self.requires_cuda(header) {
+        if self.inactive.get().is_none() && !self.needs_probe(header) {
             return false;
         }
         self.inactive
@@ -69,24 +69,31 @@ impl Discovery<'_> {
             .contains(header)
     }
 
-    fn requires_cuda(&self, header: &str) -> bool {
-        // An explicit pin can override even a CUDA runtime header.
-        (header == NCCL_HEADER || CUDA_RUNTIME_HEADERS.contains(&header))
-            && self.system.resolve(header).is_some_and(|dep| {
-                self.system
-                    .with_companions(header, &dep)
-                    .contains(&SysDep::CudaRuntime)
-            })
+    fn needs_probe(&self, header: &str) -> bool {
+        let Some(dep) = self.system.resolve(header) else {
+            return false;
+        };
+        if self.exports || dep == SysDep::CudaRuntime {
+            return true;
+        }
+        if header == NCCL_HEADER {
+            return self
+                .system
+                .with_companions(header, &dep)
+                .contains(&SysDep::CudaRuntime);
+        }
+        // Toolkit packages also supply headers like <mma.h> that don't
+        // name CUDA. Use their direct link requirements and respect pins.
+        matches!(dep, SysDep::Pkg(_))
+            && self
+                .system
+                .inferred_library_names(header, &dep)
+                .iter()
+                .any(|lib| matches!(lib.as_str(), "cuda" | "cudart" | "cublas"))
     }
 
     fn inactive_headers(&self) -> BTreeSet<String> {
-        let wanted = |header: &str| {
-            if self.exports {
-                self.system.resolve(header).is_some()
-            } else {
-                self.requires_cuda(header)
-            }
-        };
+        let wanted = |header: &str| self.needs_probe(header);
         let mut units = Vec::new();
         for (entry, files) in &self.inventory {
             let rules = self.source_includes(entry);
