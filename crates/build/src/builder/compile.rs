@@ -304,8 +304,8 @@ impl CompileClass {
         }
     }
 
-    pub(crate) fn of(src: &Path, generated_dir: &Path) -> Self {
-        let lang = Lang::of(src).expect("only sources are compiled");
+    pub(crate) fn of(opts: &Options, src: &Path, generated_dir: &Path) -> Self {
+        let lang = opts.language(src).expect("only sources are compiled");
         use easypp_deps::{glib, protobuf, soap};
         let generated = src.strip_prefix(generated_dir).ok();
         let dirs = [
@@ -320,7 +320,8 @@ impl CompileClass {
         });
         Self {
             lang,
-            unrecognized: Lang::unrecognized_cpp(src),
+            unrecognized: Lang::unrecognized_cpp(src)
+                || (lang == Lang::Cuda && Lang::of(src) == Some(Lang::Cpp)),
             third_party: src.starts_with("src/thirdparty"),
             grammar,
             c_flags: generated.map(generated_c_flags).unwrap_or_default(),
@@ -373,7 +374,7 @@ pub(super) fn compile_flags(
     let mut flags = compile_class_flags(
         project,
         opts,
-        CompileClass::of(src, &opts.dir().join("gen")),
+        CompileClass::of(opts, src, &opts.dir().join("gen")),
         unit.flags,
         project.modules.is_standard_source(src),
     );
@@ -419,7 +420,8 @@ fn source_class_flags(
     let mut cmd = toolchain::driver(opts, lang).argv();
     cmd.push(std.into());
     if class.unrecognized {
-        cmd.extend(["-x".into(), "c++".into()]);
+        let language = if lang == Lang::Cuda { "cu" } else { "c++" };
+        cmd.extend(["-x".into(), language.into()]);
     }
     if let Some(target) = &opts.cross {
         cmd.extend(target.flags(lang));
@@ -523,6 +525,7 @@ mod tests {
 
     #[test]
     fn only_generated_bindings_compile_without_warnings() {
+        let opts = Options::default();
         let generated = Path::new("build/release/gen");
         for (source, expected) in [
             ("bin/client/soap/soapC.c", true),
@@ -531,10 +534,10 @@ mod tests {
             ("libs/api/moc_window.cpp", false),
             ("libs/protobuf/moc_window.cpp", false),
         ] {
-            let class = CompileClass::of(&generated.join(source), generated);
+            let class = CompileClass::of(&opts, &generated.join(source), generated);
             assert_eq!(class.generated_binding, expected, "{source}");
         }
-        let own = CompileClass::of(Path::new("src/libs/api/soap/a.c"), generated);
+        let own = CompileClass::of(&opts, Path::new("src/libs/api/soap/a.c"), generated);
         assert!(!own.generated_binding);
     }
 }

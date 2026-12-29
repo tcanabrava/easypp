@@ -438,6 +438,30 @@ fn is_clang(compiler: &Compiler) -> bool {
 pub const HEADER_PROVIDERS: &str = "EASYPP_HEADER_PROVIDERS";
 pub const ENV_FILE_ID: &str = "EASYPP_ENV_FILE_ID";
 
+pub const NVCC_ENVIRONMENT: &[&str] = &["NVCC_CCBIN", "NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS"];
+
+/// NVCC adds these arguments internally, after a compiler cache sees the command.
+pub fn nvcc_environment(program: &std::ffi::OsStr) -> Option<&'static str> {
+    if std::path::Path::new(program).file_name()? != "nvcc" {
+        return None;
+    }
+    static ID: LazyLock<Option<String>> = LazyLock::new(|| {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        let mut present = false;
+        for &key in NVCC_ENVIRONMENT {
+            if let Some(value) = std::env::var_os(key) {
+                hash.update(key);
+                hash.update(value.as_encoded_bytes());
+                hash.update([0]);
+                present = true;
+            }
+        }
+        present.then(|| format!("{:x}", hash.finalize()))
+    });
+    ID.as_deref()
+}
+
 pub const ENVIRONMENT_VARIABLES: &[&str] = &[
     HEADER_PROVIDERS,
     "LOADEDMODULES",

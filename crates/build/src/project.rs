@@ -80,6 +80,8 @@ impl BuildSelection {
 #[derive(Debug, Default)]
 pub struct BuildInputs {
     pub sources: Vec<PathBuf>,
+    /// Sources that contribute device code, including C++ selected by an option.
+    pub cuda_sources: BTreeSet<PathBuf>,
     /// Transitive project libraries in static-link order (dependents first).
     pub libs: Vec<String>,
     /// Direct libraries and their public closure, in linker order.
@@ -114,7 +116,14 @@ impl BuildInputs {
     pub fn compile_inputs(&self) -> impl Iterator<Item = (&Path, Lang)> {
         self.sources
             .iter()
-            .map(|src| (src.as_path(), Lang::of(src).expect("translation unit")))
+            .map(|src| {
+                let lang = if self.cuda_sources.contains(src) {
+                    Lang::Cuda
+                } else {
+                    Lang::of(src).expect("translation unit")
+                };
+                (src.as_path(), lang)
+            })
             .chain(self.codegen.qt.moc_headers().map(|path| (path, Lang::Cpp)))
             .chain(
                 self.codegen
@@ -395,7 +404,8 @@ impl Project {
     }
 
     pub fn has_cuda_sources(&self) -> bool {
-        crate::cuda::contains_sources(self.build_inputs().flat_map(|build| &build.sources))
+        self.build_inputs()
+            .any(|build| !build.cuda_sources.is_empty())
     }
 
     /// The component itself followed by its libraries in link order.
@@ -407,10 +417,8 @@ impl Project {
     }
 
     pub fn target_has_cuda_sources(&self, target: &Target) -> bool {
-        crate::cuda::contains_sources(
-            self.linked_inputs(&target.build)
-                .flat_map(|build| &build.sources),
-        )
+        self.linked_inputs(&target.build)
+            .any(|build| !build.cuda_sources.is_empty())
     }
 }
 
@@ -1065,7 +1073,13 @@ impl Discovery<'_> {
         build.codegen.angle_dirs = scan.angle_dirs;
         build.header_libraries = self.header_libraries(scan.external, name)?;
         let mut packages = build.codegen.packages(self.system)?;
-        if crate::cuda::contains_sources(&build.sources) {
+        build.cuda_sources = build
+            .sources
+            .iter()
+            .filter(|src| self.opts.language(src) == Some(Lang::Cuda))
+            .cloned()
+            .collect();
+        if !build.cuda_sources.is_empty() {
             packages.push(SysDep::CudaRuntime);
         }
         Ok((scan.libs, packages))

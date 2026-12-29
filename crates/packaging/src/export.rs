@@ -1025,7 +1025,9 @@ fn component_sources(
     for src in &build.sources {
         let path = source_path(project, dir, src);
         source_options(w, &path, cmake_arguments(rule_options(project, src)));
-        if Lang::unrecognized_cpp(src) {
+        if build.cuda_sources.contains(src) && Lang::of(src) == Some(Lang::Cpp) {
+            let _ = writeln!(w, "set_property(SOURCE {path} PROPERTY LANGUAGE CUDA)");
+        } else if Lang::unrecognized_cpp(src) {
             let _ = writeln!(w, "set_property(SOURCE {path} PROPERTY LANGUAGE CXX)");
         }
         if project.modules.provides(src) {

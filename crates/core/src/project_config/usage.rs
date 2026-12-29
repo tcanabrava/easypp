@@ -138,7 +138,8 @@ pub fn usage(root: &Path, options: &[Description], jobs: usize) -> Result<Usage,
     let mut usage = Usage::default();
     for option in options {
         usage.files.insert(option.name.clone(), BTreeSet::new());
-        if !option.paths.is_empty() || !option.headers.is_empty() {
+        if !option.paths.is_empty() || !option.headers.is_empty() || !option.cuda_sources.is_empty()
+        {
             usage.indirect.insert(option.name.clone());
         }
     }

@@ -52,7 +52,7 @@ impl Modules {
         let mut graph = Self::default();
         let mut lexical = cache::Lexical::load(opts, cache_enabled);
         let mut sources: Vec<_> = sources
-            .filter(|src| Lang::of(src.path) == Some(Lang::Cpp))
+            .filter(|src| opts.language(src.path) == Some(Lang::Cpp))
             .filter_map(|src| lexical.parse(src.path).map(|unit| (src, unit)))
             .collect();
         lexical.save();

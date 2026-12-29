@@ -5,6 +5,7 @@ use crate::cond::{Known, Platform};
 use crate::cross;
 use crate::layout::{self, BUILD_DIR};
 use crate::project_config::{self, HeaderPin, Selected, Setting, SourcePattern, SwitchedOff};
+use crate::source::Lang;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
@@ -35,6 +36,7 @@ pub struct Options {
     pub without: Vec<String>,
     known: OnceLock<Known>,
     selected: Selected,
+    source_root: PathBuf,
     project_lock: Option<Arc<layout::ProjectLock>>,
     compiler_caches: OnceLock<CompilerCaches>,
 }
@@ -58,6 +60,7 @@ impl Default for Options {
             without: Vec::new(),
             known: OnceLock::new(),
             selected: Selected::default(),
+            source_root: PathBuf::new(),
             project_lock: None,
             compiler_caches: OnceLock::new(),
         }
@@ -149,7 +152,14 @@ impl Options {
             options: selected.macros.clone(),
         });
         self.selected = selected;
+        self.source_root = root.to_owned();
         Ok(())
+    }
+
+    /// HPC probes use absolute paths before entering the project directory.
+    pub fn language(&self, source: &Path) -> Option<Lang> {
+        let path = source.strip_prefix(&self.source_root).unwrap_or(source);
+        Lang::classify(path, &self.selected.cuda_sources)
     }
 
     /// Adds the options of source dependencies, which are only known once

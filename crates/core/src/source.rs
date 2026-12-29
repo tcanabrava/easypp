@@ -4,7 +4,8 @@ use crate::cond::{Conditions, Known};
 use crate::layout::{
     ExecutableSelection, LIBS_DIR, NameFilter, THIRDPARTY_DIR, sorted_entries, walk,
 };
-use crate::project_config::{Configuration, excluded};
+use crate::options::Options;
+use crate::project_config::{Configuration, SourcePattern, excluded};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,16 +18,24 @@ pub enum Lang {
 }
 
 impl Lang {
-    /// The language of a translation unit, or `None` if the file is not one.
+    /// Language by extension. Use `Options::language` for a selected build.
     pub fn of(path: &Path) -> Option<Lang> {
+        Self::classify(path, &[])
+    }
+
+    pub(crate) fn classify(path: &Path, cuda_sources: &[SourcePattern]) -> Option<Lang> {
         match path.extension()?.to_str()? {
-            "c" => Some(Lang::C),
-            "cu" => Some(Lang::Cuda),
-            "cpp" | "cc" | "cxx" | "c++" | "CPP" | "C" | "cppm" | "ixx" | "ccm" | "cxxm" => {
-                Some(Lang::Cpp)
-            }
-            _ if Self::unrecognized_cpp(path) => Some(Lang::Cpp),
-            _ => None,
+            "c" => return Some(Lang::C),
+            "cu" => return Some(Lang::Cuda),
+            "cppm" | "ixx" | "ccm" | "cxxm" => return Some(Lang::Cpp),
+            "cpp" | "cc" | "cxx" | "c++" | "CPP" | "C" => (),
+            _ if Self::unrecognized_cpp(path) => (),
+            _ => return None,
+        }
+        if cuda_sources.iter().any(|rule| rule.matches(path)) {
+            Some(Lang::Cuda)
+        } else {
+            Some(Lang::Cpp)
         }
     }
 
@@ -347,7 +356,7 @@ pub fn project_dependencies(
     root: &Path,
     executables: &ExecutableSelection,
     config: &Configuration,
-    known: &Known,
+    opts: &Options,
 ) -> ProjectDependencies {
     let thirdparty = root.join(THIRDPARTY_DIR);
     let vendors = config.vendors(root);
@@ -366,9 +375,9 @@ pub fn project_dependencies(
 
     let mut deps = ProjectDependencies::default();
     for file in files {
-        deps.uses_cuda |= Lang::of(&file) == Some(Lang::Cuda);
+        deps.uses_cuda |= opts.language(&file) == Some(Lang::Cuda);
         if let (Ok(text), Some(parent)) = (fs::read_to_string(&file), file.parent()) {
-            for token in include_tokens(&text, known) {
+            for token in include_tokens(&text, opts.known()) {
                 let (name, quoted) = include_target(&token);
                 if !(token.starts_with('#') || quoted && parent.join(name).is_file()) {
                     deps.headers.insert(name.to_owned());
@@ -518,7 +527,7 @@ mod tests {
                 project.path(),
                 &ExecutableSelection::ALL,
                 &Configuration::default(),
-                &crate::cond::Platform::Linux.into(),
+                &Options::default(),
             )
         };
         assert_eq!(scan().headers, BTreeSet::from(["local.h".into()]));
@@ -544,7 +553,7 @@ mod tests {
             project.path(),
             &selection,
             &Configuration::default(),
-            &crate::cond::Platform::Linux.into(),
+            &Options::default(),
         );
         assert_eq!(
             deps.headers,
@@ -574,7 +583,7 @@ mod tests {
             root,
             &ExecutableSelection::ALL,
             &config,
-            &crate::cond::Platform::Linux.into(),
+            &Options::default(),
         );
         assert_eq!(deps.headers, BTreeSet::from(["external.h".into()]));
         assert!(!deps.uses_cuda);
@@ -604,7 +613,7 @@ mod tests {
                 project.path(),
                 &executables,
                 &Configuration::default(),
-                &crate::cond::Platform::Linux.into(),
+                &Options::default(),
             )
         };
         let deps = scan();

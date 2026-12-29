@@ -2,7 +2,6 @@
 
 use crate::{
     cache::CompilePaths,
-    cuda,
     project::{BuildInputs, Kind, Project, Target},
 };
 use easypp_core::{
@@ -144,11 +143,9 @@ pub fn check(
 ) -> Result<TestInputs, String> {
     if let Some(cuda) = &project.cuda
         && cuda.architecture().is_none()
-        && cuda::contains_sources(
-            project
-                .selected_inputs(targets.iter().copied())
-                .flat_map(|build| &build.sources),
-        )
+        && project
+            .selected_inputs(targets.iter().copied())
+            .any(|build| !build.cuda_sources.is_empty())
     {
         return Err("frozen build: select the recorded CUDA architecture with `easypp cuda-arch` before building".into());
     }
@@ -385,6 +382,14 @@ pub fn snapshot(
             "compile_flags": build.cflags,
             "link_flags": build.link_flags,
         });
+        let promoted: Vec<_> = build
+            .cuda_sources
+            .iter()
+            .filter(|src| Lang::of(src) == Some(Lang::Cpp))
+            .collect();
+        if !promoted.is_empty() {
+            entry["cuda_sources"] = json!(promoted);
+        }
         for (source, _) in build.compile_inputs() {
             let options: Vec<_> = project.compile_options(source).collect();
             if !options.is_empty() {
@@ -407,6 +412,11 @@ pub fn snapshot(
     let modules = std::env::var("LOADEDMODULES").unwrap_or_default();
     let environment: BTreeMap<_, _> = toolchain::ENVIRONMENT_VARIABLES
         .iter()
+        .chain(
+            toolchain::NVCC_ENVIRONMENT
+                .iter()
+                .filter(|_| project.cuda.is_some()),
+        )
         .chain(std::iter::once(&toolchain::ENV_FILE_ID))
         .filter_map(|&name| {
             std::env::var_os(name).map(|value| (name, value.to_string_lossy().into_owned()))

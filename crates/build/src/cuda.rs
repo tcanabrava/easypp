@@ -1,15 +1,9 @@
 //! CUDA toolkit discovery for native builds.
-use easypp_core::{options::Options, process, source::Lang, ui};
+use easypp_core::{options::Options, process, ui};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
-
-pub fn contains_sources<'a>(sources: impl IntoIterator<Item = &'a PathBuf>) -> bool {
-    sources
-        .into_iter()
-        .any(|source| Lang::of(source) == Some(Lang::Cuda))
-}
 
 pub const STANDARD: &str = "20";
 pub const HOST_WARNINGS: &str = "-Xcompiler=-Wall,-Wextra,-Werror";

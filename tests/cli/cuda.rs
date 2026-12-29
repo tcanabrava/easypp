@@ -377,6 +377,153 @@ fn build_without_toolkit(project: &Project) -> impl Fn(&[&str]) -> Output {
 }
 
 #[test]
+fn option_selects_cuda_for_existing_cpp_sources() {
+    let p = Project::temporary("cuda-option");
+    let config =
+        "[options]\ngpu = { cuda_sources = ['src/libs/math', 'src/bin/demo/kernel.cpp'] }\n";
+    p.write("easypp.conf", config)
+        .write("src/libs/math/answer.hpp", "int answer();\n")
+        .write(
+            "src/libs/math/answer.cpp",
+            r#"#include "answer.hpp"
+#ifdef WITH_GPU
+__device__ int device_answer() { return 42; }
+#endif
+int answer() { return 42; }
+"#,
+        )
+        .write(
+            "src/bin/demo/kernel.cpp",
+            r#"#ifdef WITH_GPU
+__device__ int device_answer();
+__global__ void kernel(int* result) { *result = device_answer(); }
+#endif
+"#,
+        )
+        .write(
+            "src/bin/demo/main.cpp",
+            r#"#include <math/answer.hpp>
+#ifdef __CUDACC__
+#error Only kernel.cpp needs CUDA here
+#endif
+int main() { return answer() != 42; }
+"#,
+        );
+    let cpu = build_without_toolkit(&p);
+    let first = cpu(&[]);
+    assert!(first.status.success(), "{}", text(&first));
+    let missing = cpu(&["--with", "gpu"]);
+    assert!(
+        !missing.status.success() && text(&missing).contains("CUDA sources require nvcc"),
+        "{}",
+        text(&missing)
+    );
+    assert!(p.ok(&["options", "gpu"]).contains("compiles as CUDA"));
+    if !have("nvcc") {
+        return;
+    }
+    p.ok(&["cuda-arch", "default", "--with", "gpu"]);
+    let gpu = p.ok(&["build", "-r", "--with", "gpu", "--report"]);
+    assert!(gpu.contains("Device linking demo"), "{gpu}");
+    let db = || fs::read_to_string(p.dir.join("compile_commands.json")).unwrap();
+    assert!(db().contains("nvcc"));
+    let report = "build/release/build-report.json";
+    let recorded = fs::read_to_string(p.dir.join(report)).unwrap();
+    assert!(
+        recorded.contains("src/bin/demo/kernel.cpp")
+            && recorded.contains("src/libs/math/answer.cpp"),
+        "{recorded}"
+    );
+    let repeat = p.ok(&["build", "-r", "--with", "gpu", "--frozen", report]);
+    assert!(
+        !repeat.contains("Compiling") && !repeat.contains("Device linking"),
+        "{repeat}"
+    );
+    let changed_flags = Command::new(easypp())
+        .current_dir(&p.dir)
+        .args(["build", "-r", "--with", "gpu", "--frozen", report])
+        .env("NVCC_APPEND_FLAGS", "--extended-lambda")
+        .output()
+        .unwrap();
+    assert!(
+        !changed_flags.status.success() && text(&changed_flags).contains("NVCC_APPEND_FLAGS"),
+        "{}",
+        text(&changed_flags)
+    );
+    p.ok(&["run", "-r", "--with", "gpu"]);
+    if have("clang-tidy") {
+        let lint = p.ok(&["lint", "-r", "--with", "gpu"]);
+        assert!(lint.contains("Linting src/bin/demo/main.cpp"), "{lint}");
+        assert!(!lint.contains("Linting src/bin/demo/kernel.cpp"), "{lint}");
+        assert!(!lint.contains("Linting src/libs/math/answer.cpp"), "{lint}");
+    }
+    p.ok(&["export-cmake", "--with", "gpu"]);
+    if have("cmake") && have("ninja") {
+        for args in [
+            &[
+                "-S",
+                ".",
+                "-B",
+                "build-cmake",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ][..],
+            &["--build", "build-cmake"],
+        ] {
+            let out = Command::new("cmake")
+                .args(args)
+                .current_dir(&p.dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "cmake {args:?}: {}", text(&out));
+        }
+    }
+    p.write(
+        "easypp.conf",
+        &config.replace(", 'src/bin/demo/kernel.cpp'", ""),
+    );
+    let changed = p.fails(&["build", "-r", "--with", "gpu", "--frozen", report]);
+    assert!(changed.contains("cuda_sources"), "{changed}");
+    p.write("easypp.conf", config);
+    let back = cpu(&[]);
+    assert!(back.status.success(), "{}", text(&back));
+    assert!(!db().contains("nvcc"));
+    assert!(text(&back).contains("Compiling src/libs/math/answer.cpp"));
+    assert!(!text(&back).contains("Device linking"));
+}
+
+#[test]
+fn nvcc_environment_changes_rebuild_existing_cpp_sources() {
+    if !have("nvcc") {
+        return;
+    }
+    let p = Project::temporary("nvcc-env");
+    p.write(
+        "easypp.conf",
+        "[options]\ngpu = { cuda_sources = ['src'] }\n",
+    )
+    .write(
+        "src/bin/check.cpp",
+        "#include <cstdio>\nint main() { std::printf(\"result=%d\\n\", RESULT); }\n",
+    );
+    p.ok(&["cuda-arch", "--with", "gpu", "default"]);
+    for value in [41, 42] {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .args(["run", "-r", "--with", "gpu"])
+            .env("NVCC_PREPEND_FLAGS", format!("-DRESULT={value}"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && text(&out).contains(&format!("result={value}")),
+            "{}",
+            text(&out)
+        );
+    }
+}
+
+#[test]
 fn cuda_guard_in_vendor_header_follows_project_option() {
     let project = Project::temporary("vendor-cuda");
     project

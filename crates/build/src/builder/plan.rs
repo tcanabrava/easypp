@@ -347,7 +347,7 @@ impl<'a> BuildPlan<'a> {
         for component in self.components() {
             let mut classes = HashMap::new();
             for src in component.originals {
-                let class = CompileClass::of(src, &generated);
+                let class = CompileClass::of(self.opts, src, &generated);
                 let arguments = classes.entry(class).or_insert_with(|| {
                     let mut flags = DefaultHasher::new();
                     compile_class_flags(self.project, self.opts, class, &component.cflags, false)

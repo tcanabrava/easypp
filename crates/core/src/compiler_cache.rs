@@ -117,7 +117,8 @@ impl Launcher {
         let modules = self.name == "sccache" && uses_modules(args);
         let environment = std::env::var_os(ENV_FILE_ID);
         let cluster = crate::toolchain::cluster::identity();
-        if !modules && environment.is_none() && cluster.is_none() {
+        let nvcc = crate::toolchain::nvcc_environment(args[0].as_ref());
+        if !modules && environment.is_none() && cluster.is_none() && nvcc.is_none() {
             return Ok(());
         }
         let key = if self.name == "sccache" {
@@ -139,6 +140,10 @@ impl Launcher {
         }
         if let Some(id) = cluster {
             scope.push(":easypp-hpc:");
+            scope.push(id);
+        }
+        if let Some(id) = nvcc {
+            scope.push(":easypp-nvcc:");
             scope.push(id);
         }
         command.env(key, scope);

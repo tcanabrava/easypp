@@ -231,7 +231,7 @@ impl Graph<'_> {
     }
 
     fn include_dirs(&self, component: &Component, source: &Path) -> Vec<PathBuf> {
-        let dirs = self.compiler.for_language(Lang::of(source));
+        let dirs = self.compiler.for_language(self.opts.language(source));
         dirs.driver
             .iter()
             .chain([&PathBuf::from(LIBS_DIR)])
@@ -552,7 +552,7 @@ impl Graph<'_> {
                 continue;
             }
             for file in &self.components[index].files {
-                if let Some(lang) = Lang::of(file)
+                if let Some(lang) = self.opts.language(file)
                     && self.switched_off(&self.relative(file)).is_none()
                 {
                     sources.push((index, file, lang));

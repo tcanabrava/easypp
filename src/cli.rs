@@ -73,7 +73,10 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
                     .help("Use the Release profile for dependencies");
             }
             "exec" => matches!(flag, "env" | "environment" | "no_provision" | "verbose"),
-            "cuda-arch" => matches!(flag, "env" | "environment" | "verbose" | "no_cache"),
+            "cuda-arch" => matches!(
+                flag,
+                "env" | "environment" | "verbose" | "no_cache" | "with" | "without"
+            ),
             "options" if matches!(flag, "with" | "without") => {
                 let state = if flag == "with" { "on" } else { "off" };
                 return arg

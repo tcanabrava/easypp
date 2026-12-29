@@ -290,7 +290,7 @@ impl SourcePattern {
         Self(Pattern::new(&text).expect("two valid patterns"))
     }
 
-    fn matches(&self, source: &Path) -> bool {
+    pub(crate) fn matches(&self, source: &Path) -> bool {
         source.ancestors().any(|path| {
             self.0.matches_path_with(
                 path,

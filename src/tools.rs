@@ -233,7 +233,10 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
         .iter()
         .filter(|file| match Lang::of(file) {
             Some(Lang::C) => true,
-            Some(Lang::Cpp) => !file.starts_with(KERNEL_DIR),
+            Some(Lang::Cpp) => {
+                !file.starts_with(KERNEL_DIR)
+                    && (file.starts_with(FIRMWARE_DIR) || opts.language(file) != Some(Lang::Cuda))
+            }
             _ => false,
         })
         .collect();

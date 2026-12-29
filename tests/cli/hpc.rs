@@ -492,15 +492,19 @@ esac
         fs::set_permissions(p.dir.join(path), fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    let output = Command::new(easypp())
-        .args(["build", "--release", "--verbose"])
-        .current_dir(&p.dir)
-        .env("LMOD_CMD", p.dir.join("lmod"))
-        .env("PATH", p.dir.join("tools"))
-        .env("EASYBUILD_PREFIX", p.dir.join("no-easybuild"))
-        .env_remove("LOADEDMODULES")
-        .output()
-        .unwrap();
+    let build = |args: &[&str]| {
+        Command::new(easypp())
+            .args(["build", "--release", "--verbose"])
+            .args(args)
+            .current_dir(&p.dir)
+            .env("LMOD_CMD", p.dir.join("lmod"))
+            .env("PATH", p.dir.join("tools"))
+            .env("EASYBUILD_PREFIX", p.dir.join("no-easybuild"))
+            .env_remove("LOADEDMODULES")
+            .output()
+            .unwrap()
+    };
+    let output = build(&[]);
     assert!(!output.status.success());
     let output = text(&output);
     assert!(output.contains("Loading system/CUDA/1"), "{output}");
@@ -514,6 +518,21 @@ esac
     );
     assert!(output.contains("broken CUDA installation"), "{output}");
     assert!(output.contains("missing cuda_runtime.h"), "{output}");
+
+    p.remove("src/bin/example.cu");
+    p.write("src/bin/example.cc", "int main() { return 0; }\n")
+        .write("easypp.conf", "[options.backend]\ndefault = 'cpu'\nchoices.cpu = {}\nchoices.gpu = { cuda_sources = ['src/bin/*.cc'] }\n");
+    let gpu = build(&["--with", "backend=gpu"]);
+    assert!(
+        text(&gpu).contains("Loading system/CUDA/1"),
+        "{}",
+        text(&gpu)
+    );
+    assert!(
+        text(&gpu).contains("missing cuda_runtime.h"),
+        "{}",
+        text(&gpu)
+    );
 }
 
 #[test]

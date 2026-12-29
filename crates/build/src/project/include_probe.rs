@@ -46,7 +46,7 @@ impl Discovery<'_> {
     }
 
     pub(super) fn source_flags(&self, src: &Path, flags: &[String]) -> Vec<String> {
-        let class = builder::CompileClass::of(src, &self.opts.dir().join("gen"));
+        let class = builder::CompileClass::of(self.opts, src, &self.opts.dir().join("gen"));
         let mut args = builder::source_flags(self.opts, class, self.system_includes, flags);
         args.extend(
             self.generated

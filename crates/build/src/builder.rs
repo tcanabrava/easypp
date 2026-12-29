@@ -193,13 +193,11 @@ fn build_targets<'a>(
         .map(String::as_str)
         .collect();
     if let Some(cuda) = &project.cuda
-        && crate::cuda::contains_sources(
-            libraries
-                .iter()
-                .map(|&name| &project.libs[name])
-                .flat_map(|lib| &lib.build.sources)
-                .chain(targets.iter().flat_map(|target| &target.build.sources)),
-        )
+        && libraries
+            .iter()
+            .map(|&name| &project.libs[name].build)
+            .chain(targets.iter().map(|target| &target.build))
+            .any(|build| !build.cuda_sources.is_empty())
     {
         cuda.configure()?;
     }
@@ -572,15 +570,14 @@ fn link_cuda_device_code(
     let output = cuda_device_object(opts, target);
     let build = &target.build;
     let mut inputs: Vec<_> = build
-        .sources
+        .cuda_sources
         .iter()
-        .filter(|path| Lang::of(path) == Some(Lang::Cuda))
         .map(|path| object_path(opts, path))
         .chain(
             build
                 .libs
                 .iter()
-                .filter(|lib| crate::cuda::contains_sources(&project.libs[*lib].build.sources))
+                .filter(|lib| !project.libs[*lib].build.cuda_sources.is_empty())
                 .map(|lib| archive_path(opts, lib)),
         )
         .collect();
@@ -1431,6 +1428,9 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
         "{program}\n{}\n{arguments}",
         toolchain::environment_identity()
     );
+    if let Some(id) = toolchain::nvcc_environment(cmd[0].as_ref()) {
+        stamp.push_str(&format!("\nnvcc-environment={id}"));
+    }
     let files = toolchain::response_files(&cmd[1..]);
     if !files.is_empty() {
         let mut hash = DefaultHasher::new();
@@ -1844,7 +1844,7 @@ impl<'a> Freshness<'a> {
         // A depfile cannot name a header that did not exist last time.
         // Quoted includes also search the including file's own directory.
         let project = self.project;
-        let lang = inputs.first().and_then(|path| Lang::of(path));
+        let lang = inputs.first().and_then(|path| opts.language(path));
         let roots = crate::cache::CompilePaths::for_command(cmd, lang).roots;
         // An earlier search root can start shadowing a depfile input.
         // Ignore missing roots, which the compiler also skips.

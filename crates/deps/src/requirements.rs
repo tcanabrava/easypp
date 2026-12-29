@@ -3,7 +3,7 @@
 use easypp_core::inactive::{self, Unit};
 use easypp_core::layout::{ExecutableSelection, GENERATOR_SCRIPT, THIRDPARTY_DIR};
 use easypp_core::options::Options;
-use easypp_core::source::{self, Lang, OPENMP_PRAGMA, ProjectDependencies};
+use easypp_core::source::{self, OPENMP_PRAGMA, ProjectDependencies};
 use easypp_core::{project_config, toolchain};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -42,7 +42,7 @@ pub fn for_project(
     // The generator can depend on the modules, so it has not run yet.
     let generated = (!root.join(GENERATOR_SCRIPT).is_file()).then(BTreeMap::new);
     config.apply_options(root, opts, Some(executables), generated.as_ref())?;
-    let dependencies = source::project_dependencies(root, executables, &config, opts.known());
+    let dependencies = source::project_dependencies(root, executables, &config, opts);
     let inactive = inactive_headers(root, &config, &dependencies, opts);
     let ProjectDependencies {
         mut headers,
@@ -102,7 +102,7 @@ fn inactive_headers(
         .files
         .iter()
         .map(|path| {
-            let dirs = compiler.for_language(Lang::of(path));
+            let dirs = compiler.for_language(opts.language(path));
             let mut include_dirs: Vec<_> = dirs.driver.iter().map(|dir| root.join(dir)).collect();
             include_dirs.extend_from_slice(&dependencies.include_dirs);
             let rules = toolchain::include_dirs(&options(path));
@@ -128,7 +128,7 @@ fn inactive_headers(
                 || !search.iter().any(|dir| dir.join(header).is_file()))
     };
     inactive::headers(&units, opts, needs_module, |unit, headers| {
-        let lang = Lang::of(&unit.path).expect("only sources are probed");
+        let lang = opts.language(&unit.path).expect("only sources are probed");
         let third_party = unit.path.starts_with(root.join(THIRDPARTY_DIR));
         inactive::command(
             opts,

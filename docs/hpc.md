@@ -8,8 +8,39 @@ With the NVIDIA CUDA Toolkit and its supported host compiler installed, put
 `nvcc` on `PATH`. easypp compiles `.cu` files as CUDA C++20. They can be
 executables, tests, or part of a library under `src/libs/`. An executable that
 uses one of these libraries links the CUDA runtime automatically. C and C++
-files still compile with Clang. CUDA projects use UndefinedBehaviorSanitizer
+files use the host compilers by default. CUDA projects use UndefinedBehaviorSanitizer
 for their host code in Debug builds.
+
+To build the same C++ sources for CPU and GPU, add `cuda_sources` to a
+[project option](build.md#project-options) in `easypp.conf`.
+
+```toml
+[options]
+cuda = { define = "ENABLE_CUDA", cuda_sources = ["src/libs/math", "src/bin/demo/kernel.cpp"] }
+```
+
+```sh
+easypp build                 # Host C++ compiler
+easypp build --with cuda     # NVCC for math and kernel.cpp
+easypp build                 # Host C++ compiler again
+```
+
+Use `cuda_sources = ["src"]` for all ordinary C++ files under `src/`.
+You can also select individual files, folders or glob patterns. C files and
+C++ module interface extensions keep their original language. A `.cu` file
+always uses NVCC when included in the build. Use `paths` on the same option
+for files that should only be built with CUDA enabled.
+
+If a library needs NVCC extensions, put its flags in the project's `.env`
+or a file selected with `--env`. For example, INQ's GPU headers use device
+lambdas.
+
+```dotenv
+NVCC_PREPEND_FLAGS="--extended-lambda --expt-relaxed-constexpr"
+```
+
+Easypp tracks `NVCC_PREPEND_FLAGS`, `NVCC_APPEND_FLAGS` and `NVCC_CCBIN`
+when reusing CUDA objects and checking frozen CUDA builds.
 
 The `nvcc` in NVIDIA's HPC SDK works too, with GCC as the host compiler. The SDK's
 own `nvc` and `nvc++` do not work as `CC` and `CXX`. Version 24.11 has no C23 and no
@@ -30,11 +61,12 @@ remain pinned because their origin is unknown. See it with `easypp info`; CMake 
 carry over a selected architecture. `easypp clean` removes the saved choice.
 
 Use `easypp cuda-arch sm_86` to change the saved target without cleaning.
+If an option selects all CUDA sources, use `easypp cuda-arch sm_86 --with cuda`.
 `easypp cuda-arch default` restores nvcc's default, and `easypp cuda-arch`
 offers the GPU-based recommendation in a terminal. The next build recompiles
 the affected CUDA sources and relinks their targets.
 
-CUDA kernels can call device functions defined in other `.cu` files in the
+CUDA kernels can call device functions defined in other CUDA sources in the
 target or its static libraries. easypp runs device linking before host linking
 and carries this setup into CMake exports.
 
@@ -46,15 +78,11 @@ a working NVIDIA driver. The CUDA smoke test runs with `cargo test` when
 The [CUDA, GTK 4, and OpenMP Game of Life](https://github.com/tcanabrava/easypp-examples/tree/main/hpc/cuda/life) combines a GPU
 simulation with a desktop interface and a headless CPU comparison.
 
-Some codes keep their CUDA kernels in `.cc` or `.cpp` files. Rename those files to
-`.cu` when you copy them. For Quicksilver we renamed all of its `.cc` files and changed
-no code.
-
 ### NCCL
 
 Include `<nccl.h>` to use NVIDIA's library for communication between GPUs. easypp links
 NCCL and the CUDA runtime, and `nvcc` must be on `PATH`. Calls to NCCL can be in `.cpp`
-files. Only kernels and the code that launches them need a `.cu` file. We ran NCCL
+files. Only kernels and the code that launches them need CUDA compilation. We ran NCCL
 2.32.7 on one GPU. We have not tried several GPUs or nodes.
 
 ### AMD GPUs
@@ -185,7 +213,7 @@ only work after reloading it, check `.env` and `--env` for assignments to
 provided by the site. Omit the assignment to inherit those paths.
 
 For CUDA projects in an Lmod environment, easypp looks for a visible CUDA
-module when it finds `.cu` sources and `nvcc` is missing. Build and run from
+module when it finds CUDA sources and `nvcc` is missing. Build and run from
 the GPU allocation to use automatic GPU architecture detection. At ULHPC,
 use an Iris GPU allocation for CUDA kernel execution.
 

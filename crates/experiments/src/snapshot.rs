@@ -165,14 +165,10 @@ fn build_key(job: &Job, files: &[(PathBuf, fs::FileType)], base: &Path, uid: u32
         sha.update(field.as_bytes());
         sha.update([0]);
     }
-    for key in [
-        "CC",
-        "CXX",
-        "NVCC",
-        "NVCC_CCBIN",
-        "PATH",
-        "EASYBUILD_PREFIX",
-    ] {
+    for key in ["CC", "CXX", "NVCC", "PATH", "EASYBUILD_PREFIX"]
+        .into_iter()
+        .chain(toolchain::NVCC_ENVIRONMENT.iter().copied())
+    {
         sha.update(format!("{key}={:?}\n", env::var_os(key)));
     }
     for arg in job.run_args.iter().take_while(|v| *v != "--") {

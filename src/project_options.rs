@@ -291,6 +291,11 @@ pub fn explain(
                 lines.push(format!("only here: {path}"));
             }
         }
+        for (setting, path) in &option.cuda_sources {
+            if setting == *value {
+                lines.push(format!("compiles as CUDA: {path}"));
+            }
+        }
         for (setting, header, package) in &option.headers {
             if setting == *value {
                 lines.push(format!("takes <{header}> from {package}"));

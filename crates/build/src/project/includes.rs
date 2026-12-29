@@ -108,7 +108,9 @@ impl Discovery<'_> {
         let mut seen = HashMap::new();
         for source in &self.inventory[entry] {
             // Discovery precedes the generator plan.
-            let lang = Lang::of(source)
+            let lang = self
+                .opts
+                .language(source)
                 .or_else(|| Kind::classify(source).map(|(_, lang)| lang))
                 .or_else(|| {
                     (has_header_extension(source)
@@ -513,7 +515,7 @@ impl Discovery<'_> {
             && (macro_include || self.has_macro_include(library_headers, &mut visited))
         {
             for src in &build.sources {
-                if matches!(Lang::of(src), Some(Lang::C | Lang::Cpp))
+                if matches!(self.opts.language(src), Some(Lang::C | Lang::Cpp))
                     && self.has_macro_include(
                         vec![(canonical(src), search.for_source(src))],
                         &mut HashSet::new(),

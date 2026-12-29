@@ -561,7 +561,8 @@ their targets from these files. It never runs CMake for this.
   [source exclusions](#source-selection-and-compiler-flags). `easypp fmt` formats sources
   and headers with four spaces, braces on every body and a 120-column limit.
   `easypp lint` runs clang-tidy on C and C++ sources and checks included
-  project headers. Warnings in excluded headers are filtered out, but
+  project headers. It skips CUDA sources, including C++ files selected
+  by `cuda_sources`. Warnings in excluded headers are filtered out, but
   compiler errors in those headers still fail lint when a source includes them.
   Firmware uses the board's target and compiler flags. For kernel
   modules, lint checks C sources and uses native Linux kernel headers when
@@ -857,6 +858,15 @@ Without `--with gui`, easypp skips the viewer, its tests and the libraries that 
 they use. A test that is not listed keeps the library it tests in the build, and
 `easypp options` names such tests. Code that is still built cannot include a file from
 `paths`, and easypp stops with an error that names the option.
+
+For [CUDA builds](hpc.md#cuda), `cuda_sources` switches existing C++ files
+to NVCC while the option or choice is selected. They still compile as C++
+when it is off. Here only the GPU test disappears from a CPU build.
+
+```toml
+[options]
+cuda = { cuda_sources = ["src/libs/math"], paths = ["src/tests/gpu.cpp"] }
+```
 
 When several packages install the same header, a choice can name the one to use for each
 header in `headers`. Write the header as in the `#include`, and the exact name of the

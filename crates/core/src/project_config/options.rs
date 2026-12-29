@@ -79,6 +79,8 @@ struct Effect {
     define: Macro,
     /// Programs and other files that exist only while it is selected.
     paths: Vec<SourcePattern>,
+    /// Existing C++ files compiled with NVCC while selected.
+    cuda_sources: Vec<SourcePattern>,
     /// The packages that supply these headers while it is selected.
     headers: BTreeMap<String, String>,
 }
@@ -114,28 +116,30 @@ pub fn validate_header_pin(header: &str, package: &str) -> Result<(), String> {
 
 impl Effect {
     fn parse(table: Option<&toml::Table>, name: &str) -> Result<Self, String> {
-        let get = |key| table.and_then(|table| table.get(key));
+        let get = |key: &str| table.and_then(|table| table.get(key));
         let define = match get("define") {
             Some(text) => Macro::parse(&string(text, "define")?)?,
             None => Macro::conventional(name),
         };
-        let mut paths = Vec::new();
-        if let Some(value) = get("paths") {
+        let patterns = |key: &str| -> Result<Vec<SourcePattern>, String> {
+            let Some(value) = get(key) else {
+                return Ok(Vec::new());
+            };
             let list = value
                 .as_array()
-                .ok_or("paths must be a list such as [\"src/bin/viewer\"]")?;
+                .ok_or_else(|| format!("{key} must be a list such as [\"src/bin/viewer\"]"))?;
+            let mut paths = Vec::new();
             for path in list {
                 let pattern = SourcePattern::deserialize(path.clone())
-                    .map_err(|error| format!("paths: {}", error.message()))?;
-                if !pattern.0.as_str().starts_with("src/") {
-                    return Err(format!(
-                        "paths: {:?} is not inside src/",
-                        pattern.0.as_str()
-                    ));
+                    .map_err(|error| format!("{key}: {}", error.message()))?;
+                let path = pattern.0.as_str();
+                if !(path.starts_with("src/") || key == "cuda_sources" && path == "src") {
+                    return Err(format!("{key}: {path:?} is not inside src/"));
                 }
                 paths.push(pattern);
             }
-        }
+            Ok(paths)
+        };
         let mut headers = BTreeMap::new();
         if let Some(value) = get("headers") {
             let table = value
@@ -149,7 +153,8 @@ impl Effect {
         }
         Ok(Self {
             define,
-            paths,
+            paths: patterns("paths")?,
+            cuda_sources: patterns("cuda_sources")?,
             headers,
         })
     }
@@ -255,6 +260,7 @@ pub struct Description {
     pub defines: Vec<(Setting, String)>,
     /// The folders and files that exist only with a value.
     pub paths: Vec<(Setting, String)>,
+    pub cuda_sources: Vec<(Setting, String)>,
     /// The headers that each choice takes from a package.
     pub headers: Vec<(Setting, String, String)>,
 }
@@ -318,6 +324,7 @@ pub struct Selected {
     pub outdated: Vec<String>,
     /// The files of everything that is not selected.
     pub off: Vec<SwitchedOff>,
+    pub(crate) cuda_sources: Vec<SourcePattern>,
     /// Where the selected choices take headers from.
     pub headers: BTreeMap<String, HeaderPin>,
     /// The options of source dependencies.
@@ -355,8 +362,8 @@ impl Selected {
         }));
     }
 
-    /// Uses the headers of the selected choice `option`.
-    fn pin(&mut self, option: String, effect: &Effect) -> Result<(), String> {
+    fn enable(&mut self, option: String, effect: &Effect) -> Result<(), String> {
+        self.cuda_sources.extend_from_slice(&effect.cuda_sources);
         for (header, package) in &effect.headers {
             let pin = HeaderPin {
                 package: package.clone(),
@@ -405,6 +412,8 @@ impl Selected {
             self.macros.insert(define, value);
         }
         self.words.extend(other.words);
+        self.cuda_sources
+            .extend(other.cuda_sources.iter().map(|path| path.inside(directory)));
         for (header, pin) in other.headers {
             let option = format!("{} of {name}", pin.option);
             self.add_pin(&header, HeaderPin { option, ..pin })?;
@@ -554,12 +563,11 @@ fn choices(option: &str, value: &Value) -> Result<Vec<(String, Effect)>, String>
                 let details = details
                     .as_table()
                     .ok_or_else(|| error("expected a table such as {}".into()))?;
-                if let Some(key) = details
-                    .keys()
-                    .find(|key| !["define", "headers", "paths"].contains(&key.as_str()))
-                {
+                if let Some(key) = details.keys().find(|key| {
+                    !["define", "headers", "paths", "cuda_sources"].contains(&key.as_str())
+                }) {
                     return Err(error(format!(
-                        "unknown key {key:?}, expected define, headers or paths"
+                        "unknown key {key:?}, expected define, headers, paths or cuda_sources"
                     )));
                 }
                 let effect = effect(Some(details), name).map_err(error)?;
@@ -606,7 +614,14 @@ fn declare(name: &str, value: &Value) -> Result<Declared, String> {
             default: 0,
         },
         Value::Table(table) => {
-            const KEYS: [&str; 5] = ["about", "choices", "default", "define", "paths"];
+            const KEYS: [&str; 6] = [
+                "about",
+                "choices",
+                "default",
+                "define",
+                "paths",
+                "cuda_sources",
+            ];
             if let Some(key) = table.keys().find(|key| !KEYS.contains(&key.as_str())) {
                 return Err(format!(
                     "unknown key {key:?}, expected one of {}",
@@ -620,7 +635,9 @@ fn declare(name: &str, value: &Value) -> Result<Declared, String> {
             let default = table.get("default");
             match table.get("choices") {
                 Some(list) => {
-                    if let Some(key) = ["define", "paths"].iter().find(|k| table.contains_key(**k))
+                    if let Some(key) = ["define", "paths", "cuda_sources"]
+                        .iter()
+                        .find(|k| table.contains_key(**k))
                     {
                         return Err(format!(
                             "set {key} for each choice, as in choices.NAME = {{ {key} = ... }}"
@@ -827,7 +844,9 @@ pub fn select(
             Kind::Switch { effect, .. } => {
                 let define = &effect.define;
                 let state = setting == Setting::Switch(true);
-                if !state {
+                if state {
+                    selected.enable(name.clone(), effect)?;
+                } else {
                     selected.leave_out(name.clone(), effect);
                 }
                 selected.words.insert(define.value.clone());
@@ -844,7 +863,7 @@ pub fn select(
                     selected.owners.insert(define.name.clone(), name.clone());
                     if setting == Setting::Choice(choice.clone()) {
                         chosen = Some(define);
-                        selected.pin(format!("{name}={choice}"), effect)?;
+                        selected.enable(format!("{name}={choice}"), effect)?;
                     } else {
                         selected.leave_out(format!("{name}={choice}"), effect);
                     }
@@ -938,6 +957,7 @@ pub fn describe(root: &Path, selected: &Selected) -> Result<Vec<Description>, St
         let mut values = Vec::new();
         let mut defines = Vec::new();
         let mut paths = Vec::new();
+        let mut cuda_sources = Vec::new();
         let mut headers = Vec::new();
         let mut add = |setting: Setting, effect: &Effect| {
             let define = &effect.define;
@@ -948,6 +968,12 @@ pub fn describe(root: &Path, selected: &Selected) -> Result<Vec<Description>, St
             defines.push((defined, format!("{}={}", define.name, define.value)));
             paths.extend(
                 (effect.paths.iter()).map(|path| (setting.clone(), path.0.as_str().to_owned())),
+            );
+            cuda_sources.extend(
+                effect
+                    .cuda_sources
+                    .iter()
+                    .map(|path| (setting.clone(), path.0.as_str().to_owned())),
             );
             headers.extend(
                 (effect.headers.iter())
@@ -976,6 +1002,7 @@ pub fn describe(root: &Path, selected: &Selected) -> Result<Vec<Description>, St
             values,
             defines,
             paths,
+            cuda_sources,
             headers,
         }
     };
@@ -1143,6 +1170,15 @@ mod tests {
             ("a = { paths = 'src/bin/x' }", "paths must be a list"),
             ("a = { paths = ['../x'] }", "project-relative"),
             ("a = { paths = ['docs'] }", "is not inside src/"),
+            (
+                "a = { cuda_sources = 'src' }",
+                "cuda_sources must be a list",
+            ),
+            (
+                "a = { cuda_sources = ['src/../other'] }",
+                "project-relative",
+            ),
+            ("a = { cuda_sources = ['docs'] }", "is not inside src/"),
             (
                 "a = { paths = ['src/bin/x'] }\nb = { paths = ['src/bin/x'] }",
                 "options.b: src/bin/x is already in the paths of a",
