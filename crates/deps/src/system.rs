@@ -1828,15 +1828,25 @@ fn name_rank(include: &str, package: &Package, dir: &Path) -> (usize, usize) {
     let mut names = names(&format!("{}/{include}", folder.unwrap_or_default()));
     // <libsmbclient.h> shares a folder with other Samba libraries.
     names.extend(header_names::names(include));
+    // Only accept an exact match for a short stem such as xc in xc_funcs.h.
+    let allow_prefix_before = names.len();
+    if let Some((short, _)) = include.split_once(['_', '-'])
+        && short.len() == 2
+        && !include.contains('/')
+    {
+        names.push(short.to_owned());
+    }
     let links = !package.declared_libraries.is_empty();
     let package = normalize(&package.name);
     let matches = names.iter().enumerate().filter_map(|(position, name)| {
         let name = normalize(name);
-        let bare = |name: &str| name.strip_prefix("lib").map(str::to_owned);
-        let same = package == name || bare(&name).is_some_and(|name| package == name);
+        // Either side may carry the prefix (libsmbclient.h or libxc.pc).
+        let same = package == name
+            || name.strip_prefix("lib") == Some(package.as_str())
+            || package.strip_prefix("lib") == Some(name.as_str());
         let detail = match (same, links) {
             (true, true) => 0,
-            (false, true) if package.starts_with(&name) => 1,
+            (false, true) if position < allow_prefix_before && package.starts_with(&name) => 1,
             (true, false) => 2,
             _ => return None,
         };

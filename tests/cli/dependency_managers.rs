@@ -20,6 +20,32 @@ fn invoke(project: &Project, args: &[&str]) -> Output {
 }
 
 #[test]
+fn project_prefix_prefers_the_headers_library_over_an_installed_consumer() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("prefix-reinstall");
+    p.write("easypp.conf", "pkg_config_prefix = 'local'\n")
+        .write("src/libs/mini/mini.c", "#include <qx.h>\n#include <qx_funcs.h>\n")
+        .write("local/include/qx.h", "#define VALUE 42\n")
+        .write("local/include/qx_funcs.h", "#define FUNCTION 1\n")
+        .write(
+            "local/lib/pkgconfig/libqx.pc",
+            "Name: libqx\nDescription: dependency\nVersion: 1\nCflags: -I${pcfiledir}/../../include\nLibs: -lqx\n",
+        );
+    for installed in [false, true] {
+        if installed {
+            p.write(
+                "local/lib/pkgconfig/mini.pc",
+                "Name: mini\nDescription: consumer\nVersion: 1\nRequires: libqx\nCflags: -I${pcfiledir}/../../include\nLibs: -lmini\n",
+            );
+        }
+        let info = p.ok(&["info"]);
+        assert!(info.contains("libqx"), "{info}");
+    }
+}
+
+#[test]
 fn project_prefix_keeps_module_packages_and_tracks_metadata() {
     use std::os::unix::fs::PermissionsExt;
 

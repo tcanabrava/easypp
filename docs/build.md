@@ -416,7 +416,8 @@ their target's search paths.
      `/usr/include/SDL2`, `<gtk/gtk.h>` in `/usr/include/gtk-4.0`. If several
      packages match, it prefers the most specific path and newest-looking
      version. For equally ranked paths it prefers a package matching the
-     first directory in the include, then one with fewer include paths
+     header or its first directory, allowing a `lib` prefix on either side
+     (for example, `<xc.h>` and `libxc.pc`), then one with fewer include paths
      and a shorter name. Packages can share one include folder, as GLib and
      GIO or the parts of GStreamer do. Easypp compares the names in a
      C header with those that the libraries of these packages export:
