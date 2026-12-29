@@ -129,7 +129,9 @@ impl Discovery<'_> {
     ) -> Result<(), String> {
         let mut scans: Vec<_> = scans
             .filter(|(_, _, scan, _)| {
-                !scan.macro_sources.is_empty() || !scan.consumer_headers.is_empty()
+                !scan.macro_sources.is_empty()
+                    || !scan.consumer_headers.is_empty()
+                    || scan.local_include.is_some()
             })
             .collect();
         let mut requests = Vec::new();
@@ -150,7 +152,7 @@ impl Discovery<'_> {
                     args: self.source_flags(src, &flags),
                 });
             }
-            if scan.consumer_headers.is_empty() {
+            if scan.consumer_headers.is_empty() && scan.local_include.is_none() {
                 continue;
             }
             // Preprocess as a client: no producer-only _EXPORTS symbol or
@@ -166,7 +168,12 @@ impl Discovery<'_> {
             let files = &self.inventory[*entry];
             let c_only = files.iter().any(|f| Lang::of(f) == Some(Lang::C))
                 && !files.iter().any(|f| Lang::of(f) == Some(Lang::Cpp));
-            for header in scan.consumer_headers.keys() {
+            let extra = scan
+                .local_include
+                .as_ref()
+                .map(|(src, _, _)| src)
+                .filter(|src| !scan.consumer_headers.contains_key(*src));
+            for header in scan.consumer_headers.keys().chain(extra) {
                 let (lang, language) = if c_only && header.extension().is_some_and(|ext| ext == "h")
                 {
                     (Lang::C, "c-header")
@@ -193,6 +200,23 @@ impl Discovery<'_> {
         let mut retry_indices = Vec::new();
         for (index, (request, paths)) in requests.iter().zip(&results).enumerate() {
             let (_, own, scan, _) = &mut scans[request.component];
+            if request.consumer
+                && let Some((src, include, installed)) = &scan.local_include
+                && request.source == *src
+            {
+                if paths.contains(include) {
+                    ui::warn(&format!(
+                        "{} finds {} through a local -I path. Use #include <{}> so the header works after installation.",
+                        src.display(),
+                        include.display(),
+                        installed.display()
+                    ));
+                }
+                // A diagnostic alone must not pull in a system package with the same header.
+                if !scan.consumer_headers.contains_key(src) {
+                    continue;
+                }
+            }
             // -MG reports the spelling of missing includes. A macro can be
             // the first reference to an SDK. Retry once with its flags so its
             // definitions can select additional headers.
@@ -232,6 +256,9 @@ impl Discovery<'_> {
         }
         for (request, paths) in requests.into_iter().zip(results) {
             let (_, own, scan, _) = &mut scans[request.component];
+            if request.consumer && !scan.consumer_headers.contains_key(&request.source) {
+                continue;
+            }
             self.apply_probe(scan, *own, request, paths)?;
         }
         Ok(())

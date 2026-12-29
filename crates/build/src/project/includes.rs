@@ -63,6 +63,7 @@ impl Discovery<'_> {
             )
     }
 
+    /// Return the header and whether it was found via an explicit -I.
     fn resolve_include(
         &self,
         from: &Path,
@@ -70,7 +71,7 @@ impl Discovery<'_> {
         search_here: bool,
         generated: Option<&Path>,
         dirs: &IncludeDirs,
-    ) -> Option<PathBuf> {
+    ) -> Option<(PathBuf, bool)> {
         let here = from
             .parent()
             .filter(|_| search_here)
@@ -80,7 +81,7 @@ impl Discovery<'_> {
             if candidate.is_file() {
                 let canonical = fs::canonicalize(&candidate).ok()?;
                 if !explicit {
-                    return Some(canonical);
+                    return Some((canonical, false));
                 }
                 // A folder beside src can hold an SDK with a library to link.
                 let source = canonical
@@ -90,7 +91,7 @@ impl Discovery<'_> {
                             || !path.starts_with("build")
                                 && !self.system.supplies(include, &canonical)
                     });
-                return (source || self.owner(&canonical).is_some()).then_some(canonical);
+                return (source || self.owner(&canonical).is_some()).then_some((canonical, true));
             }
         }
         None
@@ -196,7 +197,8 @@ impl Discovery<'_> {
                     continue;
                 }
                 let (include, search_here) = include_target(&token);
-                if let Some(next) = self.resolve_include(&header, include, search_here, None, dirs)
+                if let Some((next, _)) =
+                    self.resolve_include(&header, include, search_here, None, dirs)
                 {
                     headers.push((next, dirs));
                 }
@@ -397,9 +399,9 @@ impl Discovery<'_> {
                             &mut scan.angle_dirs
                         };
                         dirs.insert(dir);
-                        Some(header)
+                        Some((header, false))
                     });
-                let Some(header) = found else {
+                let Some((header, explicit)) = found else {
                     if self.inactive_header(include) {
                         continue;
                     }
@@ -459,13 +461,24 @@ impl Discovery<'_> {
                     scan.quote_dirs.insert(dir.to_owned());
                 }
                 let owner = self.owner(&header);
-                if public
-                    && own_lib.is_some()
-                    && build.is_some()
-                    && self.unavailable_header(&header, owner)
-                {
-                    scan.consumer_headers
-                        .insert(source.into(), Some(header.clone()));
+                if public && own_lib.is_some() && build.is_some() {
+                    if self.unavailable_header(&header, owner) {
+                        scan.consumer_headers
+                            .insert(source.into(), Some(header.clone()));
+                    } else if explicit
+                        && scan.local_include.is_none()
+                        && source.starts_with(LIBS_DIR)
+                        && has_header_extension(source)
+                        && has_header_extension(&header)
+                        && owner.is_some()
+                        && let Ok(installed) = header
+                            .strip_prefix(&self.canonical_root)
+                            .and_then(|path| path.strip_prefix(LIBS_DIR))
+                        && installed != Path::new(include)
+                    {
+                        scan.local_include =
+                            Some((source.into(), include.into(), installed.into()));
+                    }
                 }
                 match owner {
                     Some(lib) => {
@@ -533,6 +546,8 @@ pub(super) struct Scan {
     pub(super) visibility: Visibility,
     /// Public headers needing a consumer probe and any literal non-installed include.
     pub(super) consumer_headers: BTreeMap<PathBuf, Option<PathBuf>>,
+    /// Check one example per library of an include relying on a local -I.
+    pub(super) local_include: Option<(PathBuf, PathBuf, PathBuf)>,
     /// Internal libraries it includes from.
     pub(super) libs: BTreeSet<String>,
     /// Includes not found in the project, for the system to resolve.

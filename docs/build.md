@@ -48,6 +48,10 @@ own builds may make additional decisions that easypp cannot report.
   Inside a library, its own headers can be included as `"lib1_header.hpp"`
   (quoted includes are found next to the including file). Writing a bare
   `"lib1_header.hpp"` elsewhere gets a warning naming the right form.
+  If a public header relies on a local `-I` path, easypp checks one example
+  per library from a client's perspective. When the client cannot find
+  `<detail/val.hpp>`, for example, the warning suggests the installed
+  spelling `<demo/detail/val.hpp>` for a library named `demo`.
   An angled include such as `<config.h>` also finds a header next to the
   source or at the top of its component, if no installed package has that
   header. A project's own `config.h` always comes before one from a package. Each

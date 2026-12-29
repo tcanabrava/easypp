@@ -913,6 +913,46 @@ fn public_headers_cannot_require_excluded_headers() {
 }
 
 #[test]
+fn public_include_from_a_local_search_path_suggests_the_installed_name() {
+    let p = Project::temporary("public-include");
+    p.write(
+        "easypp.conf",
+        "[[compile]]\npath = 'src/libs/demo'\nflags = ['-Isrc/libs/demo']\n",
+    )
+    .write("src/libs/demo/detail/val.hpp", "#pragma once\n")
+    .write(
+        "src/libs/demo/demo.cpp",
+        "#include \"demo.hpp\"\n#include <detail/val.hpp>\nint value() { return 42; }\n",
+    )
+    .write("src/libs/demo/demo.hpp", "#include <detail/val.hpp>\n");
+    let prefix = p.dir.join("installed");
+    for args in [
+        &["info"][..],
+        &["install", "-r", "--prefix", prefix.to_str().unwrap()],
+    ] {
+        let out = p.ok(args);
+        assert!(
+            out.contains("demo.hpp") && out.contains("detail/val.hpp"),
+            "{out}"
+        );
+        assert_eq!(
+            out.matches("#include <demo/detail/val.hpp>").count(),
+            1,
+            "{out}"
+        );
+    }
+    for public in [
+        "#include <demo/detail/val.hpp>\n",
+        "#include \"detail/val.hpp\"\n",
+        "#ifdef demo_EXPORTS\n#include <detail/val.hpp>\n#endif\n",
+    ] {
+        p.write("src/libs/demo/demo.hpp", public);
+        let out = p.ok(&["info"]);
+        assert!(!out.contains("#include <demo/detail/val.hpp>"), "{out}");
+    }
+}
+
+#[test]
 fn visibility_rejects_an_uninstallable_public_header() {
     let p = Project::temporary("private-header");
     p.write("src/libs/api/api.hpp", "#include \"private/detail.hpp\"\n")
