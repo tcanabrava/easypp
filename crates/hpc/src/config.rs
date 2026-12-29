@@ -2,8 +2,10 @@
 
 use easypp_deps::requirements::Requirement;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::{io, path::Path};
+use std::path::{Component, Path};
+use std::{env, io};
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -76,6 +78,48 @@ pub(super) fn valid_name(name: &str) -> bool {
     })
 }
 
+pub(super) fn valid_recipe(name: &str) -> bool {
+    valid_name(name) && !name.contains('/') && name.ends_with(".eb")
+}
+
+// EasyBuild runs from the project root. Probe just the named files there
+// and in local robot directories, without searching a site's recipe index.
+fn recipe_inputs(root: &Path, recipes: &[String], mut inputs: String) -> Result<String, String> {
+    if recipes.is_empty() {
+        return Ok(inputs);
+    }
+    let paths = env::var_os("EASYBUILD_ROBOT_PATHS").unwrap_or_default();
+    let dirs = env::split_paths(&paths)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| root.join(dir));
+    for dir in std::iter::once(root.to_owned()).chain(dirs) {
+        let Ok(relative) = dir.strip_prefix(root) else {
+            continue;
+        };
+        if relative.components().any(|c| c == Component::ParentDir) {
+            continue;
+        }
+        for name in recipes {
+            // Saved names come from a project-controlled lockfile.
+            if !valid_recipe(name) {
+                return Err(format!("invalid EasyBuild recipe {name:?}"));
+            }
+            let path = dir.join(name);
+            let digest = match easypp_core::generated::digest(&path) {
+                Ok(digest) => digest,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+            };
+            let mut hash = Sha256::new();
+            hash.update(inputs);
+            hash.update(relative.join(name).as_os_str().as_encoded_bytes());
+            hash.update(digest);
+            inputs = format!("{:x}", hash.finalize());
+        }
+    }
+    Ok(inputs)
+}
+
 const LOCK: &str = "easypp.lock";
 
 #[derive(Default, Deserialize, Serialize)]
@@ -107,7 +151,6 @@ impl Lockfile {
 impl Config {
     // Scheduler resources do not affect which packages supply headers.
     pub(super) fn inputs(&self, root: &Path, environment: Option<&str>) -> Result<String, String> {
-        use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         hash.update(serde_json::to_vec(&(&self.lmod, &self.easybuild)).unwrap());
         if let Some((file, contents)) = easypp_deps::dependency::native_manifest(root, environment)?
@@ -133,7 +176,11 @@ impl Config {
                 }
             }
         }
-        Ok(format!("{:x}", hash.finalize()))
+        recipe_inputs(
+            root,
+            &self.easybuild.recipes,
+            format!("{:x}", hash.finalize()),
+        )
     }
 
     pub fn discovery(
@@ -144,7 +191,8 @@ impl Config {
         if let Some(record) = Lockfile::read(root)?
             .environment
             .remove(environment.unwrap_or("hpc"))
-            && record.inputs == self.inputs(root, environment)?
+            && record.inputs
+                == recipe_inputs(root, &record.recipes, self.inputs(root, environment)?)?
         {
             return Ok(Some(record));
         }
@@ -198,11 +246,15 @@ impl Discovery {
             .environment
             .entry(environment.unwrap_or("hpc").to_owned())
             .or_default();
-        if record.inputs == self.inputs {
+        // The pending discovery covers configured recipes. Check the old
+        // selection before merging, then include all discovered recipes.
+        let inputs = self.inputs.clone();
+        if record.inputs == recipe_inputs(root, &record.recipes, inputs.clone())? {
             record.merge(self);
         } else {
             *record = self;
         }
+        record.inputs = recipe_inputs(root, &record.recipes, inputs)?;
         let content = toml::to_string_pretty(&lock).map_err(|e| format!("{LOCK}: {e}"))?;
         easypp_core::generated::write_if_changed(&root.join(LOCK), &content)
             .map_err(|e| format!("cannot write {LOCK}: {e}"))?;
@@ -233,7 +285,7 @@ impl Config {
             }
         }
         for recipe in &self.easybuild.recipes {
-            if !valid_name(recipe) || recipe.contains('/') || !recipe.ends_with(".eb") {
+            if !valid_recipe(recipe) {
                 return Err(format!("invalid EasyBuild recipe {recipe:?}"));
             }
         }
@@ -353,6 +405,50 @@ mod tests {
         )
         .unwrap();
         assert_ne!(inputs(), overridden);
+    }
+
+    #[test]
+    fn replay_checks_discovered_recipes_before_merging_selections() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let config = Config::default();
+        let save = |name: &str| {
+            Discovery {
+                inputs: config.inputs(root, None).unwrap(),
+                modules: vec![format!("{name}/1")],
+                recipes: vec![format!("{name}-1.eb")],
+                ..Discovery::default()
+            }
+            .record(root, None)
+            .unwrap();
+        };
+        let replay = || config.discovery(root, None).unwrap().map(|d| d.modules);
+        let recipe = root.join("Local-1.eb");
+        fs::write(&recipe, "version = '1'").unwrap();
+        save("Local");
+        save("Site");
+        assert_eq!(replay().unwrap(), ["Local/1", "Site/1"]);
+        fs::write(&recipe, "version = '2'").unwrap();
+        assert!(replay().is_none());
+        save("Other");
+        assert_eq!(replay().unwrap(), ["Other/1"]);
+        save("Local");
+        assert_eq!(replay().unwrap(), ["Other/1", "Local/1"]);
+        fs::remove_file(recipe).unwrap();
+        assert!(replay().is_none());
+    }
+
+    #[test]
+    fn saved_recipes_must_be_filenames_before_checking_their_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join(LOCK),
+            "[environment.hpc]\ninputs = 'old'\nmodules = ['x/1']\nrecipes = ['../x.eb']\n",
+        )
+        .unwrap();
+        let result = Config::default().discovery(root, None);
+        assert!(matches!(result, Err(e) if e.contains("invalid EasyBuild recipe \"../x.eb\"")));
     }
 
     #[test]

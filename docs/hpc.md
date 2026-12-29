@@ -573,6 +573,15 @@ repeats discovery if you change a module pin, an EasyBuild recipe, or the
 selected package manifest. This includes package lists from libraries.
 Changing Slurm resources or a manifest that the environment overrides
 keeps the saved choices valid.
+
+For each pinned or automatically selected recipe, Easypp checks the file
+in the project root and directly inside project directories listed in
+`EASYBUILD_ROBOT_PATHS`. Editing, adding or removing a matching file makes
+the next build rediscover providers. Unrelated recipes and site directories
+outside the project are excluded. Explicit module pins still apply. If the
+module is already installed, Easypp can reuse it. To deploy a changed recipe,
+rebuild it with EasyBuild or give the module a new version.
+
 To rediscover all modules, remove `easypp.lock` before rebuilding. Provider-specific
 locks such as `conan.lock` and `spack.lock` retain their existing roles.
 

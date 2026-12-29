@@ -591,6 +591,10 @@ esac
             .current_dir(&p.dir)
             .env("LMOD_CMD", p.dir.join("lmod"))
             .env("LOADEDMODULES", "compiler/Base/1")
+            .env(
+                "EASYBUILD_ROBOT_PATHS",
+                std::env::join_paths([p.dir.join("recipes"), PathBuf::new()]).unwrap(),
+            )
             .env("PKG_CONFIG_LIBDIR", p.dir.join("no-system-packages"))
             .env("EASYBUILD_PREFIX", p.dir.join("prefix"))
             .env_remove("MODULEPATH")
@@ -670,15 +674,32 @@ esac
     assert!(!diagnostic.contains("math/Transform/1"), "{diagnostic}");
 
     // Applying a pin restarts easypp before it discovers the remaining headers.
+    // Archive is project-local, while Base is supplied by the site.
     p.write(
         "easypp.conf",
-        "[environment.hpc.lmod]\nmodules = [\"io/Archive/1\"]\n",
+        "[environment.hpc.lmod]\nmodules = ['io/Archive/1', 'compiler/Base/1']\n\
+         [environment.hpc.easybuild]\nrecipes = ['Archive-1.eb', 'Base-1.eb']\n",
     );
+    p.write("recipes/Archive-1.eb", "version = '1'\n");
     let partial = run();
     assert!(partial.status.success(), "{}", text(&partial));
     let merged = fs::read_to_string(p.dir.join("easypp.lock")).unwrap();
     assert!(!merged.contains("io/Archive/1"));
     assert!(merged.contains("math/Transform/1"), "{merged}");
+
+    p.write("recipes/Unrelated.eb", "version = '2'\n");
+    assert!(stack().contains("math/Transform/1"));
+    p.write("recipes/Archive-1.eb", "version = '2'\n");
+    let changed = stack();
+    assert!(changed.contains("io/Archive/1"), "{changed}");
+    assert!(!changed.contains("math/Transform/1"), "{changed}");
+    let rebuilt = run();
+    assert!(rebuilt.status.success(), "{}", text(&rebuilt));
+    assert!(stack().contains("math/Transform/1"));
+    assert_ne!(
+        fs::read_to_string(p.dir.join("easypp.lock")).unwrap(),
+        merged
+    );
 
     p.remove("easypp.conf");
     p.write("allow-second", "");

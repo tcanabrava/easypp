@@ -1,5 +1,5 @@
 //! Resolve toolchains from the Lmod stack available to the invoking job.
-use crate::config::{Config, Discovery, Lmod, valid_name};
+use crate::config::{Config, Discovery, Lmod, valid_name, valid_recipe};
 use crate::easybuild::EasyBuild;
 use crate::environment::Environment;
 use easypp_core::{layout::ExecutableSelection, options::Options, ui};
@@ -159,10 +159,7 @@ pub fn record(root: &Path, environment: Option<&str>) -> Result<(), String> {
             .modules
             .iter()
             .all(|name| valid_name(name) && name.contains('/'))
-        || !discovery
-            .recipes
-            .iter()
-            .all(|name| valid_name(name) && !name.contains('/') && name.ends_with(".eb"))
+        || !discovery.recipes.iter().all(|name| valid_recipe(name))
     {
         return Ok(());
     }
