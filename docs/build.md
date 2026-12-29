@@ -33,6 +33,8 @@ own builds may make additional decisions that easypp cannot report.
   Declare them as [project options](#project-options) to link only what is selected.
   The build ignores the CUDA runtime and NCCL, and `export-cmake` and recipes ignore every
   package, when the compiler finds that the current flags switch its blocks off.
+  This also works when a configuration header defines the guard and a header
+  under a project `-I` directory includes the CUDA runtime.
   Blocks that depend on `__has_include` or `NDEBUG` always count.
   For macro-based includes, easypp asks the C or C++ compiler which project
   headers the macro selects. Probes across libraries share the build's job

@@ -627,7 +627,7 @@ fn discover(
         &mut inventory,
     )?;
     let generated_root = generated.library_root();
-    let mut discovery = Discovery {
+    let discovery = Discovery {
         canonical_root: includes::canonical(root),
         opts,
         system: &system,
@@ -645,9 +645,9 @@ fn discover(
         check_header,
         inventory,
         cache: cache.is_some().then(OnceCell::new),
-        inactive: BTreeSet::new(),
+        exports,
+        inactive: OnceCell::new(),
     };
-    discovery.inactive = discovery.inactive_headers(exports);
     for lib in libs.values_mut().filter(|lib| lib.third_party) {
         // Vendored example programs are not part of the library.
         lib.build.sources.retain(|s| !discovery.defines_main(s));
@@ -942,8 +942,9 @@ struct Discovery<'a> {
     check_header: Option<HeaderCheck<'a>>,
     inventory: Inventory,
     cache: Option<OnceCell<RefCell<include_probe::ProbeCache>>>,
-    /// Installed headers to ignore because only switched-off code has them.
-    inactive: BTreeSet<String>,
+    exports: bool,
+    /// External headers included only by switched-off code.
+    inactive: OnceCell<BTreeSet<String>>,
 }
 
 impl Discovery<'_> {

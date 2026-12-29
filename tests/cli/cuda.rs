@@ -349,16 +349,12 @@ fn nccl_in_cpp_sources_uses_the_cuda_runtime() {
     run();
 }
 
-/// Portable codes include CUDA behind a macro. A machine without the toolkit
-/// must build them while the macro is off.
-#[test]
-fn switched_off_cuda_code_needs_no_toolkit() {
-    let project = Project::temporary("cuda-off");
+fn build_without_toolkit(project: &Project) -> impl Fn(&[&str]) -> Output {
     // The PATH has the compiler and linker, but no nvcc.
     let tools = project.dir.join("tools");
     fs::create_dir_all(&tools).unwrap();
     for name in [
-        "cc", "c++", "gcc", "g++", "clang", "clang++", "ar", "ld", "as",
+        "cc", "c++", "gcc", "g++", "clang", "clang++", "ar", "ld", "as", "python3",
     ] {
         if let Some(path) = std::env::split_paths(&std::env::var_os("PATH").unwrap())
             .map(|dir| dir.join(name))
@@ -367,16 +363,64 @@ fn switched_off_cuda_code_needs_no_toolkit() {
             std::os::unix::fs::symlink(path, tools.join(name)).unwrap();
         }
     }
-    let build = || {
+    move |args| {
         Command::new(easypp())
             .args(["build", "--release"])
+            .args(args)
             .current_dir(&project.dir)
             .env("PATH", &tools)
             .env("PKG_CONFIG_LIBDIR", project.dir.join("nccl"))
             .env_remove("PKG_CONFIG_PATH")
             .output()
             .unwrap()
-    };
+    }
+}
+
+#[test]
+fn cuda_guard_in_vendor_header_follows_project_option() {
+    let project = Project::temporary("vendor-cuda");
+    project
+        .write(
+            "easypp.conf",
+            "[options]\ncuda = { define = 'ENABLE_CUDA' }\n\
+             [[compile]]\npath = 'src'\nflags = ['-Ivendor']\n",
+        )
+        .write("vendor/adapter.h", "#include <cuda_runtime_api.h>\n")
+        .write("src/bin/config.h", "#ifdef ENABLE_CUDA\n#define ENABLE_GPU 1\n#endif\n")
+        .write(
+            "src/bin/app.cpp",
+            "#include \"config.h\"\n#ifdef ENABLE_GPU\n#include <adapter.h>\n#endif\nint main() {}\n",
+        );
+    let build = build_without_toolkit(&project);
+    for generated in [false, true] {
+        if generated {
+            project.write(
+                "easypp/generate.py",
+                "import sys\nif sys.argv[1] == 'plan': print('[]')\n",
+            );
+        }
+        let out = build(&[]);
+        assert!(
+            out.status.success(),
+            "generated={generated}: {}",
+            text(&out)
+        );
+        let out = build(&["--with", "cuda"]);
+        assert!(!out.status.success(), "generated={generated}");
+        assert!(
+            text(&out).contains("CUDA sources require nvcc"),
+            "{}",
+            text(&out)
+        );
+    }
+}
+
+/// Portable codes include CUDA behind a macro. A machine without the toolkit
+/// must build them while the macro is off.
+#[test]
+fn switched_off_cuda_code_needs_no_toolkit() {
+    let project = Project::temporary("cuda-off");
+    let build = build_without_toolkit(&project);
     // NCCL can be installed without the toolkit that its header needs.
     project
         .write("nccl/nccl.h", "#include <cuda_runtime.h>\n")
@@ -389,14 +433,14 @@ fn switched_off_cuda_code_needs_no_toolkit() {
             "src/bin/app.cpp",
             &format!("#ifdef HAVE_CUDA\n#include <{header}>\n#endif\nint main() {{ return 0; }}\n"),
         );
-        let out = build();
+        let out = build(&[]);
         assert!(out.status.success(), "{header}: {}", text(&out));
 
         project.write(
             "easypp.conf",
             "[[compile]]\npath = 'src/bin'\nflags = ['-DHAVE_CUDA']\n",
         );
-        let out = build();
+        let out = build(&[]);
         assert!(!out.status.success(), "{header}");
         assert!(
             text(&out).contains("CUDA sources require nvcc"),

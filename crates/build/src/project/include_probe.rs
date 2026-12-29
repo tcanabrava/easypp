@@ -2,11 +2,11 @@
 
 use super::{
     Discovery,
-    includes::{Scan, canonical, record},
+    includes::{Scan, record},
     shared_export_symbol,
 };
 use crate::{builder, cache::CompilePaths};
-use easypp_core::source::{CUDA_RUNTIME_HEADERS, Lang, NCCL_HEADER, include_target};
+use easypp_core::source::{CUDA_RUNTIME_HEADERS, Lang, NCCL_HEADER};
 use easypp_core::{depfile, generated, inactive, options::Options, parallel, process, ui};
 use easypp_deps::system::{SysDep, System};
 use serde::{Deserialize, Serialize};
@@ -58,29 +58,35 @@ impl Discovery<'_> {
 
     /// Exports need every active package. Native builds only need to
     /// avoid requiring a toolkit for switched-off CUDA code.
-    pub(super) fn inactive_headers(&self, exports: bool) -> BTreeSet<String> {
+    pub(super) fn inactive_header(&self, header: &str) -> bool {
+        // Wait for the scan to reach a candidate. Headers found through -I
+        // can introduce CUDA without appearing in the component inventory.
+        if !self.exports && !self.requires_cuda(header) {
+            return false;
+        }
+        self.inactive
+            .get_or_init(|| self.inactive_headers())
+            .contains(header)
+    }
+
+    fn requires_cuda(&self, header: &str) -> bool {
+        // An explicit pin can override even a CUDA runtime header.
+        (header == NCCL_HEADER || CUDA_RUNTIME_HEADERS.contains(&header))
+            && self.system.resolve(header).is_some_and(|dep| {
+                self.system
+                    .with_companions(header, &dep)
+                    .contains(&SysDep::CudaRuntime)
+            })
+    }
+
+    fn inactive_headers(&self) -> BTreeSet<String> {
         let wanted = |header: &str| {
-            if exports {
+            if self.exports {
                 self.system.resolve(header).is_some()
             } else {
-                // An explicit pin can override even a CUDA runtime header.
-                (header == NCCL_HEADER || CUDA_RUNTIME_HEADERS.contains(&header))
-                    && self.system.resolve(header).is_some_and(|dep| {
-                        self.system
-                            .with_companions(header, &dep)
-                            .contains(&SysDep::CudaRuntime)
-                    })
+                self.requires_cuda(header)
             }
         };
-        if !exports
-            && !self.inventory.values().flatten().any(|file| {
-                self.file_includes(&canonical(file))
-                    .iter()
-                    .any(|token| wanted(include_target(token).0))
-            })
-        {
-            return BTreeSet::new();
-        }
         let mut units = Vec::new();
         for (entry, files) in &self.inventory {
             let rules = self.source_includes(entry);

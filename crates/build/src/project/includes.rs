@@ -400,7 +400,7 @@ impl Discovery<'_> {
                         Some(header)
                     });
                 let Some(header) = found else {
-                    if self.inactive.contains(include) {
+                    if self.inactive_header(include) {
                         continue;
                     }
                     // Qt sources can include their moc output without declaring
