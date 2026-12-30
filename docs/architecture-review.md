@@ -8,13 +8,13 @@ The [original checklist](#work-in-priority-order) is complete. Resume at
 
 ## Phase two. Structural simplification
 
-**Resume here — 9, crate boundaries.** Compare `cargo metadata --no-deps
---format-version 1` with the [dependency diagram](../CODEMAP.md#crate-dependencies).
-Start with the [provisioning re-exports](../crates/deps/src/lib.rs). Trace
-the callers in the CLI and compare them with [experiment submission](../crates/experiments/src/lib.rs),
-which uses `easypp-provision` directly. Check whether each re-export provides
-an intentional interface or hides a dependency. Include tests and non-Linux
-targets before removing any export.
+**Resume here — 10, dead code and duplication.** Check the unused
+[`built_in_boards` wrapper](../crates/platforms/src/firmware.rs) against
+board selection, shell completions and platform variants. Then compare
+the two places where [option selection](../crates/core/src/options.rs)
+copies macros into `Known`. Check repeated option changes in watch mode
+and cross builds before sharing any logic. Reconcile the final counts,
+remaining checks and deferred work with the phase two baseline.
 
 The baseline at `13dafe2` has 40,175 production Rust lines, 5,999 embedded test
 lines and 52,769 physical lines under `src/` and `crates/`. Exclude the
@@ -427,7 +427,7 @@ native host tests, installed student and Conan checks and the Boost.Multi
 and INQ CPU examples passed. The optional tool and platform gaps listed
 for item 2 still apply. Cluster and GPU execution remain unverified.
 
-**8 · HIGH · Module replay after preparation** (after `40a0b34`, closes item 8).
+**8 · HIGH · Module replay after preparation** (`fa5eec2`, closes item 8).
 With `base/1` and `math/2` in the `lab` environment, a local job built and
 ran with revision 2 of the math modulefile. A simulated Slurm job kept the
 submitted project configuration after a checkout edit. Updating the site
@@ -467,6 +467,47 @@ and the Boost.Multi and INQ CPU examples passed. Optional checks lacked
 MrDocs, Breathe, ReFrame, SOAP tools, MXE, Spack, vcpkg, a Windows SDK
 or the MSVC catalog example. No hosted CI, native macOS or Windows,
 Iris, Aion or cluster GPU validation was performed for this change.
+
+**9 · MEDIUM · Source preparation and package selection** (after `fa5eec2`,
+closes item 9). During an interrupted source update, `info --check` parsed
+a partially replaced library manifest and reported a TOML error before
+checking the recovery journal. The [regression](../tests/cli/dependency_managers.rs)
+failed on that diagnostic. It now checks `info`, `--check`, `--explain`
+and `options NAME` and verifies that the partial copy and journal stay intact.
+
+[Provisioning](../crates/provision/src/dependency.rs) now resolves the source
+graph once for dependency options and package selection. Builds, toolchain
+checks and the watcher use the same order. Package selection still follows
+module replay. Experiment submission prepares only the sources it needs to
+freeze. A fresh local dependency supplied its requested macro, inherited
+Conan by default and disabled that requirement in the lab profile. After
+an edit, the lab build wrote the expected vcpkg manifest before invoking
+a deliberately failing installer stub.
+
+On a Linux project with one library and one local source dependency,
+`strace` counted successful opens of `easypp.conf` across the project and
+dependency trees. A repeat release build went from 16 to 10, `info --check
+--release` from 17 to 11, `options` from 11 to 8, `options ssl` from 26 to 20
+and `cuda-arch` from 15 to 12. All five preserved output and exit status,
+including the expected diagnostic for a project without CUDA sources.
+
+Cargo metadata matched the [crate diagram](../CODEMAP.md#crate-dependencies).
+The CLI uses all three [provisioning re-exports](../crates/deps/src/lib.rs)
+for Conan checks, dependency handling and catalog downloads. Keeping this
+documented interface avoids adding direct dependencies to four crates.
+The lower-level option merger is now internal to core and the one caller
+of the metadata directory accessor reads the list directly. Cargo Machete
+flagged only `branches`. The Miri dependency graph confirmed that the
+direct dependency enables its `std` feature for Turso. Keep it.
+
+Production Rust grew from 44,093 to 44,105 lines, embedded tests remained
+at 6,574 and physical lines in scope grew from 57,908 to 57,924. The Linux
+release suite including ignored tests reported 748 passes and zero failures
+(246 unit, 495 CLI and seven native host tests). Formatting, release Clippy,
+the beginner walkthrough, stable native tests, installed student, grading,
+staging and Conan checks and the separate Boost.Multi and INQ CPU examples
+passed. The optional gaps from item 8 remain. Windows and macOS checks
+covered dependency graphs only. No cluster access was used.
 
 ## Scope
 

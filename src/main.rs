@@ -91,7 +91,7 @@ fn run() -> Result<ExitCode, String> {
             let root = std::env::current_dir().map_err(|e| e.to_string())?;
             opts.environment =
                 project_config::select_environment(&root, probe.environment.as_deref(), false)?;
-            dependency::configure(&root, &opts, false)?;
+            dependency::configure(&root, &opts, None)?;
         }
         let available = hpc::probe_headers(
             &probe.headers,
@@ -475,28 +475,31 @@ fn run_action(
         opts.cache = false;
     }
     // Lmod discovery must see vendored headers before looking for providers.
-    if !matches!(dependencies, Dependencies::Skip) && selection.userspace.is_some() {
-        let sources = project_config::Sources::new(&root)?;
-        if !sources.is_empty() {
-            let mode = match dependencies {
-                Dependencies::Inspect => sources::Mode::Inspect,
-                _ => sources::Mode::for_build(prepare_dependencies && opts.provision),
-            };
-            #[cfg(target_os = "linux")]
-            let mode = if slurm::experiment_bundle(&root).is_some() {
-                sources::Mode::Snapshot
-            } else {
-                mode
-            };
-            sources::prepare(&root, sources, mode)?;
-        }
-        opts.select_dependencies(&root)?;
-    } else if matches!(action, Actions::CudaArch { .. }) {
+    let prepared = if !matches!(dependencies, Dependencies::Skip) && selection.userspace.is_some() {
+        let mode = match dependencies {
+            Dependencies::Inspect => sources::Mode::Inspect,
+            _ => sources::Mode::for_build(prepare_dependencies && opts.provision),
+        };
+        #[cfg(target_os = "linux")]
+        let mode = if slurm::experiment_bundle(&root).is_some() {
+            sources::Mode::Snapshot
+        } else {
+            mode
+        };
+        Some(dependency::prepare(&root, &mut opts, mode)?)
+    } else {
+        None
+    };
+    if matches!(action, Actions::CudaArch { .. }) {
         // The GPU can be chosen before the sources are there.
         let copies = root.join(project_config::MANAGED_SOURCES);
-        let sources = project_config::read_with_libraries(&root, true)?.dependencies;
-        if sources.keys().all(|name| copies.join(name).is_dir()) {
-            opts.select_dependencies(&root)?;
+        let config = project_config::read_with_libraries(&root, true)?;
+        if config
+            .dependencies
+            .keys()
+            .all(|name| copies.join(name).is_dir())
+        {
+            opts.select_dependencies(&config)?;
         }
     }
     // Resolve a named debug target when first needed. Only an HPC header scan
@@ -568,7 +571,7 @@ fn run_action(
     if reframe.is_some() && process::executable_in_path("reframe").is_none() {
         return Err("ReFrame was requested but reframe is missing from PATH. Load the ReFrame module, install reframe-hpc, or select --backend native.".into());
     }
-    dependency::configure(&root, &opts, false)?;
+    dependency::configure(&root, &opts, prepared)?;
 
     #[cfg(not(target_os = "linux"))]
     if full_build

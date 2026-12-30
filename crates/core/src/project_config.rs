@@ -14,9 +14,10 @@ mod options;
 mod sources;
 mod unused;
 mod usage;
+pub(crate) use options::select_dependencies;
 pub use options::{
     DependencyOptions, Description, HeaderPin, Origin, SAVED_FILE, Selected, Setting, Variant,
-    describe, save, select_dependencies, select_for, unknown_option, validate_header_pin,
+    describe, save, select_for, unknown_option, validate_header_pin,
 };
 pub use sources::{Sources, read_with_libraries};
 pub use unused::{GeneratedFiles, KeptByTests, SwitchedOff};

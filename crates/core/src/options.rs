@@ -164,9 +164,11 @@ impl Options {
 
     /// Adds the options of source dependencies, which are only known once
     /// their sources are there.
-    pub fn select_dependencies(&mut self, root: &Path) -> Result<(), String> {
-        let configuration = project_config::read_with_libraries(root, true)?;
-        project_config::select_dependencies(&mut self.selected, &configuration)?;
+    pub fn select_dependencies(
+        &mut self,
+        config: &project_config::Configuration,
+    ) -> Result<(), String> {
+        project_config::select_dependencies(&mut self.selected, config)?;
         self.known = OnceLock::from(Known {
             platform: self.platform(),
             options: self.selected.macros.clone(),

@@ -168,10 +168,8 @@ fn check_userspace(
     if let Some(root) = root {
         std::env::set_current_dir(&root)
             .map_err(|e| format!("cannot enter {}: {e}", root.display()))?;
-        let manager = dependency::configure(&root, opts, false)?;
-        let sources = easypp_core::project_config::Sources::new(&root)?;
-        dependency::sources::prepare(&root, sources, dependency::sources::Mode::Inspect)?;
-        opts.select_dependencies(&root)?;
+        let config = dependency::prepare(&root, opts, dependency::sources::Mode::Inspect)?;
+        let manager = dependency::configure(&root, opts, Some(config))?;
         let opts = &*opts;
         let cxx = toolchain::driver(opts, Lang::Cpp);
         if manager == dependency::Kind::Conan && opts.cross.is_none() {

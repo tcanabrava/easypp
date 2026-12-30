@@ -100,7 +100,7 @@ fn show_dependencies(root: &Path, opts: &mut Options) -> Result<(), String> {
         );
         return Ok(());
     }
-    opts.select_dependencies(root)?;
+    opts.select_dependencies(&configuration)?;
     for dependency in &opts.selected().dependencies {
         println!("\nOptions of {}:", dependency.name);
         let names = dependency.settings.keys().map(String::len).max();
@@ -220,6 +220,7 @@ pub fn explain(
         .ok_or_else(|| project_config::unknown_option(root, name))?;
     warn_outdated(opts);
 
+    let configuration = project_config::read_with_libraries(root, true)?;
     let mut results = Vec::new();
     for value in &option.values {
         let result = if *value == option.setting {
@@ -244,7 +245,7 @@ pub fn explain(
                 }
             }
             opts.select_options(root)
-                .and_then(|()| opts.select_dependencies(root))
+                .and_then(|()| opts.select_dependencies(&configuration))
                 .and_then(|()| {
                     project::load_selected(root, opts, &BuildSelection::USERSPACE, Generation::Skip)
                 })

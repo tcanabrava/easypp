@@ -7,6 +7,7 @@ pub mod sources;
 pub use manifests::vcpkg_program;
 
 use crate::conan;
+use easypp_core::project_config::{Configuration, Sources};
 use easypp_core::{generated, options::Options, project_config, ui};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -113,20 +114,42 @@ static CONFIGURED: RwLock<Configured> = RwLock::new(Configured {
     metadata_dirs: Vec::new(),
 });
 
-pub fn configure(root: &Path, opts: &Options, default_to_conan: bool) -> Result<Kind, String> {
-    let config = configuration(root, opts.named_environment())?;
-    configure_packages(root, opts, default_to_conan, &config)
+fn declared_sources<'a>(root: &'a Path, environment: Option<&str>) -> Result<Sources<'a>, String> {
+    Sources::for_environment(root, project_config::read(root)?, environment)
 }
 
-fn configuration(
+/// Check the publication journal before reading managed library manifests.
+/// Options and package selection must use the same resolved graph.
+pub fn prepare(
     root: &Path,
-    environment: Option<&str>,
-) -> Result<project_config::Configuration, String> {
-    project_config::Sources::for_environment(root, project_config::read(root)?, environment)?
-        .resolve(|_, _| Ok(None))
+    opts: &mut Options,
+    mode: sources::Mode,
+) -> Result<Configuration, String> {
+    let sources = declared_sources(root, opts.named_environment())?;
+    let config = sources::prepare(root, sources, mode)?;
+    opts.select_dependencies(&config)?;
+    Ok(config)
 }
 
-fn replaces_defaults(config: &project_config::Configuration, environment: Option<&str>) -> bool {
+/// Select package metadata after module replay. Probes and commands without
+/// source preparation can only inspect the copies already on disk.
+pub fn configure(
+    root: &Path,
+    opts: &Options,
+    prepared: Option<Configuration>,
+) -> Result<Kind, String> {
+    let config = match prepared {
+        Some(config) => config,
+        None => configuration(root, opts.named_environment())?,
+    };
+    configure_packages(root, opts, false, &config)
+}
+
+fn configuration(root: &Path, environment: Option<&str>) -> Result<Configuration, String> {
+    declared_sources(root, environment)?.resolve(|_, _| Ok(None))
+}
+
+fn replaces_defaults(config: &Configuration, environment: Option<&str>) -> bool {
     environment
         .and_then(|name| config.environment.get(name))
         .is_some_and(|profile| profile.packages.is_some())
@@ -156,7 +179,7 @@ fn configure_packages(
     root: &Path,
     opts: &Options,
     default_to_conan: bool,
-    config: &project_config::Configuration,
+    config: &Configuration,
 ) -> Result<Kind, String> {
     let mut dirs = ProviderDirs {
         manifests: root.to_owned(),
@@ -239,10 +262,6 @@ pub fn prefix_dirs(prefix: &Path) -> Vec<PathBuf> {
         .into()
 }
 
-pub fn metadata_dirs() -> Vec<PathBuf> {
-    CONFIGURED.read().unwrap().metadata_dirs.clone()
-}
-
 pub fn has_project_prefix() -> bool {
     CONFIGURED.read().unwrap().project_prefix.is_some()
 }
@@ -263,10 +282,8 @@ pub fn pkg_config_dirs() -> impl Iterator<Item = PathBuf> {
 }
 
 pub fn metadata_files() -> Vec<PathBuf> {
-    let mut files: Vec<_> = metadata_dirs()
-        .iter()
-        .flat_map(|dir| pc_files(dir))
-        .collect();
+    let dirs = CONFIGURED.read().unwrap().metadata_dirs.clone();
+    let mut files: Vec<_> = dirs.iter().flat_map(|dir| pc_files(dir)).collect();
     files.sort();
     files.dedup();
     files
@@ -386,7 +403,7 @@ pub fn install(
         .map(|kind| packages::Edit::prepare(root, opts, &mut config, kind, packages))
         .transpose()?;
     let packages = if edit.is_some() { &[][..] } else { packages };
-    let sources = project_config::Sources::for_environment(root, config, opts.named_environment())?;
+    let sources = Sources::for_environment(root, config, opts.named_environment())?;
     let has_sources = !sources.is_empty();
     let config = sources::prepare(root, sources, sources::Mode::Install)?;
     let manager = configure_packages(root, opts, !packages.is_empty(), &config)?;

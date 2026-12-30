@@ -125,14 +125,8 @@ fn regenerate(
     first: bool,
     inputs: &mut BTreeSet<PathBuf>,
 ) -> Result<(), String> {
-    dependency::configure(root, opts, false)?;
-    // Do not mix new compile rules with an old copy of a source dependency.
-    sources::prepare(
-        root,
-        project_config::Sources::new(root)?,
-        sources::Mode::Check,
-    )?;
-    opts.select_dependencies(root)?;
+    let config = dependency::prepare(root, opts, sources::Mode::Check)?;
+    dependency::configure(root, opts, Some(config))?;
     let project = project::load_selected(
         root,
         opts,

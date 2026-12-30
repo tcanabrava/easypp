@@ -1,13 +1,13 @@
 # Easypp 1.0 review tracker
 
-**Next check** — Continue with [crate boundaries](docs/architecture-review.md#phase-two-structural-simplification).
+**Next check** — Continue with [dead code and duplication](docs/architecture-review.md#phase-two-structural-simplification).
 The release remains on hold. No 1.0 candidate has been qualified. The
 [candidate steps](#qualify-the-linux-x86-64-candidate) follow once the
 maintainer lifts the hold.
 
 | Review status on 30 December 2026 | Revision |
 | --- | --- |
-| Local Linux review | `feature/project-options` after `40a0b34`, including the module replay fix |
+| Local Linux review | `feature/project-options` after `fa5eec2`, including the dependency preparation fix |
 | Last verified hosted baseline | [`cf6b210` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51422128865) |
 | Development version and [example pin](catalog.rev) | `0.1.0` · [`eff5bad`](https://github.com/tcanabrava/easypp-examples/tree/eff5bad94c542fac8c9d6235840eb824e05a04d9) |
 
@@ -47,8 +47,11 @@ for stable behavior. Track architecture findings and measurements in the
   with a separate library. Eleven runs covered defaults, saved values,
   temporary overrides, explicit and inherited profile selection, resetting
   a choice and clearing saved options with `clean`.
-- [ ] Finish the crate boundary and duplication reviews, then reconcile
-  source counts and deferred work.
+- [x] Review crate boundaries and reuse the prepared source graph for
+  dependency options and package selection. Verify recovery diagnostics
+  against a partial library manifest.
+- [ ] Finish the dead code and duplication review, then reconcile source
+  counts and deferred work.
 - [ ] Compare the beginner and library author instructions with CLI help
   and error recovery. Review stable and experimental promises before
   lifting the freeze.

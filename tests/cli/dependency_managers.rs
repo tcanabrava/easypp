@@ -1218,8 +1218,13 @@ fn interrupted_graph_publication_recovers_the_previous_copies_offline() {
     );
     let journal = serde_json::to_vec(&journal).unwrap();
     fs::write(&pending, &journal).unwrap();
+    // The partially published graph is not a valid input for package selection.
+    // The recovery diagnostic must come before reading its library manifests.
+    let incomplete = cache.join("a/easypp.conf");
+    fs::write(&incomplete, "[packages\n").unwrap();
     for args in [
         &["info", "--check", "--release"][..],
+        &["info", "--explain", "--release"],
         &["info"],
         &["options", "ssl"],
     ] {
@@ -1227,7 +1232,9 @@ fn interrupted_graph_publication_recovers_the_previous_copies_offline() {
         assert!(error.contains("interrupted dependency update"), "{error}");
         assert_eq!(fs::read(&pending).unwrap(), journal);
         assert!(cache.join("a/include/b.h").exists() && cache.join("fresh").exists());
+        assert_eq!(fs::read_to_string(&incomplete).unwrap(), "[packages\n");
     }
+    fs::remove_file(incomplete).unwrap();
     let edited = cache.join("fresh/include/a.h");
     fs::write(&edited, "local edits").unwrap();
     assert!(

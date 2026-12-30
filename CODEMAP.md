@@ -57,10 +57,13 @@ flowchart TD
    it. Ranks with a prepared executable bypass the lock.
    `clean` and `fmt` take the same lock and skip compiler and dependency
    discovery.
-2. **Discovery.** The CLI prepares Git and local source dependencies before
-   HPC discovery so Lmod can see the project's vendored headers. Native HPC
-   builds apply pinned modules first. The CLI then checks the selected native
-   package manager and installs missing or stale dependencies when allowed.
+2. **Discovery.** [`dependency::prepare`](crates/provision/src/dependency.rs)
+   checks the source update journal, resolves Git and local dependencies
+   for the selected environment and applies their options. The CLI, watcher
+   and toolchain checks pass this same configuration to `dependency::configure`
+   for package selection. Native HPC builds replay pinned modules between
+   those steps so Lmod can see the project's vendored headers. The CLI
+   installs missing or stale dependencies when allowed.
    Lmod searches for remaining requirements using the same managed packages
    as the build. Without package overlays, the [header probe](crates/hpc/src/discovery.rs)
    and native build can share the [host snapshot](crates/deps/src/system/discovery.rs).
