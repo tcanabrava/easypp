@@ -1422,7 +1422,9 @@ copies. If the process stops during replacement, the next build or
 `easypp deps install` restores the previous copies before resolving the
 current declarations. Recovery also works with `--no-provision`. If you
 changed the manifest, restore its previous version to rebuild the old
-graph offline. `easypp info --check` reports pending recovery without changing files.
+graph offline. `easypp info` (including `--check` and `--explain`) and
+`easypp options NAME` report pending recovery and leave the copies and the
+recovery journal untouched.
 
 Build reports record each declaration, the resolved Git commit when applicable,
 and a SHA-256 digest of the copied tree. Batch submissions snapshot these

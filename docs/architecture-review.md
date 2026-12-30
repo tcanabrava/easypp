@@ -8,13 +8,14 @@ The [original checklist](#work-in-priority-order) is complete. Resume at
 
 ## Phase two. Structural simplification
 
-**Resume here — 5, CLI orchestration.** Trace [`run` and `run_action`](../src/main.rs)
-for `info`, `info --check`, `info --explain`, `options` and `test --list`.
-Start with the [test preview](../tests/cli/build_selection.rs) and
-[missing dependency checks](../tests/cli/doctor.rs). Invoke each from a
-subdirectory with a named environment, a generator and an uninstalled
-dependency. Compare environment selection, locks, generator planning,
-provisioning and files written. Record which side effects are intentional.
+**Resume here — 6, cache infrastructure.** Trace [`IncludeIndex::includes`
+and `Cache::system`](../crates/build/src/cache.rs) through
+[project discovery](../crates/build/src/project.rs). Start with the
+[intermediate symlink and forced header tests](../tests/cli/incremental.rs).
+Change an include to a different name of the same length, then redirect a
+parent symlink to an older tree. Compare the selected libraries, program
+output and recompiled objects on warm, `--no-cache` and clean builds.
+Record which input invalidates each decision.
 
 The baseline at `13dafe2` has 40,175 production Rust lines, 5,999 embedded test
 lines and 52,769 physical lines under `src/` and `crates/`. Exclude the
@@ -247,7 +248,7 @@ tests, installed student and Conan checks and both additional HPC examples
 on CPU passed. The optional tool and platform gaps listed for item 2 still
 apply. Cluster and GPU validation remain pending.
 
-**4 · HIGH · Generated C implementations** (after `d183eee`, closes item 4).
+**4 · HIGH · Generated C implementations** (`da5c56a`, closes item 4).
 A [library fixture](../tests/cli/generators.rs) embedded a 5,000-character
 string in a generated C file. The native build accepted it. The CMake
 build failed on the compiler's 4,095-character portability warning.
@@ -281,6 +282,51 @@ and INQ CPU examples passed. The optional tool and platform gaps listed
 for item 2 still apply. Production Rust grew from 44,034 to 44,048 lines.
 Embedded tests stayed at 6,570 and physical lines in scope grew from
 57,829 to 57,847.
+
+**5 · HIGH · CLI orchestration** (after `da5c56a`, closes item 5).
+During an interrupted source dependency update, `info` and `options NAME`
+could restore old copies and remove the journal. Both now use the same
+[inspection mode](../crates/provision/src/dependency/sources.rs) as
+[`info --check`](../src/doctor.rs). The
+[recovery test](../tests/cli/dependency_managers.rs) failed on plain
+`info` before the fix. It now checks the journal bytes and partially
+published copies after each inspection, then verifies that a frozen build
+can still recover offline.
+
+[`run`](../src/main.rs) resolves the project root once per process image
+and shares the result with [environment loading](../src/invocation_env.rs),
+dispatch and diagnostics. Without re-execution the diagnostic path used to
+walk the ancestors three times. Loading a nonempty `.env` still restarts
+EasyPP, so each side of that restart looks up the root once. Standalone
+toolchain checks still work outside a project.
+
+Linux traces from `src/tests/generated` used a root `.env` selecting
+`lab`, a generator and an uninstalled Conan requirement with a stub
+Conan version probe. All six commands selected `lab`. None installed a
+package, ran a generator job or wrote build outputs.
+
+| Commands | Project lock | Observed behavior |
+| --- | --- | --- |
+| `info`, `options NAME` | Yes | Both need the resolved graph and diagnosed missing metadata. With dependencies available they can populate the discovery cache. |
+| `info --check`, `info --explain` | No | Probed tools and warned about missing metadata. Neither ran the hook. |
+| `options` | Yes | Read settings without resolving the full graph. Only the separate save form changes saved values. |
+| `test --list` | No | Asked for the plan once and listed both generated and handwritten tests. |
+
+Overriding `lab` with `local` via an explicit environment file and
+`--no-cache` left no build directory. Selecting `local` on the command
+line with caching enabled created only the discovery database and its
+lock and WAL files. Production Rust grew from 44,048 to 44,054 lines.
+Embedded tests stayed at 6,570 and physical lines in scope grew from
+57,847 to 57,853.
+
+A separate check with and without caching confirmed that all four graph
+inspections reported a pending update. A subsequent build recovered it.
+On Linux the release workspace run including ignored tests reported 746
+passes and zero failures (246 unit, 493 CLI and seven native host tests).
+Formatting, release Clippy, the beginner walkthrough, stable native host
+tests, installed student and Conan smoke checks and the Boost.Multi and
+INQ CPU examples passed. The optional tool and platform gaps listed for
+item 2 still apply. Cluster and GPU runs remain pending.
 
 ## Scope
 

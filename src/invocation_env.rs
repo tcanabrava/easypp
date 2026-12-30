@@ -1,6 +1,6 @@
 //! Load environment assignments before toolchain detection or worker startup.
 
-use easypp_core::{generated, layout, toolchain};
+use easypp_core::{generated, toolchain};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::env;
@@ -78,10 +78,8 @@ pub(crate) fn watch_command(root: &Path, explicit: Option<&Path>) -> Result<Comm
     command(assignments(Some(root), explicit)?)
 }
 
-pub(crate) fn apply(explicit: Option<&Path>) -> Result<(), String> {
-    let current = env::current_dir().map_err(|error| error.to_string())?;
-    let root = layout::find_root(&current).ok();
-    let values = assignments(root.as_deref(), explicit)?;
+pub(crate) fn apply(root: Option<&Path>, explicit: Option<&Path>) -> Result<(), String> {
+    let values = assignments(root, explicit)?;
     if values.is_empty() {
         return Ok(());
     }

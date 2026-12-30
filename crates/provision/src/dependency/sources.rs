@@ -28,7 +28,7 @@ pub struct Record {
 pub enum Mode {
     Install,
     Check,
-    // Doctor has no writer lock and must not recover an interrupted update.
+    // Inspection commands must leave interrupted updates for the next build.
     Inspect,
     // A worker must use the frozen copy even if the submitting checkout
     // has changed or isn't mounted on the compute node.

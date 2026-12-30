@@ -1171,7 +1171,7 @@ fn interrupted_graph_publication_recovers_the_previous_copies_offline() {
     )
     .write(
         "easypp.conf",
-        "[dependencies]\na={path='../a'}\nb={path='../b'}\n",
+        "[options]\nssl=false\n[dependencies]\na={path='../a'}\nb={path='../b'}\n",
     )
     .write("../a/include/a.h", "#define A 11\n")
     .write("../b/include/b.h", "#define B 31\n");
@@ -1216,11 +1216,18 @@ fn interrupted_graph_publication_recovers_the_previous_copies_offline() {
         p.fails(&["deps", "install"])
             .contains("invalid dependency recovery path")
     );
-    fs::write(&pending, serde_json::to_vec(&journal).unwrap()).unwrap();
-    assert!(
-        p.fails(&["info", "--check", "--release"])
-            .contains("interrupted dependency update")
-    );
+    let journal = serde_json::to_vec(&journal).unwrap();
+    fs::write(&pending, &journal).unwrap();
+    for args in [
+        &["info", "--check", "--release"][..],
+        &["info"],
+        &["options", "ssl"],
+    ] {
+        let error = p.fails(args);
+        assert!(error.contains("interrupted dependency update"), "{error}");
+        assert_eq!(fs::read(&pending).unwrap(), journal);
+        assert!(cache.join("a/include/b.h").exists() && cache.join("fresh").exists());
+    }
     let edited = cache.join("fresh/include/a.h");
     fs::write(&edited, "local edits").unwrap();
     assert!(

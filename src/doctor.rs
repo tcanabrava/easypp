@@ -4,7 +4,6 @@ use easypp_build::{
     project,
 };
 use easypp_core::{
-    layout,
     options::Options,
     process,
     source::{Lang, OPENMP_PRAGMA},
@@ -17,8 +16,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub fn run(start: &Path, opts: &mut Options, explain: bool) -> Result<bool, String> {
-    let root = layout::find_root(start).ok();
+pub fn run(root: Option<PathBuf>, opts: &mut Options, explain: bool) -> Result<bool, String> {
     match &root {
         Some(root) => ui::status("Checking", &root.display().to_string()),
         None => ui::status("Checking", "local toolchain"),
@@ -564,9 +562,8 @@ fn expected_package(header: &str) -> Option<String> {
 }
 
 /// Show how a firmware board resolves and check the tools it needs.
-pub fn board(start: &Path, name: &str) -> Result<bool, String> {
-    let root = layout::find_root(start).unwrap_or_else(|_| start.to_path_buf());
-    check_board(&root, name, true)
+pub fn board(root: &Path, name: &str) -> Result<bool, String> {
+    check_board(root, name, true)
 }
 
 fn check_board(root: &Path, name: &str, check_runner: bool) -> Result<bool, String> {

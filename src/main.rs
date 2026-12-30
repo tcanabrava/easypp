@@ -115,15 +115,6 @@ fn run() -> Result<ExitCode, String> {
         build,
         env,
     } = Cli::read(std::iter::once(executable).chain(args));
-    if let Actions::Completions { shell } = action {
-        // Completion scripts depend only on the CLI. Keep explicit --env handling.
-        if !reapplied && env.is_some() {
-            invocation_env::apply(env.as_deref())?;
-        }
-        Cli::completions(shell, &mut std::io::stdout().lock())
-            .map_err(|error| format!("cannot write completions: {error}"))?;
-        return Ok(ExitCode::SUCCESS);
-    }
     if let Actions::New {
         name,
         example,
@@ -157,12 +148,27 @@ fn run() -> Result<ExitCode, String> {
     if let Actions::Jobs(jobs) = action {
         return jobs.run(build, env);
     }
-    if !reapplied {
-        if matches!(action, Actions::Watch) {
-            return watch::supervise(env.as_deref());
-        }
-        invocation_env::apply(env.as_deref())?;
+    if !reapplied && matches!(action, Actions::Watch) {
+        return watch::supervise(env.as_deref());
     }
+    let load_environment = || -> Result<_, String> {
+        let invoked_from = std::env::current_dir().map_err(|e| e.to_string())?;
+        let root = layout::find_root(&invoked_from);
+        if !reapplied {
+            invocation_env::apply(root.as_deref().ok(), env.as_deref())?;
+        }
+        Ok((invoked_from, root))
+    };
+    if let Actions::Completions { shell } = action {
+        // Completion scripts depend only on the CLI. Keep explicit --env handling.
+        if !reapplied && env.is_some() {
+            let _ = load_environment()?;
+        }
+        Cli::completions(shell, &mut std::io::stdout().lock())
+            .map_err(|error| format!("cannot write completions: {error}"))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let (invoked_from, project_root) = load_environment()?;
     let mut results = match &action {
         Actions::Test(args) => args
             .results
@@ -171,7 +177,7 @@ fn run() -> Result<ExitCode, String> {
             .transpose()?,
         _ => None,
     };
-    let outcome = run_action(action, build, &mut results);
+    let outcome = run_action(action, build, &mut results, invoked_from, project_root);
     if let Err(error) = &outcome
         && let Some(file) = results
         && let Err(write_error) = file.write_error(error)
@@ -185,11 +191,12 @@ fn run_action(
     action: Actions,
     build: BuildArgs,
     results: &mut Option<testrun::ResultFile>,
+    invoked_from: PathBuf,
+    project_root: Result<PathBuf, String>,
 ) -> Result<ExitCode, String> {
     if let Actions::Uninstall { prefix } = &action {
         let destination = install::Destination::resolve(prefix.as_deref())?;
-        let current = std::env::current_dir().map_err(|e| e.to_string())?;
-        let root = layout::find_root(&current).unwrap_or(current);
+        let root = project_root.unwrap_or(invoked_from);
         let lock = layout::lock(&root)?;
         install::uninstall(
             &root,
@@ -217,7 +224,6 @@ fn run_action(
     if opts.shared {
         return Err("--linkage shared requires Linux, macOS or Windows".into());
     }
-    let invoked_from = std::env::current_dir().map_err(|e| e.to_string())?;
     let select_environment = |opts: &mut Options, root: &Path, slurm| -> Result<(), String> {
         opts.environment = project_config::select_environment(root, requested.as_deref(), slurm)?;
         if opts.verbose
@@ -230,7 +236,7 @@ fn run_action(
     if let Actions::Test(args) = &action
         && args.list
     {
-        let root = layout::find_root(&invoked_from)?;
+        let root = project_root?;
         select_environment(&mut opts, &root, false)?;
         let mut names = project::test_names(&root, &opts, &args.name_filter())?;
         if let Some(checks) = args.reframe(&root, &opts)? {
@@ -251,7 +257,7 @@ fn run_action(
     if let Actions::Options { name, value } = &action
         && (name.is_none() || value.is_some())
     {
-        let root = layout::find_root(&invoked_from)?;
+        let root = project_root?;
         opts.lock_project(&root)?;
         if let (Some(name), Some(value)) = (name, value) {
             if !opts.with.is_empty() || !opts.without.is_empty() {
@@ -275,7 +281,7 @@ fn run_action(
         action,
         Actions::Clean | Actions::Fmt { .. } | Actions::Doc { .. }
     ) {
-        let root = layout::find_root(&invoked_from)?;
+        let root = project_root?;
         opts.lock_project(&root)?;
         if let Actions::Doc { config, tests } = action {
             documentation::generate(&opts, &root, config.as_deref(), tests)
@@ -310,16 +316,17 @@ fn run_action(
     if let Actions::Info { check, explain } = action
         && (check || explain || opts.board.is_some() || opts.kernel_build.is_some())
     {
-        if let Ok(root) = layout::find_root(&invoked_from) {
-            select_environment(&mut opts, &root, false)?;
+        let root = project_root.ok();
+        if let Some(root) = &root {
+            select_environment(&mut opts, root, false)?;
         }
         let ok = match &opts.board {
-            Some(board) => doctor::board(&invoked_from, board)?,
-            None => doctor::run(&invoked_from, &mut opts, explain)?,
+            Some(board) => doctor::board(root.as_deref().unwrap_or(&invoked_from), board)?,
+            None => doctor::run(root, &mut opts, explain)?,
         };
         return Ok(command_status(ok));
     }
-    let root = layout::find_root(&invoked_from)?;
+    let root = project_root?;
     let selected_build = matches!(
         action,
         Actions::Build { libs, binaries, test, .. } if libs || binaries || test
@@ -438,6 +445,7 @@ fn run_action(
         Build,
         Install,
         Check,
+        Inspect,
         Skip,
     }
     let (dependencies, mut generation) = match &action {
@@ -454,7 +462,7 @@ fn run_action(
         Actions::Build { .. } | Actions::Run { .. } | Actions::Test(_) | Actions::Debug(_) => {
             (Dependencies::Build, Generation::Build)
         }
-        Actions::Info { .. } | Actions::Options { .. } => (Dependencies::Check, Generation::Skip),
+        Actions::Info { .. } | Actions::Options { .. } => (Dependencies::Inspect, Generation::Skip),
         Actions::Lint => (Dependencies::Check, Generation::Build),
         Actions::ExportCmake { .. } => (Dependencies::Check, Generation::Export),
         Actions::KernelTest { .. } => (Dependencies::Check, Generation::Build),
@@ -470,7 +478,10 @@ fn run_action(
     if !matches!(dependencies, Dependencies::Skip) && selection.userspace.is_some() {
         let sources = project_config::Sources::new(&root)?;
         if !sources.is_empty() {
-            let mode = sources::Mode::for_build(prepare_dependencies && opts.provision);
+            let mode = match dependencies {
+                Dependencies::Inspect => sources::Mode::Inspect,
+                _ => sources::Mode::for_build(prepare_dependencies && opts.provision),
+            };
             #[cfg(target_os = "linux")]
             let mode = if slurm::experiment_bundle(&root).is_some() {
                 sources::Mode::Snapshot
