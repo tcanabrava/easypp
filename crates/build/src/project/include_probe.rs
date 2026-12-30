@@ -61,10 +61,10 @@ impl Discovery<'_> {
     }
 
     /// Exports need every active package. Native builds only need to
-    /// avoid requiring a toolkit for switched-off CUDA code.
+    /// avoid requiring a toolkit for switched-off GPU code.
     pub(super) fn inactive_header(&self, header: &str) -> bool {
         // Wait for the scan to reach a candidate. Headers found through -I
-        // can introduce CUDA without appearing in the component inventory.
+        // can introduce GPU dependencies without appearing in the component inventory.
         if self.inactive.get().is_none() && !self.needs_probe(header) {
             return false;
         }
@@ -77,7 +77,7 @@ impl Discovery<'_> {
         let Some(dep) = self.system.resolve(header) else {
             return false;
         };
-        if self.exports || dep == SysDep::CudaRuntime {
+        if self.exports || matches!(dep, SysDep::CudaRuntime | SysDep::HipRuntime) {
             return true;
         }
         if header == NCCL_HEADER {
@@ -115,6 +115,9 @@ impl Discovery<'_> {
             let packages = headers
                 .iter()
                 .filter_map(|header| self.system.resolve(header))
+                // Defining __HIP_PLATFORM_AMD__ here would activate the very
+                // include we are checking for in CPU-only vendor headers.
+                .filter(|dep| *dep != SysDep::HipRuntime)
                 .collect();
             let library = self
                 .library_dirs

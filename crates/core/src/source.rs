@@ -15,6 +15,7 @@ pub enum Lang {
     C,
     Cpp,
     Cuda,
+    Hip,
 }
 
 impl Lang {
@@ -26,6 +27,7 @@ impl Lang {
     pub(crate) fn classify(path: &Path, cuda_sources: &[SourcePattern]) -> Option<Lang> {
         match path.extension()?.to_str()? {
             "c" => return Some(Lang::C),
+            "hip" => return Some(Lang::Hip),
             "cu" => return Some(Lang::Cuda),
             "cppm" | "ixx" | "ccm" | "cxxm" => return Some(Lang::Cpp),
             "cpp" | "cc" | "cxx" | "c++" | "CPP" | "C" => (),
@@ -345,6 +347,7 @@ pub fn thirdparty_include_root(dir: &Path) -> PathBuf {
 pub struct ProjectDependencies {
     pub headers: BTreeSet<String>,
     pub uses_cuda: bool,
+    pub uses_hip: bool,
     /// The files that were read.
     pub files: Vec<PathBuf>,
     /// The folders shared by all of them for includes.
@@ -387,7 +390,11 @@ pub fn project_dependencies(
     let mut visited = BTreeSet::new();
     let mut shared = BTreeSet::new();
     while let Some(file) = pending.pop() {
-        deps.uses_cuda |= opts.language(&file) == Some(Lang::Cuda);
+        match opts.language(&file) {
+            Some(Lang::Cuda) => deps.uses_cuda = true,
+            Some(Lang::Hip) => deps.uses_hip = true,
+            _ => {}
+        }
         if let (Ok(text), Some(parent)) = (fs::read_to_string(&file), file.parent()) {
             for token in include_tokens(&text, opts.known()) {
                 if token.starts_with('#') {
@@ -425,6 +432,7 @@ pub fn project_dependencies(
 }
 
 pub const MPI_PACKAGES: &[&str] = &["ompi-c", "ompi", "ompi-cxx", "mpich", "mpi"];
+pub const HIP_RUNTIME_HEADERS: [&str; 2] = ["hip/hip_runtime.h", "hip/hip_runtime_api.h"];
 pub const CUDA_RUNTIME_HEADERS: [&str; 2] = ["cuda_runtime.h", "cuda_runtime_api.h"];
 /// NVIDIA's library for communication between GPUs. The header includes <cuda_runtime.h>.
 pub const NCCL_HEADER: &str = "nccl.h";

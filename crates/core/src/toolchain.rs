@@ -11,6 +11,7 @@ static C: LazyLock<Result<Compiler, String>> = LazyLock::new(|| select("CC", "cl
 static CPP: LazyLock<Result<Compiler, String>> = LazyLock::new(|| select("CXX", "clang++", "g++"));
 static CLANG: LazyLock<Compiler> = LazyLock::new(|| Compiler::new("clang"));
 static CLANG_CPP: LazyLock<Compiler> = LazyLock::new(|| Compiler::new("clang++"));
+static HIPCC: LazyLock<Compiler> = LazyLock::new(|| Compiler::new("hipcc"));
 static NVCC: LazyLock<Compiler> = LazyLock::new(|| Compiler::new("nvcc"));
 static FLAGS: LazyLock<Result<[Vec<String>; 4], String>> = LazyLock::new(|| {
     let read = |key| match std::env::var(key) {
@@ -156,6 +157,7 @@ pub fn host(lang: Lang) -> &'static Compiler {
         Lang::C => C.as_ref().unwrap_or(&CLANG),
         Lang::Cpp => CPP.as_ref().unwrap_or(&CLANG_CPP),
         Lang::Cuda => &NVCC,
+        Lang::Hip => &HIPCC,
     }
 }
 
@@ -164,7 +166,7 @@ pub fn cross_driver(lang: Lang) -> &'static Compiler {
     let (variable, fallback) = match lang {
         Lang::C => ("CC", &*CLANG),
         Lang::Cpp => ("CXX", &*CLANG_CPP),
-        Lang::Cuda => return &NVCC,
+        Lang::Cuda | Lang::Hip => return host(lang),
     };
     if std::env::var_os(variable).is_some_and(|value| !value.is_empty()) {
         host(lang)
@@ -269,10 +271,10 @@ impl CompilerIncludes {
         if let Some(host) = host {
             roots.common.flags = include_dirs(&host[0]);
         }
-        for lang in [Lang::C, Lang::Cpp, Lang::Cuda] {
+        for lang in [Lang::C, Lang::Cpp, Lang::Cuda, Lang::Hip] {
             let driver = include_dirs(driver(opts, lang).args());
             let mut flags = Vec::new();
-            if let Some(host) = host.filter(|_| lang != Lang::Cuda) {
+            if let Some(host) = host.filter(|_| !matches!(lang, Lang::Cuda | Lang::Hip)) {
                 flags.clone_from(&roots.common.flags);
                 flags.extend(include_dirs(language_flags(host, lang)));
             }
@@ -444,26 +446,41 @@ pub const ENV_FILE_ID: &str = "EASYPP_ENV_FILE_ID";
 
 pub const NVCC_ENVIRONMENT: &[&str] = &["NVCC_CCBIN", "NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS"];
 
-/// NVCC adds these arguments internally, after a compiler cache sees the command.
-pub fn nvcc_environment(program: &std::ffi::OsStr) -> Option<&'static str> {
-    if std::path::Path::new(program).file_name()? != "nvcc" {
-        return None;
+pub const HIPCC_ENVIRONMENT: &[&str] = &[
+    "HIP_PATH",
+    "ROCM_PATH",
+    "HIP_PLATFORM",
+    "HIP_CLANG_PATH",
+    "HIP_DEVICE_LIB_PATH",
+    "HIPCC_COMPILE_FLAGS_APPEND",
+    "HCC_AMDGPU_TARGET",
+    "AMDGPU_TARGETS",
+];
+
+/// GPU drivers add arguments internally, after a compiler cache sees the command.
+pub fn gpu_environment(program: &std::ffi::OsStr) -> Option<(&'static str, &'static str)> {
+    static CUDA: LazyLock<Option<String>> = LazyLock::new(|| driver_environment(NVCC_ENVIRONMENT));
+    static HIP: LazyLock<Option<String>> = LazyLock::new(|| driver_environment(HIPCC_ENVIRONMENT));
+    match std::path::Path::new(program).file_name()?.to_str()? {
+        "nvcc" => Some(("nvcc", CUDA.as_deref()?)),
+        "hipcc" => Some(("hipcc", HIP.as_deref()?)),
+        _ => None,
     }
-    static ID: LazyLock<Option<String>> = LazyLock::new(|| {
-        use sha2::{Digest, Sha256};
-        let mut hash = Sha256::new();
-        let mut present = false;
-        for &key in NVCC_ENVIRONMENT {
-            if let Some(value) = std::env::var_os(key) {
-                hash.update(key);
-                hash.update(value.as_encoded_bytes());
-                hash.update([0]);
-                present = true;
-            }
+}
+
+fn driver_environment(keys: &[&str]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut present = false;
+    for &key in keys {
+        if let Some(value) = std::env::var_os(key) {
+            hash.update(key);
+            hash.update(value.as_encoded_bytes());
+            hash.update([0]);
+            present = true;
         }
-        present.then(|| format!("{:x}", hash.finalize()))
-    });
-    ID.as_deref()
+    }
+    present.then(|| format!("{:x}", hash.finalize()))
 }
 
 pub const ENVIRONMENT_VARIABLES: &[&str] = &[

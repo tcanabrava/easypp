@@ -22,6 +22,7 @@ own builds may make additional decisions that easypp cannot report.
   files. Libraries are static by default. A folder with only headers produces
   no library file. C sources end in `.c`. C++ sources end in `.cpp`, `.cc`,
   `.cxx` or `.c++`. `.C` and the uppercase forms of those endings also mean C++.
+  On Linux, use [`.cu` for CUDA](hpc.md#cuda) or [`.hip` for AMD HIP](hpc.md#amd-gpus).
 - **Linking**: easypp reads the `#include`s. When `first_exec.cpp` includes
   `"static_lib1/lib1_header.hpp"`, it links `static_lib1`, plus whatever
   `static_lib1` includes from other libraries, in the right static-link order.
@@ -32,7 +33,7 @@ own builds may make additional decisions that easypp cannot report.
   can come from anywhere, so easypp still links the packages of those blocks.
   Declare them as [project options](#project-options) to link only what is selected.
   Easypp asks the compiler whether the current flags switch off includes
-  for the CUDA runtime, NCCL and pkg-config dependencies inferred from
+  for the HIP and CUDA runtimes, NCCL and pkg-config dependencies inferred from
   headers whose packages link the CUDA driver, runtime or cuBLAS. This
   also works through configuration headers and project `-I` directories.
   `export-cmake` and recipes check all packages this way.
@@ -580,7 +581,7 @@ their targets from these files. It never runs CMake for this.
   [source exclusions](#source-selection-and-compiler-flags). `easypp fmt` formats sources
   and headers with four spaces, braces on every body and a 120-column limit.
   `easypp lint` runs clang-tidy on C and C++ sources and checks included
-  project headers. It skips CUDA sources, including C++ files selected
+  project headers. It skips HIP and CUDA sources, including C++ files selected
   by `cuda_sources`. Warnings in excluded headers are filtered out, but
   compiler errors in those headers still fail lint when a source includes them.
   Firmware uses the board's target and compiler flags. For kernel
@@ -608,7 +609,7 @@ skips hidden files and directories, symlinks and `src/thirdparty`, and writes
 `build/doc/xml`. A symlink at `src` itself stops generation. An explicit
 Doxyfile, MrDocs or QDoc configuration controls its own inputs.
 
-The default parses CUDA sources (`.cu` and `.cuh`) and include fragments
+The default parses HIP (`.hip`), CUDA (`.cu` and `.cuh`) and include fragments
 (`.inc`, `.inl`, `.ipp`, `.tcc` and `.tpp`) as C++. No compiler or dependency
 installation is required.
 
@@ -801,7 +802,7 @@ easypp build --with ssl --with ui=gtk
 easypp run --with ssl,ui=gtk
 ```
 
-A switch `ssl` defines `WITH_SSL=1` in every C, C++ and CUDA file when it is on,
+A switch `ssl` defines `WITH_SSL=1` in every C, C++, HIP and CUDA file when it is on,
 including firmware and kernel modules. The
 choice `ui=gtk` defines `WITH_UI_GTK=1`. Nothing is defined for the others. Test the
 macros with `#ifdef`, `#if` or `#if NAME == 2`:
@@ -998,7 +999,7 @@ you can [run CMake before the C++ headers exist](hpc.md#hpc-module-environments)
   overflow stop the program with a report naming the source line. Leaks that
   GUI and system libraries (GTK, Qt, SDL, fontconfig, Mesa, ...) keep until
   exit on purpose are suppressed, so reports are about your code. Release
-  builds have no sanitizers. Debug builds of CUDA projects use
+  builds have no sanitizers. Debug builds of HIP and CUDA projects use
   UndefinedBehaviorSanitizer for host code. Code that uses GLib skips Clang's
   function type check, which rejects callbacks cast to types such as `GFunc`.
   Use `--no-sanitize` to turn off the Debug sanitizers.
@@ -1351,7 +1352,7 @@ Add `--target` to select a cross build or `--environment NAME` to select a
 named environment. Plain `easypp clean` removes the entire `build/` tree.
 Keep `build/` and the directories leading to the selected target as real
 directories. Cleanup refuses to follow symbolic links along that path.
-CUDA projects currently use static linkage.
+HIP and CUDA projects currently use static linkage.
 
 With static linkage, `run`, `debug`, and `test` compile the libraries required
 by their selected programs. Use `build --libs` to build every library. Shared

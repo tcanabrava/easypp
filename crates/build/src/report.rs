@@ -416,6 +416,11 @@ pub fn snapshot(
                 .iter()
                 .filter(|_| project.cuda.is_some()),
         )
+        .chain(
+            toolchain::HIPCC_ENVIRONMENT
+                .iter()
+                .filter(|_| project.hip.is_some()),
+        )
         .chain(std::iter::once(&toolchain::ENV_FILE_ID))
         .filter_map(|&name| {
             std::env::var_os(name).map(|value| (name, value.to_string_lossy().into_owned()))
@@ -444,6 +449,9 @@ pub fn snapshot(
         "toolchain_environment": environment,
         "loaded_modules": toolchain::cluster::loaded_modules(),
     });
+    if let Some(hip) = &project.hip {
+        report["compilers"]["hip"] = compiler(Command::new(&hip.hipcc));
+    }
     if let Some(name) = &opts.environment {
         report["environment"] = json!(name);
     }
@@ -686,7 +694,7 @@ fn dependency(dependency: &SysDep, opts: &Options) -> Value {
             "include_directory": include_dir,
             "version": null, "library": library,
         }),
-        SysDep::OpenMp | SysDep::CudaRuntime => json!({
+        SysDep::OpenMp | SysDep::CudaRuntime | SysDep::HipRuntime => json!({
             "name": label, "label": label, "provider": "toolchain", "version": null,
         }),
     }

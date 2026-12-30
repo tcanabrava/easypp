@@ -62,10 +62,10 @@ pub fn sanitizer_flags(ubsan_only: bool) -> [&'static str; 3] {
     ]
 }
 
-/// Zig has stub ASan hooks and ASan can interfere with CUDA allocations.
+/// Zig has stub ASan hooks and ASan can interfere with GPU allocations.
 /// C and C++ objects sharing a link must agree on their runtimes.
-pub fn native_sanitizer_flags(uses_cuda: bool) -> [&'static str; 3] {
-    sanitizer_flags(uses_cuda || toolchain::is_zig(Lang::C) || toolchain::is_zig(Lang::Cpp))
+pub fn native_sanitizer_flags(uses_gpu: bool) -> [&'static str; 3] {
+    sanitizer_flags(uses_gpu || toolchain::is_zig(Lang::C) || toolchain::is_zig(Lang::Cpp))
 }
 
 /// Compiled into every debug executable. GUI and system libraries keep some
@@ -293,8 +293,12 @@ fn build_targets<'a>(
         objects.extend(standard_modules.iter().map(|path| object_path(opts, path)));
 
         let mut sources = own.sources().chain(used.flat_map(Component::sources));
-        let any_cuda = target.build.system.contains(&SysDep::CudaRuntime);
-        let any_cpp = any_cuda || sources.any(|s| Lang::of(s) == Some(Lang::Cpp));
+        let any_gpu = target
+            .build
+            .system
+            .iter()
+            .any(|dep| matches!(dep, SysDep::CudaRuntime | SysDep::HipRuntime));
+        let any_cpp = any_gpu || sources.any(|s| Lang::of(s) == Some(Lang::Cpp));
         let link_lang = if any_cpp { Lang::Cpp } else { Lang::C };
         let mut cmd = toolchain::driver(opts, link_lang).argv();
         if let Some(target) = &opts.cross {
@@ -432,6 +436,16 @@ fn link(
         cmd.extend_from_slice(toolchain::link_flags());
     }
     cmd.extend_from_slice(&build.link_flags);
+    if build.system.contains(&SysDep::HipRuntime) {
+        let hip = project.hip.as_ref().expect("discovered HIP toolkit");
+        cmd.extend(hip.link_flags());
+        cmd.extend([
+            "-Xlinker".into(),
+            "-rpath".into(),
+            "-Xlinker".into(),
+            path_str(&hip.lib),
+        ]);
+    }
     let external_start = inputs.len();
     let searched: Vec<_> = cmd[1..driver_end]
         .iter()
@@ -458,7 +472,7 @@ fn link(
         }
     }
     if opts.sanitizers() {
-        cmd.extend(native_sanitizer_flags(project.cuda.is_some()).map(String::from));
+        cmd.extend(native_sanitizer_flags(project.uses_gpu()).map(String::from));
     }
     if cfg!(target_os = "macos") {
         // The installed copy can need a longer loader-relative dylib path.
@@ -1445,8 +1459,8 @@ fn stamp_with_program(cmd: &[impl AsRef<OsStr>], program: &str) -> String {
         "{program}\n{}\n{arguments}",
         toolchain::environment_identity()
     );
-    if let Some(id) = toolchain::nvcc_environment(cmd[0].as_ref()) {
-        stamp.push_str(&format!("\nnvcc-environment={id}"));
+    if let Some((driver, id)) = toolchain::gpu_environment(cmd[0].as_ref()) {
+        stamp.push_str(&format!("\n{driver}-environment={id}"));
     }
     let files = toolchain::response_files(&cmd[1..]);
     if !files.is_empty() {

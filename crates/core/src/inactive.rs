@@ -174,8 +174,9 @@ pub fn headers(
             }
         }
         reached.extend(visited);
-        // nvcc has preprocessor passes of its own, so trust the text there.
-        let trusted = interface || opts.language(&unit.path) == Some(Lang::Cuda);
+        // GPU drivers have multiple preprocessor passes, so trust the text there.
+        let trusted =
+            interface || matches!(opts.language(&unit.path), Some(Lang::Cuda | Lang::Hip));
         let mut questions = BTreeSet::new();
         for (name, conditional) in &external {
             if trusted || !conditional || name == "omp.h" {

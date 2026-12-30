@@ -372,8 +372,8 @@ fn misplaced_folders_and_file_names_are_explained() {
         ),
         (
             &["run"],
-            &[("src/bin/main.hip", MAIN)],
-            "Found src/bin/main.hip. HIP is not supported yet.\n",
+            &[("src/main.hip", MAIN)],
+            "into src/bin/ to make it a program. Found src/main.hip.",
         ),
         (
             &["test"],

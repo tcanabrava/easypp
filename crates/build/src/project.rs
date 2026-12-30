@@ -111,6 +111,12 @@ impl BuildInputs {
         }
     }
 
+    pub fn has_hip_sources(&self) -> bool {
+        self.sources
+            .iter()
+            .any(|src| Lang::of(src) == Some(Lang::Hip))
+    }
+
     /// Paths that select compile rules, paired with the language of their output.
     /// A source with an inline moc include already occurs in `sources`.
     pub fn compile_inputs(&self) -> impl Iterator<Item = (&Path, Lang)> {
@@ -277,6 +283,7 @@ pub struct Target {
 
 #[derive(Debug, Default)]
 pub struct Project {
+    pub hip: Option<crate::hip::Toolkit>,
     pub cuda: Option<crate::cuda::Toolkit>,
     pub root: PathBuf,
     pub version: Option<String>,
@@ -401,6 +408,10 @@ impl Project {
             .flat_map(|build| &build.libs)
             .map(String::as_str)
             .collect()
+    }
+
+    pub fn uses_gpu(&self) -> bool {
+        self.cuda.is_some() || self.hip.is_some()
     }
 
     pub fn has_cuda_sources(&self) -> bool {
@@ -834,6 +845,10 @@ fn discover(
     }
     let mut dependencies = components.clone().flat_map(|(_, build)| &build.system);
     let package_abi = abi::package_flags(&system, dependencies.clone());
+    let uses_hip = dependencies.clone().any(|dep| *dep == SysDep::HipRuntime);
+    let hip = uses_hip
+        .then(|| crate::hip::Toolkit::discover(opts))
+        .transpose()?;
     let uses_cuda = dependencies.clone().any(|dep| *dep == SysDep::CudaRuntime);
     let uses_qt = dependencies.any(qt::is_qt);
     let tools = codegen::Tools::resolve(
@@ -868,7 +883,7 @@ fn discover(
         let (private_link_flags, private_link_packages) = if opts.shared {
             Default::default()
         } else {
-            static_link_only(lib, hidden, &system)
+            static_link_only(lib, hidden, &system, hip.as_ref())
         };
         let abi = discovery
             .abi_flags(&lib.build, &lib.build.system, &compile, &libs, &package_abi)
@@ -922,8 +937,14 @@ fn discover(
     {
         system_includes.push(cuda.include.clone());
     }
+    if let Some(hip) = &hip
+        && !system_includes.contains(&hip.include)
+    {
+        system_includes.push(hip.include.clone());
+    }
     let snapshot = system.into_snapshot();
     Ok(Project {
+        hip,
         cuda,
         root: root.to_path_buf(),
         version: configuration.version,
@@ -1096,6 +1117,9 @@ impl Discovery<'_> {
             .filter(|src| self.opts.language(src) == Some(Lang::Cuda))
             .cloned()
             .collect();
+        if build.has_hip_sources() {
+            packages.push(SysDep::HipRuntime);
+        }
         if !build.cuda_sources.is_empty() {
             packages.push(SysDep::CudaRuntime);
         }
@@ -1293,6 +1317,7 @@ fn static_link_only(
     lib: &Library,
     hidden: Vec<&Library>,
     system: &System,
+    hip: Option<&crate::hip::Toolkit>,
 ) -> (Vec<String>, BTreeSet<String>) {
     let mut flags = Vec::new();
     let mut external: Vec<_> = lib.private_system().cloned().collect();
@@ -1308,6 +1333,9 @@ fn static_link_only(
             .into_iter()
             .filter(|flag| flag != "-Wl,--as-needed"),
     );
+    if external.contains(&SysDep::HipRuntime) {
+        flags.extend(hip.expect("discovered HIP toolkit").link_flags());
+    }
     // Retain concrete flags for pkg-config implementations that ignore
     // Requires.internal. pkgconf can also find a subsequently moved SDK.
     let packages = external

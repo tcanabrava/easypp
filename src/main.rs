@@ -931,9 +931,6 @@ fn nothing_to_run(root: &Path) -> String {
             .into_iter()
             .find(|path| path.is_file() && source::executable_name(path).is_none())?;
         let shown = file.strip_prefix(root).unwrap_or(&file).display();
-        if file.extension().is_some_and(|extension| extension == "hip") {
-            return Some(format!("Found {shown}. HIP is not supported yet."));
-        }
         Some(format!(
             "Found {shown}. If it is a program, give it a name that ends in .cpp or .c."
         ))

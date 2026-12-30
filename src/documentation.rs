@@ -110,8 +110,8 @@ fn doxygen(
         format!(
             "PROJECT_NAME = \"$(EASYPP_PROJECT)\"\n{}\
              RECURSIVE = YES\nEXCLUDE_SYMLINKS = YES\nEXCLUDE_PATTERNS = .*\nEXTRACT_ALL = YES\n\
-             FILE_PATTERNS += *.cu *.cuh *.inc *.inl *.ipp *.tcc *.tpp\n\
-             EXTENSION_MAPPING += cu=C++ cuh=C++ inc=C++ inl=C++ ipp=C++ tcc=C++ tpp=C++\n\
+             FILE_PATTERNS += *.cu *.cuh *.hip *.inc *.inl *.ipp *.tcc *.tpp\n\
+             EXTENSION_MAPPING += cu=C++ cuh=C++ hip=C++ inc=C++ inl=C++ ipp=C++ tcc=C++ tpp=C++\n\
              QUIET = YES\nHAVE_DOT = NO\nGENERATE_LATEX = NO\n",
             default_inputs(root, output == Output::Tests)?
         )

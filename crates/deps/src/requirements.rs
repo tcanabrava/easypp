@@ -47,15 +47,26 @@ pub fn for_project(
     let ProjectDependencies {
         mut headers,
         mut uses_cuda,
+        mut uses_hip,
         ..
     } = dependencies;
     headers.retain(|header| !inactive.contains(header));
+    for header in source::HIP_RUNTIME_HEADERS {
+        uses_hip |= headers.remove(header);
+    }
     for header in source::CUDA_RUNTIME_HEADERS {
         uses_cuda |= headers.remove(header);
     }
     uses_cuda |= headers.contains(source::NCCL_HEADER);
     headers.remove("");
     let mut requirements = Vec::new();
+    if uses_hip {
+        requirements.push(Requirement {
+            probe: Probe::Executable("hipcc"),
+            families: &["ROCm", "HIP"],
+            package: None,
+        });
+    }
     if uses_cuda {
         requirements.push(Requirement {
             probe: Probe::Executable("nvcc"),

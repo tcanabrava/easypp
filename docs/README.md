@@ -11,7 +11,7 @@
 - [C and C++ API documentation](build.md#c-and-c-api-documentation) shows how to extract comments with Doxygen, MrDocs, QDoc or Sphinx and Breathe.
 - [Qt, KDE Frameworks, and GLib](desktop.md) covers code generation, QML, and runtime resources.
 - [Batch experiments](experiments.md) covers local and Slurm arrays, frozen inputs and experiment provenance.
-- [CUDA and HPC](hpc.md) covers CUDA builds, Lmod, EasyBuild, MPI, Slurm, and recipes that install your project on a cluster.
+- [CUDA, HIP and HPC](hpc.md) covers CUDA and HIP builds, Lmod, EasyBuild, MPI, Slurm, and recipes that install your project on a cluster.
 - [Firmware, kernel modules, and QEMU](platforms.md) covers bare-metal and cross-target builds.
 - [Releasing easypp](releasing.md) covers the 0.1 support scope, binary installation, and release workflow.
 - [CLI migration guide](compatibility.md#upgrading-pre-10-scripts) maps earlier invocations to the current commands.

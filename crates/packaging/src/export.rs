@@ -443,7 +443,8 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
     };
     let _ = writeln!(w, "cmake_minimum_required(VERSION {version})");
     let cuda = project.has_cuda_sources();
-    let flags = builder::sanitizer_flags(project.cuda.is_some());
+    let hip = project.build_inputs().any(BuildInputs::has_hip_sources);
+    let flags = builder::sanitizer_flags(project.uses_gpu());
     let pkg_config_sanitizers = format!(
         "$<$<AND:$<PLATFORM_ID:Linux>,$<CONFIG:Debug>>:{}>",
         flags[0]
@@ -466,11 +467,15 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
         .map_or_else(String::new, |version| format!(" VERSION {version}"));
     let _ = writeln!(
         w,
-        "project({name}{project_version} LANGUAGES C CXX{})\n",
-        if cuda { " CUDA" } else { "" }
+        "project({name}{project_version} LANGUAGES C CXX{}{})\n",
+        if cuda { " CUDA" } else { "" },
+        if hip { " HIP" } else { "" }
     );
     if shared {
         w.push_str("set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)\n");
+    }
+    if hip {
+        w.push_str("set(CMAKE_HIP_STANDARD 20)\nset(CMAKE_HIP_STANDARD_REQUIRED ON)\n");
     }
     if cuda {
         let _ = writeln!(
@@ -860,7 +865,7 @@ fn sanitizers(has_programs: bool, flags: &[&str]) -> String {
         out,
         "# Enable the host sanitizers for the project's Debug targets.\n\
          function(easypp_enable_sanitizers target)\n  \
-         target_compile_options(${{target}} PRIVATE \"$<$<NOT:$<COMPILE_LANGUAGE:CUDA>>:{sanitize}>\")\n  \
+         target_compile_options(${{target}} PRIVATE \"$<$<NOT:$<COMPILE_LANGUAGE:CUDA,HIP>>:{sanitize}>\")\n  \
          target_link_options(${{target}} PRIVATE \"$<HOST_LINK:{sanitize}>\")\n\
          endfunction()"
     );
@@ -1602,6 +1607,12 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &TargetNam
         let _ = writeln!(
             w,
             "set_target_properties({name} PROPERTIES LINKER_LANGUAGE CXX CUDA_RUNTIME_LIBRARY Shared CUDA_RESOLVE_DEVICE_SYMBOLS ON)"
+        );
+    } else if build.system.contains(&SysDep::HipRuntime) {
+        // Use the host compiler's sanitizer runtime for mixed HIP and C++ builds.
+        let _ = writeln!(
+            w,
+            "set_target_properties({name} PROPERTIES LINKER_LANGUAGE CXX)"
         );
     }
     generator_dependencies(w, name, &target.entry, "PRIVATE", generator);

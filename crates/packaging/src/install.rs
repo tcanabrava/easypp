@@ -403,7 +403,7 @@ fn install_libraries(
             add_file(files, Path::new(dir).join(artifact), path.clone())?;
             let cpp = plan
                 .archive_sources(name)
-                .any(|src| Lang::of(src) == Some(Lang::Cpp));
+                .any(|src| matches!(Lang::of(src), Some(Lang::Cpp | Lang::Hip)));
             Some((artifact, if cpp { "CXX" } else { "C" }, import.as_deref()))
         } else {
             None
@@ -411,7 +411,7 @@ fn install_libraries(
         let include = Path::new("include").join(package::header_dir(lib));
         let headers = install_headers(project, opts, lib, &include, files)?;
         let sanitizer = if artifact.is_some() && opts.sanitizers() {
-            builder::native_sanitizer_flags(project.cuda.is_some())[0]
+            builder::native_sanitizer_flags(project.uses_gpu())[0]
         } else {
             ""
         };

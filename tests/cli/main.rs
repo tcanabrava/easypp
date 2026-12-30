@@ -21,6 +21,7 @@ mod examples;
 mod experiments;
 mod generators;
 mod grammar;
+mod hip;
 mod hpc;
 mod incremental;
 mod install;

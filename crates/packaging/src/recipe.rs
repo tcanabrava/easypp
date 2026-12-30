@@ -266,6 +266,7 @@ fn requirements(project: &Project) -> Vec<Requirement> {
                 .or_else(|| library_in_path(name)),
             SysDep::Component { include_dir, .. } => Some(include_dir.clone()),
             SysDep::CMake { package, .. } => cmake_package(package),
+            SysDep::HipRuntime => process::find_in_path("hipcc"),
             SysDep::CudaRuntime => process::find_in_path("nvcc"),
             // The compiler supplies its OpenMP runtime.
             SysDep::OpenMp => continue,

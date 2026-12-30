@@ -1,4 +1,4 @@
-# CUDA and HPC
+# CUDA, HIP and HPC
 
 [Documentation index](README.md)
 
@@ -90,8 +90,34 @@ files. Only kernels and the code that launches them need CUDA compilation. We ra
 
 ### AMD GPUs
 
-easypp does not support HIP or RCCL, AMD's counterparts of CUDA and NCCL, yet. We have
-no AMD GPU to test them on. easypp does not compile `.hip` files or look for ROCm.
+On Linux, install the AMD ROCm development files and put `hipcc` on `PATH`.
+Use `.hip` files in `src/bin/`, `src/tests/` and `src/libs/`. Run
+`easypp build` as usual. The [HIP example](../tests/fixtures/hip) compiles
+a kernel and calls a host function from the same library without launching
+the kernel, so you can run it without an AMD GPU.
+
+easypp compiles each `.hip` file with `hipcc` as HIP C++20. C and C++ files
+keep their host compilers. Programs that use HIP directly or through a
+library link the AMD HIP runtime (`libamdhip64.so`) automatically.
+Including `<hip/hip_runtime.h>` or `<hip/hip_runtime_api.h>` in host code
+also selects the runtime. easypp looks for the headers and library under
+`HIP_PATH`, then `ROCM_PATH` if unset, otherwise under the installation
+that contains `bin/hipcc`.
+
+By default `hipcc` chooses the GPU architecture. To build for a specific
+GPU, add a [compile rule](build.md#source-selection-and-compiler-flags)
+to `easypp.conf`. For example, to target `gfx906` for one source file:
+
+```toml
+[[compile]]
+path = "src/bin/demo.hip"
+flags = ["--offload-arch=gfx906"]
+```
+
+HIP builds use static project libraries and separate compilation of each
+file. Keep device functions in the kernel's translation unit, for example
+in an included header. Cross-file device linking and automatic RCCL
+discovery are outside the current support.
 
 ### Kokkos on a GPU
 

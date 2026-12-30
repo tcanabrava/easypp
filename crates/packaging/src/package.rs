@@ -289,6 +289,7 @@ fn cmake_dep(dep: &SysDep) -> String {
             "$<TARGET_NAME_IF_EXISTS:OpenMP::OpenMP_C>;$<TARGET_NAME_IF_EXISTS:OpenMP::OpenMP_CXX>"
                 .into()
         }
+        SysDep::HipRuntime => "hip::host".into(),
         SysDep::CudaRuntime => "CUDA::cudart".into(),
     }
 }
@@ -357,6 +358,9 @@ impl<'a> CMakePackages<'a> {
                 }
                 SysDep::OpenMp => {
                     packages.native.insert("OpenMP");
+                }
+                SysDep::HipRuntime => {
+                    packages.native.insert("hip");
                 }
                 SysDep::CudaRuntime => {
                     packages.native.insert("CUDAToolkit");
@@ -606,6 +610,12 @@ pub(crate) fn pkg_config(
             SysDep::OpenMp => {
                 cflags.push("-fopenmp".into());
                 libs.push("-fopenmp".into());
+            }
+            SysDep::HipRuntime => {
+                let hip = project.hip.as_ref().expect("discovered HIP toolkit");
+                cflags.push(pc_quote(&format!("-I{}", hip.include.display())));
+                cflags.push("-D__HIP_PLATFORM_AMD__=1".into());
+                libs.extend(hip.link_flags().map(|flag| pc_quote(&flag)));
             }
             SysDep::CudaRuntime => {
                 if let Some(cuda) = &project.cuda {

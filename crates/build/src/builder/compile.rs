@@ -347,8 +347,11 @@ pub(super) fn compile_class_flags(
         class,
         &project.system_includes,
         system_cflags,
-        project.cuda.is_some(),
+        project.uses_gpu(),
     );
+    if class.lang == Lang::Hip {
+        flags[0] = path_str(&project.hip.as_ref().expect("discovered HIP toolkit").hipcc);
+    }
     if class.lang == Lang::Cuda {
         let cuda = project.cuda.as_ref().expect("discovered CUDA toolkit");
         flags[0] = path_str(&cuda.nvcc);
@@ -404,7 +407,7 @@ fn source_class_flags(
     class: CompileClass,
     system_includes: &[PathBuf],
     system_cflags: &[String],
-    uses_cuda: bool,
+    uses_gpu: bool,
 ) -> Vec<String> {
     let lang = class.lang;
     // Third-party code is not the student's: the GNU dialect (it often relies on
@@ -415,7 +418,7 @@ fn source_class_flags(
         (Lang::Cpp, false) => CPP_STD,
         (Lang::C, true) => "-std=gnu2x",
         (Lang::Cpp, true) => "-std=gnu++2b",
-        (Lang::Cuda, _) => "-std=c++20",
+        (Lang::Cuda | Lang::Hip, _) => "-std=c++20",
     };
     let mut cmd = toolchain::driver(opts, lang).argv();
     cmd.push(std.into());
@@ -448,8 +451,8 @@ fn source_class_flags(
             "--forward-unknown-to-host-compiler".into(),
             "--relocatable-device-code=true".into(),
         ]);
-    } else if opts.sanitizers() {
-        cmd.extend(native_sanitizer_flags(uses_cuda).map(String::from));
+    } else if lang != Lang::Hip && opts.sanitizers() {
+        cmd.extend(native_sanitizer_flags(uses_gpu).map(String::from));
         // GLib code casts callbacks to generic types such as GFunc and calls
         // them that way. Only Clang checks that, and GCC rejects the option.
         let clang = || match lang {
@@ -465,7 +468,7 @@ fn source_class_flags(
         cmd.extend(["-isystem".into(), path_str(dir)]);
     }
     cmd.extend(system_cflags.iter().cloned());
-    if opts.cross.is_none() && lang != Lang::Cuda {
+    if opts.cross.is_none() && !matches!(lang, Lang::Cuda | Lang::Hip) {
         cmd.extend(toolchain::compile_flags(lang).cloned());
     }
     cmd

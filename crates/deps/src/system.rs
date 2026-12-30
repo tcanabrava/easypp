@@ -32,7 +32,7 @@ use easypp_core::{
     cross,
     options::Options,
     project_config::{HeaderPin, validate_header_pin},
-    source::{CUDA_RUNTIME_HEADERS, Lang, NCCL_HEADER, OPENMP_PRAGMA},
+    source::{CUDA_RUNTIME_HEADERS, HIP_RUNTIME_HEADERS, Lang, NCCL_HEADER, OPENMP_PRAGMA},
     toolchain, ui,
 };
 use std::cell::{OnceCell, RefCell};
@@ -96,6 +96,7 @@ pub enum SysDep {
     /// from any `#pragma omp` line, since pragmas need no header.
     OpenMp,
     CudaRuntime,
+    HipRuntime,
     /// An imported target of an installed CMake package without a `.pc` file.
     CMake {
         target: String,
@@ -144,6 +145,7 @@ impl SysDep {
             }
             SysDep::Pkg(name) | SysDep::CMake { target: name, .. } => name.clone(),
             SysDep::OpenMp => "openmp".into(),
+            SysDep::HipRuntime => "HIP runtime".into(),
             SysDep::CudaRuntime => "CUDA runtime".into(),
             SysDep::Component {
                 package,
@@ -760,6 +762,9 @@ impl System {
                 .find_map(|name| self.package(name))
         {
             return (Some(dep), "MPI package precedence");
+        }
+        if HIP_RUNTIME_HEADERS.contains(&include) {
+            return (Some(SysDep::HipRuntime), "HIP runtime header");
         }
         if CUDA_RUNTIME_HEADERS.contains(&include) {
             return (Some(SysDep::CudaRuntime), "CUDA runtime header");
@@ -1521,6 +1526,7 @@ impl System {
                     }
                 }
                 SysDep::OpenMp => push_unique(&mut out, "-fopenmp".into()),
+                SysDep::HipRuntime => push_unique(&mut out, "-D__HIP_PLATFORM_AMD__=1".into()),
                 SysDep::Lib { .. } | SysDep::Component { .. } | SysDep::CudaRuntime => {}
             }
         }
@@ -1642,7 +1648,7 @@ impl System {
                 SysDep::Component { library, .. } => {
                     all.extend(library.iter().map(|name| format!("-l{name}")))
                 }
-                SysDep::CudaRuntime => {}
+                SysDep::CudaRuntime | SysDep::HipRuntime => {}
             }
         }
         dedup_link_flags(all)

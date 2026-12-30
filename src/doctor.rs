@@ -244,6 +244,13 @@ fn check_userspace(
                 if project.tools.uses_qt() {
                     ui::status("Found", "Qt 6 code generation tools");
                 }
+                if let Some(hip) = &project.hip {
+                    ok &= check_tool(
+                        Command::new(&hip.hipcc),
+                        &format!("ROCm ({})", hip.hipcc.display()),
+                        "Install a working AMD ROCm toolkit.",
+                    );
+                }
                 if let Some(cuda) = &project.cuda {
                     ok &= tool(
                         &cuda.nvcc.to_string_lossy(),
