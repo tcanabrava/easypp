@@ -45,42 +45,52 @@ impl Mode {
     }
 }
 
-fn checkout(root: &Path, dest: &Path, source: &SourceDependency) -> io::Result<String> {
-    let url = source.git.as_deref().unwrap();
-    let local;
-    let url = if url.starts_with("https://") || url.starts_with("file://") {
-        url
+const GIT_SETTINGS: [&str; 4] = [
+    "protocol.allow=never",
+    "protocol.https.allow=always",
+    "protocol.file.allow=always",
+    "gitoxide.credentials.terminalPrompt=false",
+];
+
+fn address(root: &Path, url: &str) -> io::Result<String> {
+    if url.starts_with("https://") || url.starts_with("file://") {
+        return Ok(url.to_owned());
+    }
+    root.join(url)
+        .canonicalize()?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| Error::other("non-UTF-8 Git repository path"))
+}
+
+fn git_error(url: &str, error: &str) -> Error {
+    // Hosts ask for a password instead of saying that a repository is missing.
+    Error::other(if error.contains("obtain credentials") {
+        format!(
+            "git fetch failed: {url} asks for credentials that Git does not have. Check the URL: the repository may \
+             not exist, or it is private"
+        )
     } else {
-        local = root.join(url).canonicalize()?;
-        local
-            .to_str()
-            .ok_or_else(|| Error::other("non-UTF-8 Git repository path"))?
-    };
+        format!("git fetch failed: {error}")
+    })
+}
+
+/// The tags of a repository, addressed as in `easypp.conf`.
+pub(super) fn references(root: &Path, url: &str) -> io::Result<git::References> {
+    let url = address(root, url)?;
+    git::references(&url, &GIT_SETTINGS).map_err(|e| git_error(&url, &e))
+}
+
+fn checkout(root: &Path, dest: &Path, source: &SourceDependency) -> io::Result<String> {
+    let url = address(root, source.git.as_deref().unwrap())?;
     let reference = match &source.tag {
         Some(tag) => format!("refs/tags/{tag}"),
         None => source.rev.clone().unwrap(),
     };
-    let config = [
-        "protocol.allow=never",
-        "protocol.https.allow=always",
-        "protocol.file.allow=always",
-        "gitoxide.credentials.terminalPrompt=false",
-    ];
-    git::checkout(url, dest, &reference, &config, |commit| {
+    git::checkout(&url, dest, &reference, &GIT_SETTINGS, |commit| {
         verify_commit(source, Some(commit)).map_err(|e| e.to_string())
     })
-    .map_err(|e| {
-        let e = e.to_string();
-        // Hosts ask for a password instead of saying that a repository is missing.
-        Error::other(if e.contains("obtain credentials") {
-            format!(
-                "git fetch failed: {url} asks for credentials that Git does not have. Check the URL: the repository may \
-                 not exist, or it is private"
-            )
-        } else {
-            format!("git fetch failed: {e}")
-        })
-    })
+    .map_err(|e| git_error(&url, &e))
 }
 
 // The default mirrors easypp_core::source::thirdparty_files. A published

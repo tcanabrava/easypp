@@ -16,7 +16,9 @@ almost every program has choices. The [plan](../CHOICES_PLAN.md) explains the de
 
 Package lists moved from `[packages]` to `[dependencies]` during the freeze, so that
 1.0 has [one table](build.md#dependency-managers) for everything a project needs.
-Easypp rejects the old name with instructions. Test records below keep the names
+[`deps add --git`](build.md#git-and-local-source-dependencies) came with it, because
+the other entries of that table already had a command. Easypp rejects the old name
+with instructions. Test records below keep the names
 that they were run with.
 
 Windows MSVC cross-compilation was added during the freeze and is covered

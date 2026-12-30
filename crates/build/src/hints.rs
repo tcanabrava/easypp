@@ -320,7 +320,8 @@ fn missing_header(
     };
     format!(
         "{guess}'{name}' is not part of the project. If it belongs to a library, install its \
-         development package{}. Run `easypp info --check` to check project dependencies.",
+         development package{}. `easypp deps add --git URL` adds a library from its Git repository. \
+         Run `easypp info --check` to check project dependencies.",
         package_search(name)
     )
 }

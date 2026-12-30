@@ -1,5 +1,6 @@
 //! Project dependency managers and their pkg-config metadata overlays.
 
+pub mod git_source;
 mod manifests;
 mod mxe;
 mod packages;
@@ -386,11 +387,18 @@ pub fn ensure_installed(root: &Path, opts: &Options) -> Result<(), String> {
     Ok(())
 }
 
+/// What `deps add` declares.
+pub enum Addition {
+    /// References for `conanfile.txt`.
+    Manifest(Vec<String>),
+    Packages(Kind, Vec<String>),
+    Git(git_source::Request),
+}
+
 pub fn install(
     root: &Path,
     opts: &Options,
-    provider: Option<Kind>,
-    packages: &[String],
+    addition: Option<Addition>,
     build_missing: bool,
 ) -> Result<(), String> {
     if !opts.provision {
@@ -399,10 +407,37 @@ pub fn install(
         );
     }
     let mut config = project_config::read(root)?;
-    let edit = provider
-        .map(|kind| packages::Edit::prepare(root, opts, &mut config, kind, packages))
-        .transpose()?;
-    let packages = if edit.is_some() { &[][..] } else { packages };
+    let mut packages = Vec::new();
+    let mut added = None;
+    let edit = match addition {
+        None => None,
+        Some(Addition::Manifest(references)) => {
+            if let Some(url) = references.iter().find(|r| r.contains("://")) {
+                return Err(format!(
+                    "{url} is not a Conan package. Add a Git repository with `easypp deps add --git {url}`"
+                ));
+            }
+            packages = references;
+            None
+        }
+        Some(Addition::Packages(kind, specs)) => Some(packages::Edit::prepare(
+            root,
+            opts,
+            &mut config,
+            kind,
+            &specs,
+        )?),
+        Some(Addition::Git(request)) => {
+            let sources = &mut config.dependencies.sources;
+            let (name, source) = request.resolve(root, sources)?;
+            let edit = packages::Edit::source(root, &name, &source)?;
+            let version = source.tag.as_ref().or(source.rev.as_ref()).unwrap();
+            added = Some(format!("{name} {version}"));
+            sources.insert(name, source);
+            Some(edit)
+        }
+    };
+    let packages = &packages[..];
     let sources = Sources::for_environment(root, config, opts.named_environment())?;
     let has_sources = !sources.is_empty();
     let config = sources::prepare(root, sources, sources::Mode::Install)?;
@@ -418,12 +453,19 @@ pub fn install(
         .named_environment()
         .and_then(|name| config.environment.get(name))
         .is_some_and(|profile| profile.settings.contains_key("lmod"));
-    if manager == Kind::None && (has_sources || has_modules) && packages.is_empty() {
-        return Ok(());
+    if manager != Kind::None || !(has_sources || has_modules) || !packages.is_empty() {
+        install_manager(root, opts, packages, build_missing)?;
     }
-    install_manager(root, opts, packages, build_missing)?;
     if let Some(edit) = edit {
-        edit.publish()?;
+        let changed = edit.publish()?;
+        if let Some(added) = added {
+            let (verb, place) = if changed {
+                ("Added", "to")
+            } else {
+                ("Unchanged", "in")
+            };
+            ui::status(verb, &format!("{added} {place} {}", project_config::FILE));
+        }
     }
     Ok(())
 }

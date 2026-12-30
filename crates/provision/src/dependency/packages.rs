@@ -1,8 +1,12 @@
 //! Translate simple package lists into the existing manifest-based workflows.
 use super::{Kind, MANIFESTS, name};
-use easypp_core::{options::Options, project_config::Configuration};
+use easypp_core::{
+    options::Options,
+    project_config::{Configuration, SourceDependency},
+};
 use std::collections::BTreeMap;
 use std::path::Path;
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value, value};
 
 pub(super) fn select(
     config: &Configuration,
@@ -125,7 +129,85 @@ pub(super) fn contents(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+/// The table at `scope`, which ends in `dependencies`.
+fn dependencies<'a>(
+    document: &'a mut DocumentMut,
+    scope: &[&str],
+) -> Result<&'a mut Table, String> {
+    let mut table = document.as_table_mut();
+    for &key in scope {
+        table = table
+            .entry(key)
+            .or_insert_with(|| {
+                let mut child = Table::new();
+                child.set_implicit(key != "dependencies");
+                Item::Table(child)
+            })
+            .as_table_mut()
+            .ok_or_else(|| format!("use a table for {key} in easypp.conf"))?;
+    }
+    Ok(table)
+}
+
 impl Edit {
+    fn open(root: &Path) -> Result<(Self, DocumentMut), String> {
+        let path = root.join(easypp_core::project_config::FILE);
+        let before = contents(&path)?;
+        let document = before
+            .as_deref()
+            .unwrap_or("")
+            .parse()
+            .map_err(|e| format!("invalid easypp.conf: {e}"))?;
+        let edit = Self {
+            path,
+            before,
+            after: String::new(),
+        };
+        Ok((edit, document))
+    }
+
+    /// Declare a Git library, or change the version of a declared one.
+    pub(super) fn source(
+        root: &Path,
+        name: &str,
+        source: &SourceDependency,
+    ) -> Result<Self, String> {
+        let (mut edit, mut document) = Self::open(root)?;
+        let entry = dependencies(&mut document, &["dependencies"])?
+            .entry(name)
+            .or_insert_with(|| value(InlineTable::new()))
+            .as_table_like_mut()
+            .ok_or_else(|| {
+                format!(
+                    "easypp.conf lists {name} packages. Give the library another name with --name"
+                )
+            })?;
+        for (key, new) in [
+            ("git", &source.git),
+            ("tag", &source.tag),
+            ("rev", &source.rev),
+        ] {
+            let Some(new) = new else {
+                entry.remove(key);
+                continue;
+            };
+            match entry.get_mut(key).and_then(Item::as_value_mut) {
+                Some(old) if old.as_str() == Some(new) => (),
+                // Keep comments and spacing.
+                Some(old) => {
+                    let decor = old.decor().clone();
+                    *old = Value::from(new.as_str());
+                    *old.decor_mut() = decor;
+                }
+                None => {
+                    entry.insert(key, value(new.as_str()));
+                }
+            }
+        }
+        edit.after = document.to_string();
+        Ok(edit)
+    }
+
     pub(super) fn prepare(
         root: &Path,
         opts: &Options,
@@ -133,15 +215,7 @@ impl Edit {
         kind: Kind,
         specs: &[String],
     ) -> Result<Self, String> {
-        use toml_edit::{Array, DocumentMut, Item, Table, value};
-        let path = root.join(easypp_core::project_config::FILE);
-        let before = contents(&path)?;
-        let mut document = before
-            .as_deref()
-            .unwrap_or("")
-            .parse::<DocumentMut>()
-            .map_err(|e| format!("invalid easypp.conf: {e}"))?;
-        let mut table = document.as_table_mut();
+        let (mut edit, mut document) = Self::open(root)?;
         let mut scope = Vec::new();
         let packages = match (&opts.cross, kind) {
             (Some(t), Kind::Mxe) if t.mxe.is_some() => {
@@ -169,19 +243,8 @@ impl Edit {
             },
         };
         scope.push("dependencies");
-        for key in scope {
-            table = table
-                .entry(key)
-                .or_insert_with(|| {
-                    let mut child = Table::new();
-                    child.set_implicit(key != "dependencies");
-                    Item::Table(child)
-                })
-                .as_table_mut()
-                .ok_or_else(|| format!("use a table for {key} in easypp.conf"))?;
-        }
         let key = name(kind).to_ascii_lowercase();
-        let array = table
+        let array = dependencies(&mut document, &scope)?
             .entry(&key)
             .or_insert_with(|| value(Array::new()))
             .as_array_mut()
@@ -215,21 +278,20 @@ impl Edit {
                 list.push(spec.clone());
             }
         }
-        Ok(Self {
-            path,
-            before,
-            after: document.to_string(),
-        })
+        edit.after = document.to_string();
+        Ok(edit)
     }
 
-    pub(super) fn publish(self) -> Result<(), String> {
+    /// Whether the file changed.
+    pub(super) fn publish(self) -> Result<bool, String> {
         if self.before.as_ref() == Some(&self.after) {
-            return Ok(());
+            return Ok(false);
         }
         if contents(&self.path)? != self.before {
             return Err("easypp.conf changed during installation. Retry deps add.".into());
         }
         easypp_core::generated::publish(&self.path, &self.after, self.before.is_some())
-            .map_err(|e| format!("cannot update easypp.conf: {e}"))
+            .map_err(|e| format!("cannot update easypp.conf: {e}"))?;
+        Ok(true)
     }
 }

@@ -6,6 +6,7 @@ use easypp_core::{
     layout::{self, NameFilter, TESTS_DIR},
     options::Options,
 };
+use easypp_deps::dependency::{Addition, git_source::Request};
 use std::ffi::OsString;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -789,14 +790,16 @@ pub struct ReportArgs {
 
 #[derive(Subcommand)]
 pub enum DependencyAction {
-    /// Add packages to easypp.conf with a provider flag, or to conanfile.txt by default.
+    /// Add packages or a Git library to easypp.conf with a provider flag, or Conan packages to conanfile.txt by default.
     #[command(
-        after_help = "Examples\n  easypp deps add zlib/1.3.1 --release\n  easypp deps add --vcpkg fmt\n  easypp deps add --mxe zlib --target x86_64-w64-mingw32.static"
+        after_help = "Examples\n  easypp deps add zlib/1.3.1 --release\n  easypp deps add --vcpkg fmt\n  easypp deps add --git https://gitlab.com/correaa/boost-multi\n  easypp deps add --mxe zlib --target x86_64-w64-mingw32.static"
     )]
     Add {
         #[command(flatten)]
         provider: PackageProvider,
-        /// Provider-specific package specifications, such as zlib/1.3.1 for Conan.
+        #[command(flatten)]
+        git: GitArgs,
+        /// Provider-specific package specifications, such as zlib/1.3.1 for Conan, or the URL for --git.
         #[arg(required = true, value_name = "PACKAGE")]
         references: Vec<String>,
         #[command(flatten)]
@@ -822,19 +825,51 @@ pub struct PackageProvider {
     /// Record MXE recipe names for the selected --target.
     #[arg(long, conflicts_with = "build_missing")]
     mxe: bool,
+    /// Record a library from a Git repository, at its newest release unless --tag or --rev is given.
+    #[arg(long, conflicts_with = "build_missing")]
+    git: bool,
+}
+
+#[derive(Args)]
+pub struct GitArgs {
+    /// Name of the library in easypp.conf. Defaults to the name of the repository.
+    #[arg(long, requires = "git")]
+    name: Option<String>,
+    /// Git tag to use.
+    #[arg(long, requires = "git")]
+    tag: Option<String>,
+    /// Full Git commit ID to use.
+    #[arg(long, requires = "git", value_name = "COMMIT")]
+    rev: Option<String>,
 }
 
 impl PackageProvider {
-    pub fn selected(&self) -> Option<easypp_core::project_config::DependencyManagerKind> {
-        use easypp_core::project_config::DependencyManagerKind::*;
-        [
+    pub fn addition(&self, git: GitArgs, mut references: Vec<String>) -> Result<Addition, String> {
+        use easypp_core::project_config::DependencyManagerKind::{Conan, Mxe, Spack, Vcpkg};
+        if self.git {
+            let url = references.pop().unwrap();
+            if !references.is_empty() {
+                return Err("--git adds one repository at a time".into());
+            }
+            return Ok(Addition::Git(Request {
+                url,
+                name: git.name,
+                tag: git.tag,
+                rev: git.rev,
+            }));
+        }
+        let provider = [
             (self.conan, Conan),
             (self.vcpkg, Vcpkg),
             (self.spack, Spack),
             (self.mxe, Mxe),
         ]
         .into_iter()
-        .find_map(|(on, provider)| on.then_some(provider))
+        .find_map(|(on, provider)| on.then_some(provider));
+        Ok(match provider {
+            Some(kind) => Addition::Packages(kind, references),
+            None => Addition::Manifest(references),
+        })
     }
 }
 

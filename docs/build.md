@@ -1372,6 +1372,30 @@ cpp-peglib = { git = "https://github.com/ptal/cpp-peglib.git", rev = "245b59446d
 solver = { path = "../solver", files = ["include", "src"] }
 ```
 
+Easypp can write the Git entries for you. Give it the address of the repository:
+
+```sh
+easypp deps add --git https://github.com/lattice-land/cuda-battery --name battery
+easypp deps add --git gitlab.com/correaa/boost-multi
+easypp deps add --git gitlab.com/correaa/boost-multi --tag v0.91.0
+```
+
+* Without `--tag` or `--rev`, easypp picks the tag with the highest version. It
+  reads tags such as `1.2.3`, `v1.2.3`, `release-1.2.3` and `boost-multi-1.2.3`,
+  and skips release candidates and other names. If no tag fits, it lists some
+  and asks you to choose.
+* It records the tag and its commit, so a moved tag cannot change your build.
+* The library gets the name of the repository, or the one in `--name`.
+* Run the command again to move to the newest release. It keeps `files`, `with`
+  and your comments.
+* Easypp downloads the library first and changes `easypp.conf` only if that
+  works. The library always goes to the main `[dependencies]`, also with
+  `--environment`. A local path such as `../repo` starts at the project root.
+* Easypp does not search for repositories. Check that the address belongs to the
+  project you want, because its code becomes part of your build.
+
+The rules for each entry are:
+
 * Use a credential-free HTTPS URL or a local Git repository such as
   `git = "../repo"`. Specify a tag, a full 40-character commit ID in `rev`,
   or both. With both, easypp checks that the tag resolves to that commit.
@@ -1596,6 +1620,9 @@ easypp deps add --vcpkg fmt
 easypp deps add --spack 'hdf5+mpi'
 easypp deps add --mxe zlib --target x86_64-w64-mingw32.static
 ```
+
+For a library that these managers do not have, use
+[`deps add --git`](#git-and-local-source-dependencies).
 
 These commands update `easypp.conf` after a successful install.
 Adding a new version of an existing package replaces that entry.

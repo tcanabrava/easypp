@@ -792,6 +792,141 @@ fn git_sources_pin_tags_reuse_offline_and_preserve_good_copies_on_failure() {
 }
 
 #[test]
+fn deps_add_git_pins_the_newest_release_and_updates_it() {
+    let p = Project::temporary("add-git");
+    p.write(
+        "src/bin/check.c",
+        "#include <answer.h>\nint main(void){return ANSWER!=EXPECTED;}\n",
+    )
+    .write("../answer/include/answer.h", "#define ANSWER 1\n");
+    let repo = p.dir.join("../answer");
+    let git = |args: &[&str]| git_in(&repo, args);
+    let release = |value: u32, tag: &str| {
+        let header = format!("#define ANSWER {value}\n");
+        p.write("../answer/include/answer.h", &header);
+        git(&["add", "."]);
+        git(&["commit", "-qm", tag]);
+        // An annotated tag has its own ID, which is not the commit.
+        git(&["tag", "-a", tag, "-m", tag]);
+        git(&["rev-parse", "HEAD"])
+    };
+    let read = || fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
+    let add = |args: &[&str]| p.ok(&[&["deps", "add", "--git", "../answer"], args].concat());
+    git(&["init", "-q"]);
+    let old = release(9, "v0.9.0");
+    let new = release(10, "v0.10.0");
+    release(11, "v0.11.0-rc1");
+
+    // The file does not exist yet, and the project has no package manager.
+    let out = add(&[]);
+    assert!(out.contains("Added answer v0.10.0 to easypp.conf"), "{out}");
+    assert_eq!(
+        read(),
+        format!(
+            "[dependencies]\nanswer = {{ git = \"../answer\", tag = \"v0.10.0\", rev = \"{new}\" }}\n"
+        )
+    );
+    let flags = "\n[[compile]]\npath = 'src'\nflags = ['-DEXPECTED=10']\n";
+    p.write("easypp.conf", &format!("{}{flags}", read()));
+    p.ok(&["run", "--no-provision"]);
+    assert!(add(&[]).contains("Unchanged"));
+
+    // Another version replaces the pin and keeps everything else.
+    let settings = format!(
+        "# mine\n[dependencies.answer]\ngit = '../answer'\ntag = 'v0.10.0' # pinned\n\
+         rev = '{new}'\nfiles = ['include']\n"
+    );
+    p.write("easypp.conf", &settings);
+    add(&["--tag", "v0.9.0"]);
+    let expected = settings
+        .replace("'v0.10.0'", "\"v0.9.0\"")
+        .replace(&format!("'{new}'"), &format!("\"{old}\""));
+    assert_eq!(read(), expected);
+    add(&["--rev", &new]);
+    assert!(
+        !read().contains("tag") && read().contains(&new),
+        "{}",
+        read()
+    );
+    let newest = release(12, "v0.12.0");
+    add(&[]);
+    assert!(read().contains("v0.12.0") && read().contains(&newest));
+    add(&["--name", "other", "--tag", "v0.9.0"]);
+    assert!(read().contains("other = {") && read().contains("v0.12.0"));
+}
+
+#[test]
+fn deps_add_git_explains_requests_it_cannot_follow() {
+    let p = Project::temporary("add-git-errors");
+    p.write("src/bin/check.c", "int main(void){return 0;}\n")
+        .write("../lib/include/lib.h", "")
+        .write("../lib/tests/lib.h", "")
+        .write("../other/lib/include/lib.h", "");
+    let git = |args: &[&str]| git_in(&p.dir.join("../lib"), args);
+    let fails = |args: &[&str], expected: &str| {
+        let error = p.fails(&[&["deps", "add"], args].concat());
+        assert!(error.contains(expected), "{args:?}\n{error}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "first"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    fails(
+        &["--git", "../lib"],
+        &format!("has no tags. Choose a commit, such as the newest one: --rev {head}"),
+    );
+    git(&["tag", "nightly"]);
+    fails(
+        &["--git", "../lib"],
+        "Choose one with --tag. It has nightly",
+    );
+    git(&["tag", "v1.0"]);
+    fails(
+        &["--git", "../lib", "--tag", "v2"],
+        "has no tag v2. Its newest release is v1.0",
+    );
+    fails(&["--git", "../lib", "--rev", "abc"], "full Git commit ID");
+    fails(&["--git", "../missing"], "No such file");
+    fails(&["--git", "git@host.org:a/lib"], "credential-free HTTPS");
+    fails(&["--git", "../lib", "../lib"], "one repository at a time");
+    fails(&["--git", "../lib", "--name", "../x"], "cannot be the name");
+    fails(&["fmt/11", "--tag", "v1"], "--git");
+    fails(
+        &["https://host.org/a/lib"],
+        "easypp deps add --git https://host.org/a/lib",
+    );
+    assert!(!p.exists("easypp.conf") && !p.exists("src/thirdparty"));
+
+    // A failed download leaves the file alone.
+    git(&["rm", "-rq", "include"]);
+    git(&["commit", "-qm", "only tests"]);
+    git(&["tag", "v3.0"]);
+    fails(&["--git", "../lib"], "no dependency files found");
+    assert!(!p.exists("easypp.conf"));
+
+    for (config, expected) in [
+        ("lib = { path = '../lib' }", "uses a local path for lib"),
+        (
+            "lib = { git = '../other/lib', tag = 'v1.0' }",
+            "already has lib from ../other/lib",
+        ),
+    ] {
+        let config = format!("[dependencies]\n{config}\n");
+        p.write("easypp.conf", &config);
+        fails(&["--git", "../lib"], expected);
+        assert_eq!(
+            fs::read_to_string(p.dir.join("easypp.conf")).unwrap(),
+            config
+        );
+    }
+    p.write("easypp.conf", "[dependencies]\nspack = ['zlib']\n");
+    fails(
+        &["--git", "../lib", "--name", "spack"],
+        "lists spack packages",
+    );
+}
+
+#[test]
 fn https_sources_follow_git_settings_and_never_ask_for_a_login() {
     use std::io::{BufRead, BufReader, Read};
 
@@ -932,6 +1067,37 @@ fn https_sources_follow_git_settings_and_never_ask_for_a_login() {
     p.remove("src/thirdparty");
     let out = install(&url, "", &[("GIT_SSL_CAINFO", ca.to_str().unwrap())]);
     assert!(out.status.success(), "{}", text(&out));
+
+    // Listing tags uses the same settings.
+    p.write("../home/.gitconfig", &settings)
+        .remove("easypp.conf");
+    let add = |url: &str| {
+        Command::new(easypp())
+            .args(["deps", "add", "--git", url])
+            .current_dir(&p.dir)
+            .env("HOME", p.dir.join("../home"))
+            .env("XDG_CONFIG_HOME", p.dir.join("../home/.config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_SSL_CAINFO")
+            .env_remove("SSL_CERT_FILE")
+            .output()
+            .unwrap()
+    };
+    let out = add(private.strip_prefix("https://").unwrap());
+    assert!(!out.status.success(), "a bare localhost is not a host name");
+    let out = add(&private);
+    assert!(out.status.success(), "{}", text(&out));
+    let saved = fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
+    assert!(
+        saved.contains(&private) && saved.contains("tag = \"v1\""),
+        "{saved}"
+    );
+    p.write("../home/.gitconfig", &trusted);
+    let out = text(&add(&private));
+    assert!(
+        out.contains("asks for credentials") && !out.contains("/dev/tty"),
+        "{out}"
+    );
     assert!(p.exists("src/thirdparty/.easypp/lib/include/value.h"));
 }
 

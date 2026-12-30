@@ -1,7 +1,7 @@
-//! Fetch a single Git revision without a Git installation. Local repositories
+//! Fetch a single Git revision or list the tags without a Git installation. Local repositories
 //! still need git-upload-pack.
 use gix::bstr::{BStr, BString, ByteSlice};
-use gix::protocol::transport::client::blocking_io::http;
+use gix::protocol::transport::client::blocking_io::{Transport, http};
 use gix::remote::{Direction, fetch::Shallow};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -24,27 +24,7 @@ pub fn checkout(
         .with_shallow(Shallow::DepthAtRemote(NonZeroU32::MIN))
         .with_revision(Some(revision))
         .map_err(|e| e.to_string())?
-        .configure_connection(|connection| {
-            let remote = connection.remote();
-            let Some(url) = remote.url(Direction::Fetch).map(|url| url.to_bstring()) else {
-                return Ok(());
-            };
-            let mut repo = remote.repo().clone();
-            apply_url_settings(&mut repo, url.as_slice().into())?;
-            let name = remote.name().map(|name| name.as_bstr());
-            let Some(options) = repo.transport_options(url.as_slice(), name)? else {
-                return Ok(());
-            };
-            if let Ok(mut options) = options.downcast::<http::Options>() {
-                let proxy = repo.config_snapshot().string("http.proxy");
-                options.backend = Some(Arc::new(Mutex::new(client_options(
-                    options.ssl_ca_info.clone(),
-                    proxy.map(|value| value.to_string()),
-                ))));
-                connection.set_transport_options(options);
-            }
-            Ok(())
-        })
+        .configure_connection(configure)
         .fetch_then_checkout(gix::progress::Discard, &interrupt)
         .map_err(describe)?;
     let commit = checkout
@@ -61,6 +41,76 @@ pub fn checkout(
         Some(error) => Err(format!("cannot write {}: {}", error.path, error.error)),
         None => Ok(commit),
     }
+}
+
+/// The commits that a remote repository offers by name.
+pub struct References {
+    /// The tip of the default branch.
+    pub head: Option<String>,
+    pub tags: BTreeMap<String, String>,
+}
+
+/// List the tags of `url` without fetching any objects.
+pub fn references(url: &str, config: &[&str]) -> Result<References, String> {
+    // Gix needs a repository to read the Git configuration.
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let list = || -> gix::Result<_> {
+        gix::init_bare(dir.path())?;
+        let mut options = gix::open::Options::default_for_level(gix::sec::Trust::Full)
+            .config_overrides(config.iter().copied());
+        options.permissions.config.git_binary = true;
+        let repo = gix::open_opts(dir.path(), options)?;
+        let remote = repo
+            .remote_at(url)?
+            .with_refspecs(["HEAD", "refs/tags/*:refs/tags/*"], Direction::Fetch)?;
+        let mut connection = remote.connect(Direction::Fetch)?;
+        configure(&mut connection)?;
+        let (map, _) = connection.ref_map(gix::progress::Discard, Default::default())?;
+        Ok(map.remote_refs)
+    };
+    let mut result = References {
+        head: None,
+        tags: BTreeMap::new(),
+    };
+    for reference in list().map_err(describe)? {
+        // An annotated tag has an object of its own besides the commit.
+        let (name, object, commit) = reference.unpack();
+        let Some(commit) = commit.or(object).map(|id| id.to_string()) else {
+            continue;
+        };
+        match name.to_str() {
+            Ok("HEAD") => result.head = Some(commit),
+            Ok(name) => {
+                if let Some(tag) = name.strip_prefix("refs/tags/") {
+                    result.tags.insert(tag.to_owned(), commit);
+                }
+            }
+            Err(_) => (),
+        }
+    }
+    Ok(result)
+}
+
+fn configure<T: Transport>(connection: &mut gix::remote::Connection<'_, '_, '_, T>) -> gix::Result {
+    let remote = connection.remote();
+    let Some(url) = remote.url(Direction::Fetch).map(|url| url.to_bstring()) else {
+        return Ok(());
+    };
+    let mut repo = remote.repo().clone();
+    apply_url_settings(&mut repo, url.as_slice().into())?;
+    let name = remote.name().map(|name| name.as_bstr());
+    let Some(options) = repo.transport_options(url.as_slice(), name)? else {
+        return Ok(());
+    };
+    if let Ok(mut options) = options.downcast::<http::Options>() {
+        let proxy = repo.config_snapshot().string("http.proxy");
+        options.backend = Some(Arc::new(Mutex::new(client_options(
+            options.ssl_ca_info.clone(),
+            proxy.map(|value| value.to_string()),
+        ))));
+        connection.set_transport_options(options);
+    }
+    Ok(())
 }
 
 // Gix ignores http.<url>.* settings. Repeat the ones that match `url` in a final

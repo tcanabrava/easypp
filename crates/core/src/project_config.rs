@@ -121,7 +121,23 @@ pub fn is_source_name(name: &str) -> bool {
         && !name.ends_with('.')
 }
 
-fn validate_source(name: &str, source: &SourceDependency) -> Result<(), &'static str> {
+pub fn validate_git_url(url: &str) -> Result<(), &'static str> {
+    let local = url.starts_with("file://")
+        || Path::new(url).is_absolute()
+        || url.starts_with("./")
+        || url.starts_with("../");
+    let host = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split('/').next());
+    if url.contains(['\n', '\r', '\0'])
+        || !local && host.is_none_or(|host| host.is_empty() || host.contains('@'))
+    {
+        return Err("use a credential-free HTTPS Git URL or a local Git repository path");
+    }
+    Ok(())
+}
+
+pub fn validate_source(name: &str, source: &SourceDependency) -> Result<(), &'static str> {
     if !is_source_name(name) {
         return Err("expected a single library name");
     }
@@ -140,20 +156,7 @@ fn validate_source(name: &str, source: &SourceDependency) -> Result<(), &'static
         return Err("path cannot be empty");
     }
     if let Some(url) = &source.git {
-        if !(url.starts_with("https://")
-            || url.starts_with("file://")
-            || Path::new(url).is_absolute()
-            || url.starts_with("./")
-            || url.starts_with("../"))
-            || url.contains(['\n', '\r', '\0'])
-            || url.strip_prefix("https://").is_some_and(|s| {
-                s.split('/')
-                    .next()
-                    .is_none_or(|host| host.is_empty() || host.contains('@'))
-            })
-        {
-            return Err("use a credential-free HTTPS Git URL or a local Git repository path");
-        }
+        validate_git_url(url)?;
         if source.tag.is_none() && source.rev.is_none() {
             return Err("git requires a tag or a full commit ID in rev");
         }
