@@ -1,14 +1,15 @@
 # Easypp 1.0 review tracker
 
-**Next check** — The release is on hold while the review looks for more defects.
-No 1.0 candidate has been qualified. The [candidate steps](#qualify-the-linux-x86-64-candidate)
-follow once the maintainer lifts the hold.
+**Next check** — Continue with [crate boundaries](docs/architecture-review.md#phase-two-structural-simplification).
+The release remains on hold. No 1.0 candidate has been qualified. The
+[candidate steps](#qualify-the-linux-x86-64-candidate) follow once the
+maintainer lifts the hold.
 
-| Last reviewed on 23 December 2026 | Revision |
+| Review status on 30 December 2026 | Revision |
 | --- | --- |
-| Last reviewed code and CI | `review/1.0-source-scanning` at `cf6b210` |
+| Local Linux review | `feature/project-options` after `40a0b34`, including the module replay fix |
 | Last verified hosted baseline | [`cf6b210` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51422128865) |
-| Development version and [example pin](catalog.rev) | `0.1.0` · [`ec77aa1`](https://github.com/tcanabrava/easypp-examples/tree/ec77aa19b36fc720b9e2a6611c97a09634b3b7de) |
+| Development version and [example pin](catalog.rev) | `0.1.0` · [`eff5bad`](https://github.com/tcanabrava/easypp-examples/tree/eff5bad94c542fac8c9d6235840eb824e05a04d9) |
 
 Use this file for current status. Keep detailed reproductions and historical
 measurements in the [original plan](docs/1.0-plan.md). See the [code map](CODEMAP.md)
@@ -26,6 +27,34 @@ for stable behavior. Track architecture findings and measurements in the
 3. Update the relevant box with the commit, platform and evidence. Record
    failures and the reason for any skip. Reopen checks affected by later changes.
    The boxes below distinguish development checks from release qualification.
+
+## Local checks before a candidate
+
+- [x] Exercise module replay with local tasks and simulated Slurm. See
+  [architecture review item 8](docs/architecture-review.md#phase-two-results)
+  for the reproduction, regression tests and limits of the check.
+- [x] Check the [automation contract](docs/compatibility.md#command-line-automation)
+  with an installed development build on Linux. Bare invocation printed help,
+  `--release` alone failed, `test --list` left no build directory, an unmatched
+  filter failed and `run` returned the program's exit code of 37. Build and
+  test JSON used schema 1. A matching frozen build passed.
+- [x] Run the installed student, grading, staging and Conan workflows.
+  Grading covered a separate checkout with a passing submission, wrong
+  answer, compiler error and modified test. Independent static and shared
+  clients both returned the expected checksum after removing the producer.
+  Boost.Multi and INQ CPU examples passed separately with a local INQ prefix.
+- [x] Check [project options](docs/build.md#project-options) in a program
+  with a separate library. Eleven runs covered defaults, saved values,
+  temporary overrides, explicit and inherited profile selection, resetting
+  a choice and clearing saved options with `clean`.
+- [ ] Finish the crate boundary and duplication reviews, then reconcile
+  source counts and deferred work.
+- [ ] Compare the beginner and library author instructions with CLI help
+  and error recovery. Review stable and experimental promises before
+  lifting the freeze.
+- [ ] When access returns, repeat discovery, replay, array reuse and the INQ
+  consumer on Iris and Aion. Check per-rank modulefile reads on shared storage
+  and run the CUDA example on a GPU allocation.
 
 ## Review work
 

@@ -92,6 +92,7 @@ int run_worker(void) {
 "#,
     );
     p.write("mpi/include/mpi.h", "/* synthetic MPI header */\n");
+    p.write("mpi/openmpi.lua", "-- original\n");
     p.write(
         "mpi/pkgconfig/ompi-c.pc",
         &format!(
@@ -117,6 +118,7 @@ case "$2 $3" in
     'load mpi/OpenMPI/1')
         test "$EASYBUILD_PREFIX" = "$PWD/requested-prefix"
         echo 'export LOADEDMODULES=mpi/OpenMPI/1'
+        echo 'export _LMFILES_="$PWD/mpi/openmpi.lua"'
         printf '%s\n' "export MPI_FIXTURE=\$'line one\\nline two=2'" 'unset MPI_REMOVED'
         echo 'export PKG_CONFIG_PATH="$PWD/mpi/pkgconfig"'
         ;;
@@ -203,6 +205,7 @@ SLURM_JOB_ID=456 SLURM_STEP_ID=4294967290 SLURM_STEPID=4294967290 \
             .env("PKG_CONFIG_LIBDIR", p.dir.join("no-system-mpi"))
             .env_remove("PKG_CONFIG_PATH")
             .env_remove("LOADEDMODULES")
+            .env_remove("_LMFILES_")
             .env_remove("SLURM_JOB_ID")
             .env_remove("SLURM_STEP_ID")
             .env_remove("SLURM_STEPID")
@@ -396,6 +399,19 @@ export LD_LIBRARY_PATH="$release/lib:${{LD_LIBRARY_PATH-}}"
             "0\n1\n2\n3\n",
             "{linkage}"
         );
+    }
+
+    // Both a preloaded stack and a fresh replay can hide a different file
+    // behind the same module name between the build step and srun.
+    for change in [
+        "export LOADEDMODULES=mpi/OpenMPI/1 _LMFILES_=",
+        "echo changed > mpi/openmpi.lua",
+    ] {
+        p.write("run.slurm", &format!("{change}\n{launcher}"));
+        let drift = run(true, &["run", "--release", "parallel"]);
+        assert!(!drift.status.success(), "{}", text(&drift));
+        assert!(text(&drift).contains("openmpi.lua"), "{}", text(&drift));
+        assert!(!text(&drift).contains("Running"), "{}", text(&drift));
     }
 }
 

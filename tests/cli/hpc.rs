@@ -201,9 +201,11 @@ fn lmod_replays_missing_modules_together_and_discards_partial_changes() {
             r#"#!/bin/sh
 set -eu
 echo "$*" >> calls
+test -z "${PARTIAL_LOAD-}" || exit 2
 case "$*" in
     'bash load mpi/2 io/3')
         if test -f partial; then
+            echo 'export PARTIAL_LOAD=yes'
             echo 'export LOADEDMODULES=base/1:mpi/2'
         else
             echo 'export LOADEDMODULES=base/1:mpi/2:io/3'
@@ -222,6 +224,7 @@ esac
             .args(["deps", "install", "--environment", "hpc"])
             .env("LMOD_CMD", p.dir.join("lmod"))
             .env("LOADEDMODULES", "base/1")
+            .env_remove("PARTIAL_LOAD")
             .env("EASYBUILD_PREFIX", p.dir.join("empty"))
             .output()
             .unwrap();

@@ -409,7 +409,6 @@ pub fn snapshot(
         .selected_inputs(targets.iter().copied())
         .flat_map(|build| &build.system)
         .collect();
-    let modules = std::env::var("LOADEDMODULES").unwrap_or_default();
     let environment: BTreeMap<_, _> = toolchain::ENVIRONMENT_VARIABLES
         .iter()
         .chain(
@@ -443,7 +442,7 @@ pub fn snapshot(
             "link": toolchain::link_flags(),
         })),
         "toolchain_environment": environment,
-        "loaded_modules": modules.split(':').filter(|module| !module.is_empty()).collect::<Vec<_>>(),
+        "loaded_modules": toolchain::cluster::loaded_modules(),
     });
     if let Some(name) = &opts.environment {
         report["environment"] = json!(name);

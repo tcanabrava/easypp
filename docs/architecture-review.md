@@ -8,15 +8,13 @@ The [original checklist](#work-in-priority-order) is complete. Resume at
 
 ## Phase two. Structural simplification
 
-**Resume here — 8, HPC and experiments.** Trace [module replay](../crates/hpc/src/hpc.rs)
-through [Slurm preparation](../crates/hpc/src/slurm.rs) and
-[experiment snapshots](../crates/experiments/src/snapshot.rs). Start with
-the [Lmod replay tests](../tests/cli/hpc.rs) and the [provenance
-checks](../tests/cli/experiments.rs). Compare a local run and a simulated
-Slurm submission with a named environment and two required modules.
-Change one module after submission and check which paths, flags and
-versions the worker uses and records. Verify that a failed replay leaves
-no partial environment changes.
+**Resume here — 9, crate boundaries.** Compare `cargo metadata --no-deps
+--format-version 1` with the [dependency diagram](../CODEMAP.md#crate-dependencies).
+Start with the [provisioning re-exports](../crates/deps/src/lib.rs). Trace
+the callers in the CLI and compare them with [experiment submission](../crates/experiments/src/lib.rs),
+which uses `easypp-provision` directly. Check whether each re-export provides
+an intentional interface or hides a dependency. Include tests and non-Linux
+targets before removing any export.
 
 The baseline at `13dafe2` has 40,175 production Rust lines, 5,999 embedded test
 lines and 52,769 physical lines under `src/` and `crates/`. Exclude the
@@ -388,7 +386,7 @@ host tests, both installed smoke checks and the Boost.Multi and INQ CPU
 examples passed. The optional tool and platform gaps listed for item 2
 still apply. Cluster and GPU execution remain unverified.
 
-**7 · HIGH · Shared installation cache** (after `db972d7`, closes item 7).
+**7 · HIGH · Shared installation cache** (`40a0b34`, closes item 7).
 Upgrading a project that dropped its last GSettings schema removed the
 XML file but left the schema visible in the prefix's shared cache. With
 a stray `gschemas.compiled` in the source tree, the installer also copied
@@ -428,6 +426,47 @@ tests). Formatting, release Clippy, the beginner walkthrough, stable
 native host tests, installed student and Conan checks and the Boost.Multi
 and INQ CPU examples passed. The optional tool and platform gaps listed
 for item 2 still apply. Cluster and GPU execution remain unverified.
+
+**8 · HIGH · Module replay after preparation** (after `40a0b34`, closes item 8).
+With `base/1` and `math/2` in the `lab` environment, a local job built and
+ran with revision 2 of the math modulefile. A simulated Slurm job kept the
+submitted project configuration after a checkout edit. Updating the site
+file while queued selected revision 3 at build time. The compiler flag,
+`PKG_CONFIG_PATH`, loaded names and SHA-256 hashes in `jobs --json` matched.
+Changing the file again before launch produced a revision 3 executable
+running with revision 4 under the same module name.
+
+The [workspace key](../crates/experiments/src/snapshot.rs) describes the
+incoming environment. The build can then load more modules. The
+[report](../crates/build/src/report.rs) and [launch plan](../crates/hpc/src/slurm.rs)
+now share the [module names and file hashes](../crates/core/src/toolchain/cluster.rs)
+from that build. Each worker checks the recorded paths after replay,
+including on reuse of an existing plan. This keeps module discovery out of
+submission and avoids scanning EasyBuild recipe directories on each rank.
+It adds a read of each tracked modulefile per launching process. Measure
+that cost on shared storage when the clusters return.
+
+The [Slurm regression](../tests/cli/slurm.rs) launched all four simulated
+ranks before the fix. It now rejects both a changed file during replay
+and a preloaded stack missing the recorded file. The [Lmod fixture](../tests/cli/hpc.rs)
+also checks that a partial group load cannot leak an exported variable
+into the retry. In a separate local array with two tasks and the same
+build key, task 0 changed the modulefile and task 1 stopped before running
+the program. Files unreadable at build time and changes to external
+libraries behind unchanged modulefiles remain outside the check.
+
+Production Rust grew from 44,065 to 44,093 lines, embedded tests from
+6,573 to 6,574 and physical lines under `src/` and `crates/` from 57,874
+to 57,908.
+
+On Linux the full release workspace run including ignored tests reported
+748 passes and zero failures (246 unit, 495 CLI and seven native host
+tests). Formatting, release Clippy, the beginner walkthrough, stable
+native host tests, installed student, grading, staging and Conan checks
+and the Boost.Multi and INQ CPU examples passed. Optional checks lacked
+MrDocs, Breathe, ReFrame, SOAP tools, MXE, Spack, vcpkg, a Windows SDK
+or the MSVC catalog example. No hosted CI, native macOS or Windows,
+Iris, Aion or cluster GPU validation was performed for this change.
 
 ## Scope
 

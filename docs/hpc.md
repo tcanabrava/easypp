@@ -258,6 +258,14 @@ the launcher. A custom `run.slurm` can save this plan for an
 experiment. Keep the launcher in the foreground until all ranks finish.
 Easypp removes the directory when the launcher returns.
 
+After loading the build's modules, each rank checks the absolute modulefile
+paths and SHA-256 hashes that were readable through `_LMFILES_` during the
+build. If a file changed, disappeared or is no longer in the active stack,
+the rank stops before starting the program. Check the named modulefile and
+rerun or resubmit the job. Modules without a readable file at build time
+still use name-based replay. External libraries can change independently
+of their modulefiles.
+
 To run from a Slurm login node, add a `[environment.hpc.slurm]` section to `easypp.conf`. For
 example, this requests one node and two tasks.
 

@@ -136,6 +136,12 @@ records `project_environment` and pins it in the worker arguments. The
 environment contributes to the build key. Workers never write discovery
 results back into the snapshot.
 
+- The worker loads the requested modules at build time. A site update
+  while the job is queued can therefore affect the build. The build report
+  records the modules and flags used. Before running a prepared executable,
+  each local task or Slurm rank [checks the recorded modulefiles](hpc.md#hpc-module-environments)
+  after replay. If a tracked file has changed, check the module stack and
+  submit a new job.
 - The submission also keeps a read-only copy of the running easypp
   executable. With two or more available CPUs, easypp can snapshot the
   executable and project in parallel. Use `--jobs 1` for serial submission.

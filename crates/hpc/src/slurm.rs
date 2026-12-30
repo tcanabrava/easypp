@@ -2,11 +2,11 @@
 use crate::config::{Config, Profile};
 use crate::hpc::replay_stack;
 use crate::{objects, progress};
-use easypp_core::{generated, options::Options, ui};
+use easypp_core::{generated, options::Options, toolchain::cluster, ui};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -93,6 +93,8 @@ pub struct Prepared {
     sha256: BTreeMap<PathBuf, String>,
     modules: Vec<String>,
     module_path: Option<String>,
+    #[serde(default)]
+    modulefiles: Vec<(OsString, String)>,
 }
 
 impl Prepared {
@@ -235,6 +237,7 @@ fn test_plan(staging: &Path, sha256: BTreeMap<PathBuf, String>) -> Prepared {
         mpi: false,
         modules: vec![],
         module_path: None,
+        modulefiles: vec![],
     }
 }
 
@@ -365,13 +368,12 @@ pub fn save(
         sha256,
         qml,
         mpi,
-        modules: env::var("LOADEDMODULES")
-            .unwrap_or_default()
-            .split(':')
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect(),
+        modules: cluster::loaded_modules(),
         module_path: env::var("MODULEPATH").ok(),
+        modulefiles: cluster::modulefiles()
+            .iter()
+            .filter_map(|(path, hash)| hash.clone().map(|hash| (path.as_os_str().to_owned(), hash)))
+            .collect(),
     };
     let data = serde_json::to_vec(&plan).map_err(|e| e.to_string())?;
     generated::publish_bytes(&path, &data, true)
@@ -393,6 +395,16 @@ pub fn prepared(root: &Path) -> Result<Option<Prepared>, String> {
         std::mem::take(&mut plan.modules),
         plan.module_path.as_deref(),
     )?;
+    // Replay can re-exec this rank. Compare only after its stack is active.
+    for (file, expected) in &plan.modulefiles {
+        let path = Path::new(file);
+        if cluster::modulefiles().get(path).and_then(Option::as_ref) != Some(expected) {
+            return Err(format!(
+                "modulefile {} changed or is missing since the build. Check the module stack and retry the run or resubmit the job.",
+                path.display()
+            ));
+        }
+    }
     Ok(Some(plan))
 }
 

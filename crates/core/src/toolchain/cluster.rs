@@ -3,7 +3,7 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::{env, fs};
 
@@ -18,6 +18,31 @@ pub struct Cluster {
 
 fn digest(path: &Path) -> Option<String> {
     crate::generated::digest(path).ok()
+}
+
+pub fn loaded_modules() -> Vec<String> {
+    env::var("LOADEDMODULES")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+// Ranks need the same fingerprints as the build report, without scanning
+// EasyBuild installation directories on every launch.
+pub fn modulefiles() -> &'static BTreeMap<PathBuf, Option<String>> {
+    static FILES: LazyLock<BTreeMap<PathBuf, Option<String>>> = LazyLock::new(|| {
+        let mut files = BTreeMap::new();
+        if let Some(paths) = env::var_os("_LMFILES_") {
+            for path in env::split_paths(&paths).filter(|p| p.is_absolute()) {
+                let hash = digest(&path);
+                files.insert(path, hash);
+            }
+        }
+        files
+    });
+    &FILES
 }
 
 fn cpu_fields(info: &str) -> BTreeMap<String, String> {
@@ -61,12 +86,10 @@ pub fn current() -> Option<&'static Cluster> {
         {
             return None;
         }
-        let mut modulefiles = BTreeMap::new();
-        if let Some(paths) = env::var_os("_LMFILES_") {
-            for path in env::split_paths(&paths).filter(|p| p.is_absolute()) {
-                modulefiles.insert(path.to_string_lossy().into_owned(), digest(&path));
-            }
-        }
+        let modulefiles = modulefiles()
+            .iter()
+            .map(|(path, hash)| (path.to_string_lossy().into_owned(), hash.clone()))
+            .collect();
         let mut easyconfigs = BTreeMap::new();
         for (key, root) in env::vars_os() {
             if !key.as_encoded_bytes().starts_with(b"EBROOT") || !Path::new(&root).is_absolute() {
