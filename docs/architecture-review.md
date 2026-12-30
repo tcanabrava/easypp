@@ -8,13 +8,12 @@ The [original checklist](#work-in-priority-order) is complete. Resume at
 
 ## Phase two. Structural simplification
 
-**Resume here — 2, build execution.** Compare the components in
-[`BuildPlan::new`](../crates/build/src/builder/plan.rs) with the subset
-[`build_targets`](../crates/build/src/builder.rs) schedules and the outputs
-`prune` protects. Start with the [selective cleanup and compile database
-tests](../tests/cli/build_selection.rs). After a full build, remove a source
-and rebuild one target. Trace generated files, objects, link outputs and the
-unselected targets through an incremental rebuild under both linkages.
+**Resume here — 3, system dependencies.** Start with the [two-provider
+fixture](../tests/cli/doctor.rs) in `pins_an_exact_header_provider_across_cached_builds`.
+Trace [`System::resolve`, `check_header_provider` and flag generation](../crates/deps/src/system.rs).
+Compare `info --explain`, the compile and link commands and the program's
+result with and without a pin. Remove the pinned provider's metadata and
+compare the cached and clean diagnostics.
 
 The baseline at `13dafe2` has 40,175 production Rust lines, 5,999 embedded test
 lines and 52,769 physical lines under `src/` and `crates/`. Exclude the
@@ -175,6 +174,42 @@ native host tests and 62,208 path and timestamp comparisons. The full
 integration suite and native Windows and macOS checks were not run.
 Production Rust grew by 47 lines to 40,283. Embedded tests grew by 43 to
 6,042 and physical lines in scope grew by 103 to 52,945.
+
+**2 · MEDIUM · Selective cleanup** (after `cb5a2a8`, closes item 2).
+[`BuildPlan::new`](../crates/build/src/builder/plan.rs) describes the
+discovered components. [`build_targets`](../crates/build/src/builder.rs)
+can schedule fewer libraries. In a two-program check, a named static run
+left the other program's edited library for its next run. Shared builds
+updated the library immediately for runtime loading. Both preserved the
+other executable and removed obsolete library artifacts when a library
+became header-only. Cleanup therefore protects outputs from the plan,
+including valid archives skipped by the scheduler.
+
+With a name filter, cleanup skipped all program and test directories.
+After deleting one C source and one generator input, the executable linked
+correctly but six files remained under `obj/` with either linkage. The
+[regression](../tests/cli/build_selection.rs) failed on the first stale
+object. Cleanup now uses discovered targets for filtered builds and the
+selected directories for whole categories. Built-in generators use target
+names while project generators mirror source entries. The test checks both
+linkages, dependency files, stamps, preserved executables, editor entries
+and a repeat run with no compilation or linking. Separate Linux checks
+confirmed that removing a Flex grammar or the generator script cleaned
+up their outputs, including those for single-file programs and tests.
+Unselected executables and objects kept their timestamps. Cleanup left
+files outside the build tree intact when output directories were symlinks.
+
+Production Rust grew from 44,021 to 44,025 lines. Embedded tests stayed at
+6,570 and physical lines under `src/` and `crates/` grew from 57,814 to
+57,821. The regression lives under `tests/`. Formatting, release Clippy,
+the beginner walkthrough, seven stable native host tests and installed
+student and Conan smoke tests passed on Linux. The release workspace suite
+with ignored tests enabled reported 743 passes and zero failures (246 unit,
+490 CLI and seven native host tests). Optional checks lacked MrDocs, Breathe,
+the MSVC example or Windows SDK, ReFrame, SOAP tools, MXE, Spack or vcpkg.
+The Boost.Multi beam profile and INQ hydrogen examples passed separately
+on CPU. Cluster, GPU and native Windows and macOS runs remain unverified
+for this change.
 
 ## Scope
 

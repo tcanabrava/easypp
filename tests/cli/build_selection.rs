@@ -182,6 +182,84 @@ fn selective_cleanup_preserves_outputs_from_unselected_targets() {
 }
 
 #[test]
+fn filtered_rebuild_prunes_only_the_selected_components() {
+    if !have("python3") {
+        return;
+    }
+    for (linkage, dir) in [
+        ("static", "build/release"),
+        ("shared", "build/shared/release"),
+    ] {
+        let p = Project::temporary("filtered-cleanup");
+        p.write("src/libs/helper/helper.h", "int helper(void);\n")
+            .write(
+                "src/libs/helper/helper.c",
+                "int helper(void) { return 0; }\n",
+            )
+            .write(
+                "src/bin/picked/extra.in",
+                "int generated(void) { return 1; }\n",
+            )
+            .write(
+                "easypp/generate.py",
+                r#"from easypp import generate
+
+@generate("src/bin/picked/*.in", "{stem}.c")
+def copy(source, output):
+    output.write_bytes(source.read_bytes())
+"#,
+            );
+        let targets = ["bin/picked", "bin/picked-other", "tests/picked"];
+        for key in targets {
+            p.write(
+                &format!("src/{key}/main.c"),
+                "#include <helper/helper.h>\nint main(void) { return helper(); }\n",
+            )
+            .write(
+                &format!("src/{key}/extra.c"),
+                "int extra(void) { return 0; }\n",
+            );
+        }
+        p.ok(&["build", "-r", "--linkage", linkage, "--binaries", "--tests"]);
+        let exists = |path: &str| p.exists(&format!("{dir}/{path}"));
+        let generated = "gen/project/src/bin/picked/extra.c";
+        assert!(exists(generated));
+        assert!(exists(&format!("obj/{generated}.o")));
+        for key in targets {
+            assert!(exists(&format!("obj/{key}/extra.c.o")));
+            p.remove(&format!("src/{key}/extra.c"));
+        }
+        p.remove("src/bin/picked/extra.in");
+        let run = || p.ok(&["run", "-r", "--linkage", linkage, "picked"]);
+        assert!(run().contains("Linking"));
+        assert!(!exists(generated));
+        for component in ["bin/picked", "gen/project/src/bin/picked"] {
+            for file in ["extra.c.o", "extra.c.o.d", ".easypp-stamps/extra.c.o"] {
+                let path = format!("obj/{component}/{file}");
+                assert!(!exists(&path), "{linkage} left {path}");
+            }
+        }
+        let database = fs::read_to_string(p.dir.join("compile_commands.json")).unwrap();
+        assert!(!database.contains("extra.c"));
+        for key in targets {
+            assert!(exists(key));
+            assert!(exists(&format!("obj/{key}/main.c.o")));
+            assert!(database.contains(&format!("src/{key}/main.c")));
+        }
+        assert!(exists("obj/tests/picked/extra.c.o"));
+        assert!(exists("obj/bin/picked-other/extra.c.o"));
+        let repeat = run();
+        assert!(
+            !repeat.contains("Compiling") && !repeat.contains("Linking"),
+            "{repeat}"
+        );
+        p.ok(&["test", "-r", "--linkage", linkage, "ick"]);
+        assert!(!exists("obj/tests/picked/extra.c.o"));
+        assert!(exists("obj/bin/picked-other/extra.c.o"));
+    }
+}
+
+#[test]
 fn selective_build_keeps_compile_commands_for_unselected_sources() {
     let p = Project::temporary("selective-compile-commands");
     let library = "src/libs/helper/helper.c";

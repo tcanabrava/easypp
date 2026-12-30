@@ -27,7 +27,7 @@ pub use easypp_core::layout::GENERATOR_SCRIPT as SCRIPT;
 pub const GENERATOR_RUNNER: &str = include_str!("generator.py");
 const JOBS_DIR: &str = ".easypp-jobs";
 
-const OUTPUT_DIR: &str = "gen/project";
+pub(super) const OUTPUT_DIR: &str = "gen/project";
 
 /// Custom generator outputs mirror the source layout below gen/project.
 /// The old database can contain a different build profile or target.

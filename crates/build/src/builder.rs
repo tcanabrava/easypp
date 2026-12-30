@@ -28,7 +28,7 @@ use easypp_core::{
     compiler_cache,
     cond::{Known, Platform},
     generated,
-    layout::{ExecutableSelection, NameFilter},
+    layout::{ExecutableSelection, LIBS_DIR, NameFilter},
     macro_names::{MacroNames, Words},
     options::Options,
     process,
@@ -679,29 +679,36 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
         expected.insert(src);
     }
 
-    let directories = if project.executables == ExecutableSelection::ALL {
-        vec!["bin", "tests", "lib", "obj", "gen"]
-    } else {
-        let mut directories = vec![
-            "lib",
-            "obj/libs",
-            "obj/thirdparty",
-            "obj/gen/libs",
-            "gen/libs",
-            "gen/share",
-        ];
-        if project.executables.binaries && project.executables.filter == NameFilter::All {
-            directories.extend(["bin", "obj/bin", "obj/gen/bin", "gen/bin"]);
-        }
-        if project.executables.tests && project.executables.filter == NameFilter::All {
-            directories.extend(["tests", "obj/tests", "obj/gen/tests", "gen/tests"]);
-        }
-        directories
+    let root = opts.dir();
+    let clean = |dir: PathBuf| prune_outputs(&dir, Keep::Files(&expected));
+    let clean_dirs = |dirs: &[&str]| dirs.iter().map(|dir| clean(root.join(dir))).sum::<usize>();
+    if project.executables == ExecutableSelection::ALL {
+        return clean_dirs(&["bin", "tests", "lib", "obj", "gen"]);
+    }
+
+    // Built-in generators use target keys. Project generators mirror the
+    // source entry, including the extension of a single-file program.
+    let component = |key: &Path, entry: &Path| {
+        let generated = Path::new(generator_hook::OUTPUT_DIR).join(entry);
+        clean(root.join("obj").join(key))
+            + clean(root.join("obj/gen").join(key))
+            + clean(root.join("gen").join(key))
+            + clean(root.join(&generated))
+            + clean(root.join("obj").join(generated))
     };
-    directories
-        .into_iter()
-        .map(|sub| prune_outputs(&opts.dir().join(sub), Keep::Files(&expected)))
-        .sum()
+    let mut removed = clean_dirs(&["lib", "obj/thirdparty", "gen/share"])
+        + component(Path::new("libs"), Path::new(LIBS_DIR));
+    if project.executables.filter == NameFilter::All {
+        for entry in project.executables.directories().map(Path::new) {
+            let key = Path::new(entry.file_name().unwrap());
+            removed += clean(root.join(key)) + component(key, entry);
+        }
+    } else {
+        for target in project.targets() {
+            removed += component(Path::new(&target_key(target)), &target.entry);
+        }
+    }
+    removed
 }
 
 fn expect_compiled(expected: &mut HashSet<PathBuf>, output: PathBuf) {
