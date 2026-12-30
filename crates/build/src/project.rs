@@ -420,6 +420,13 @@ impl Project {
         self.linked_inputs(&target.build)
             .any(|build| !build.cuda_sources.is_empty())
     }
+
+    pub fn target_uses_mpi(&self, target: &Target) -> bool {
+        target.build.system.iter().any(SysDep::is_mpi)
+            || self
+                .linked_inputs(&target.build)
+                .any(|build| easypp_deps::system::links_mpi(&build.link_flags))
+    }
 }
 
 /// Discovers the project at `root` (the current directory), using the cache

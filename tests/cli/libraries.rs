@@ -1596,6 +1596,22 @@ fn libraries_that_only_ship_a_cmake_package_are_found() {
         .output()
         .unwrap();
     assert!(text(&out).contains("value 42"), "{}", text(&out));
+    // The local prefix may contain CMake targets even without a pkgconfig directory.
+    p.write("easypp.conf", "pkg_config_prefix = 'sdk'\n");
+    let out = Command::new(easypp())
+        .args(["run", "--release"])
+        .current_dir(&p.dir)
+        .env_remove("CMAKE_PREFIX_PATH")
+        .env_remove("LDFLAGS")
+        .env_remove("LIBRARY_PATH")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success() && text(&out).contains("value 42"),
+        "{}",
+        text(&out)
+    );
+    p.remove("easypp.conf");
     let (_, out) = run(&["info", "--explain", "--release"], None);
     assert!(out.contains("Provider Kit::trial"), "{out}");
     assert!(out.contains("CMake package trialkit"), "{out}");

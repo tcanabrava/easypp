@@ -253,6 +253,10 @@ fn examples_build_and_pass_their_tests() {
     for example in examples {
         let name = example.file_name().unwrap().to_string_lossy();
         eprintln!("Checking example {name}");
+        let hydrogen = example == example_path("hpc/inq/hydrogen");
+        if hydrogen && !package("inq") {
+            continue;
+        }
         let project = Project::copy_example(&example);
         let mut removed_target = false;
         if project.exists("src/kernel-module") {
@@ -294,7 +298,11 @@ fn examples_build_and_pass_their_tests() {
             continue;
         }
         let mut commands = vec![vec!["build", "-j4"], vec!["test", "-j4"]];
-        if let Ok(relative) = example.strip_prefix(example_path("packages")) {
+        if hydrogen {
+            // Keep the debug build check. Run the numerical test with the
+            // release INQ stack (Open MPI's memory patcher conflicts with ASan).
+            commands[1].push("--release");
+        } else if let Ok(relative) = example.strip_prefix(example_path("packages")) {
             let provider = relative.iter().next().unwrap().to_str().unwrap();
             let (target, plan) = provider_plan(provider);
             let available = match provider {

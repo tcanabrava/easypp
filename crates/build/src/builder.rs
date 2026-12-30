@@ -581,6 +581,16 @@ fn link_cuda_device_code(
                 .map(|lib| archive_path(opts, lib)),
         )
         .collect();
+    let flags = [
+        toolchain::driver(opts, Lang::Cpp).args(),
+        toolchain::link_flags(),
+        &build.link_flags,
+    ]
+    .concat();
+    inputs.extend(easypp_deps::system::link_archives(
+        &flags,
+        &project.compiler_lib_dirs,
+    ));
     let mut cmd = vec![
         path_str(&cuda.nvcc),
         "--device-link".into(),

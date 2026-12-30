@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 28; // Standard assert.h no longer pulls in libassert.
+const RULES_VERSION: u32 = 29; // Discover CMake targets in the native project prefix.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -160,8 +160,9 @@ impl Snapshot {
         snapshot.load_packages();
         // CMake searches the same prefixes, and modules set them.
         let prefixes = std::env::var_os("CMAKE_PREFIX_PATH").unwrap_or_default();
-        let mut lib_dirs: Vec<_> = std::env::split_paths(&prefixes)
-            .filter(|prefix| prefix.is_absolute())
+        let mut lib_dirs: Vec<_> = crate::dependency::project_prefix()
+            .into_iter()
+            .chain(std::env::split_paths(&prefixes).filter(|prefix| prefix.is_absolute()))
             .flat_map(|prefix| [prefix.join("lib"), prefix.join("lib64")])
             .collect();
         lib_dirs.extend(snapshot.lib_dirs.iter().cloned());
@@ -246,6 +247,7 @@ impl Snapshot {
 
         let mut key = DefaultHasher::new();
         (env!("CARGO_PKG_VERSION"), RULES_VERSION, pkg_config_paths()).hash(&mut key);
+        crate::dependency::project_prefix().hash(&mut key);
         for program in ["clang", "clang++", "pkg-config"] {
             process::program_identity(program).hash(&mut key);
         }

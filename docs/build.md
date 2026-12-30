@@ -400,7 +400,9 @@ pkg_config_prefix = "build_prefix"
 Relative paths start at the project root. For native builds, easypp searches
 `lib/pkgconfig`, `lib64/pkgconfig` and `share/pkgconfig` under that prefix
 after managed packages and before the shell's `PKG_CONFIG_PATH`. This lets a
-local package require libraries from loaded modules. Leave the setting out
+local package require libraries from loaded modules. EasyPP also looks for
+installed CMake targets in `lib/cmake` and `lib64/cmake` under the prefix,
+without replacing the shell's library search paths. Leave the setting out
 when pkg-config already finds your dependencies. Cross builds keep using
 their target's search paths.
 

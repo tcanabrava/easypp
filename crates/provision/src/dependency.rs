@@ -95,7 +95,7 @@ struct Configured {
     manifest: Option<(PathBuf, String)>,
     mxe_packages: Vec<String>,
     kind: Kind,
-    project_dirs: Vec<PathBuf>,
+    project_prefix: Option<PathBuf>,
     metadata_dirs: Vec<PathBuf>,
 }
 
@@ -109,7 +109,7 @@ static CONFIGURED: RwLock<Configured> = RwLock::new(Configured {
     },
     manifest: None,
     mxe_packages: Vec::new(),
-    project_dirs: Vec::new(),
+    project_prefix: None,
     metadata_dirs: Vec::new(),
 });
 
@@ -214,16 +214,16 @@ fn configure_packages(
         Kind::Vcpkg => manifests::vcpkg_dirs(&dirs, opts.release)?,
         Kind::Spack => manifests::spack_dirs(&dirs.manifests),
     };
-    let project_dirs = match (&config.pkg_config_prefix, &opts.cross) {
-        (Some(prefix), None) => prefix_dirs(&root.join(prefix)),
-        _ => Vec::new(),
+    let project_prefix = match (&config.pkg_config_prefix, &opts.cross) {
+        (Some(prefix), None) => Some(root.join(prefix)),
+        _ => None,
     };
     *CONFIGURED.write().unwrap() = Configured {
         kind,
         dirs,
         manifest,
         mxe_packages,
-        project_dirs,
+        project_prefix,
         metadata_dirs,
     };
     Ok(kind)
@@ -244,19 +244,22 @@ pub fn metadata_dirs() -> Vec<PathBuf> {
 }
 
 pub fn has_project_prefix() -> bool {
-    !CONFIGURED.read().unwrap().project_dirs.is_empty()
+    CONFIGURED.read().unwrap().project_prefix.is_some()
+}
+
+pub fn project_prefix() -> Option<PathBuf> {
+    CONFIGURED.read().unwrap().project_prefix.clone()
 }
 
 /// A prefix extends PKG_CONFIG_PATH. Only the package manager's own files
 /// get priority over other providers sharing the same include directory.
 pub fn pkg_config_dirs() -> impl Iterator<Item = PathBuf> {
     let config = CONFIGURED.read().unwrap();
-    config
-        .metadata_dirs
-        .clone()
-        .into_iter()
-        .chain(config.project_dirs.clone())
-        .filter(|dir| dir.is_dir())
+    let mut dirs = config.metadata_dirs.clone();
+    if let Some(prefix) = &config.project_prefix {
+        dirs.extend(prefix_dirs(prefix));
+    }
+    dirs.into_iter().filter(|dir| dir.is_dir())
 }
 
 pub fn metadata_files() -> Vec<PathBuf> {

@@ -45,8 +45,18 @@ The EasyPP proposals below can use isolated fixtures.
   modules, returned 42 and repeated the build without recompiling. Removed
   `easypp/activate.sh` from INQ. The profile still needs `EASYBUILD_PREFIX`
   and `EASYBUILD_ROBOT_PATHS`.
-- [ ] Repeat the full INQ calculation on the clusters with the new setup.
-  The cluster checks above exercised the profile and a small client.
+- [x] Ran the installed INQ hydrogen example on Aion and Iris CPUs and on
+  an Iris V100. These runs needed explicit PMIx, an OpenBLAS search path
+  and, on CUDA, the fmt definition and dynamic loader library.
+- [x] Reproduced those requirements locally. EasyPP now detects MPI in
+  package link flags, including through a local static or shared library.
+  INQ exports the CUDA requirements through `inq-fortran.pc`. The unchanged
+  example selected two tasks with a simulated Slurm launcher. Real two-rank
+  Open MPI and local CUDA calculations agreed with the earlier cluster
+  results to within 1e-15 Ha at 10, 15 and 20 Ha.
+- [ ] Rebuild EasyPP and INQ on both clusters. Repeat the CPU calculations
+  and the Iris GPU run without a custom `run.slurm`, extra OpenBLAS paths,
+  `NVCC_APPEND_FLAGS` or manual `-ldl`. Verify two CPU ranks in the logs.
 
 ## 3. Track project-local EasyBuild recipes during replay
 
@@ -115,9 +125,10 @@ clients with dependencies in `src/thirdparty`.
   `<assert.h>` pulled in a spurious `-lassert` alongside the real libassert
   CMake target. Deduplicating `-isystem` separately from its argument left
   a bare directory in Clang's command line. Both have regression coverage.
-- [x] A fresh support build passed the relative `-Lbuild_prefix/lib` to ELPA's
-  libtool from another directory. Switched the port to `LIBRARY_PATH` for
-  local libassert discovery and rebuilt ELPA.
+- [x] EasyPP now finds libassert's CMake target under `pkg_config_prefix`.
+  Removed INQ's `LIBRARY_PATH` override, which hid the OpenBLAS module.
+  This also avoids passing a relative `-Lbuild_prefix/lib` to ELPA's libtool
+  from another directory.
 
 **Remaining packaging questions**
 

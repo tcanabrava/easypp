@@ -132,7 +132,7 @@ impl SysDep {
     pub fn is_mpi(&self) -> bool {
         match self {
             Self::Pkg(name) => easypp_core::source::MPI_PACKAGES.contains(&name.as_str()),
-            Self::Lib { name, .. } => matches!(name.as_str(), "mpi" | "mpich"),
+            Self::Lib { name, .. } => mpi_library(name),
             _ => false,
         }
     }
@@ -2026,6 +2026,33 @@ pub fn library_search_dirs(flags: &[String]) -> impl Iterator<Item = &Path> {
     })
 }
 
+/// NVCC needs the static archives selected by the host link, in link order.
+/// A shared library in an earlier search directory shadows a later archive.
+pub fn link_archives(flags: &[String], compiler_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let flags = toolchain::expanded_link_flags(flags);
+    let dirs: Vec<_> = library_search_dirs(&flags)
+        .chain(compiler_dirs.iter().map(PathBuf::as_path))
+        .collect();
+    linker_arguments(&flags)
+        .filter_map(|input| match input {
+            LinkInput::File(file) => Some(PathBuf::from(file)),
+            LinkInput::Library(name) => dirs.iter().find_map(|dir| {
+                if let Some(file) = name.strip_prefix(':') {
+                    let path = dir.join(file);
+                    path.is_file().then_some(path)
+                } else {
+                    library_file(dir, name)
+                }
+            }),
+            _ => None,
+        })
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == "a" || ext == "lib")
+        })
+        .collect()
+}
+
 /// Directories named by linker flags for build reports. Runtime paths must
 /// not participate in the linker's search for a direct -l dependency.
 /// A relative run path names a directory below the working directory.
@@ -2156,6 +2183,18 @@ pub fn link_inputs(flags: &[String], native: bool) -> Result<Vec<PathBuf>, PathB
         }
     }
     Ok(inputs)
+}
+
+fn mpi_library(name: &str) -> bool {
+    matches!(name, "mpi" | "mpich")
+}
+
+/// An SDK can link MPI through pkg-config Requires or a CMake dependency
+/// without exposing mpi.h to the application.
+pub fn links_mpi(flags: &[String]) -> bool {
+    declared_library_names(&toolchain::expanded_link_flags(flags))
+        .iter()
+        .any(|name| mpi_library(name))
 }
 
 fn declared_library_names(flags: &[String]) -> Vec<String> {
@@ -2356,6 +2395,49 @@ mod tests {
             declared_library_names(&flags.map(str::to_owned)),
             ["codec", "decoder", "vendor", "plug"]
         );
+    }
+
+    #[test]
+    fn device_link_uses_the_first_library_match_and_preserves_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let fallback = dir.join("other");
+        fs::create_dir(&fallback).unwrap();
+        fs::write(dir.join("libshared.so"), "").unwrap();
+        fs::write(dir.join("libshared.dylib"), "").unwrap();
+        fs::write(dir.join("libshared.dll"), "").unwrap();
+        fs::write(fallback.join("libshared.a"), "").unwrap();
+        fs::write(dir.join("exact.a"), "").unwrap();
+        fs::write(fallback.join("libsolver.a"), "").unwrap();
+        let flags = [
+            "-lshared".into(),
+            "-lsolver".into(),
+            "direct.a".into(),
+            "-Wl,-l:exact.a".into(),
+            format!("-L{}", dir.display()),
+        ];
+        assert_eq!(
+            link_archives(&flags, std::slice::from_ref(&fallback)),
+            [
+                fallback.join("libsolver.a"),
+                "direct.a".into(),
+                dir.join("exact.a")
+            ]
+        );
+    }
+
+    #[test]
+    fn mpi_detection_uses_linked_libraries_only() {
+        for flag in [
+            "-lmpi",
+            "-Wl,-lmpich",
+            "-l:libmpi.a",
+            "/sdk/lib/libmpi.so.40",
+        ] {
+            assert!(links_mpi(&[flag.into()]), "{flag}");
+        }
+        let flags = ["-L/sdk/mpi", "-lmpi_tools", "-Wl,-rpath,/sdk/libmpi.so"];
+        assert!(!links_mpi(&flags.map(str::to_owned)));
     }
 
     #[test]

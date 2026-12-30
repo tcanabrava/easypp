@@ -359,6 +359,44 @@ export LD_LIBRARY_PATH="$release/lib:${{LD_LIBRARY_PATH-}}"
             .to_string_lossy()
             .starts_with(".easypp-slurm-")
     }));
+
+    // The worker can use MPI through an installed library without including mpi.h.
+    p.write("run.slurm", &launcher);
+    p.write(
+        "easypp.conf",
+        &format!("{recorded}\n[environment.hpc.lmod]\nmodules = ['mpi/OpenMPI/1']\n"),
+    );
+    p.write(
+        "solver/include/solver.h",
+        "/* private MPI implementation */\n",
+    );
+    p.write("mpi/lib/libmpi.a", "!<arch>\n");
+    p.write(
+        "mpi/pkgconfig/solver.pc",
+        &format!("Name: solver\nDescription: solver\nVersion: 1\nRequires: ompi-c\nCflags: -I{}/solver/include\n", p.dir.display()),
+    );
+    let mpi = fs::read_to_string(p.dir.join("mpi/pkgconfig/ompi-c.pc")).unwrap();
+    p.write(
+        "mpi/pkgconfig/ompi-c.pc",
+        &format!("{mpi}Libs: -L{}/mpi/lib -lmpi\n", p.dir.display()),
+    );
+    let worker = fs::read_to_string(p.dir.join("src/libs/worker/worker.c")).unwrap();
+    p.write(
+        "src/libs/worker/worker.c",
+        &worker.replace("<mpi.h>", "<solver.h>"),
+    );
+    for linkage in ["static", "shared"] {
+        let out = run(
+            true,
+            &["run", "--release", "--linkage", linkage, "parallel"],
+        );
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "0\n1\n2\n3\n",
+            "{linkage}"
+        );
+    }
 }
 
 #[test]

@@ -1048,7 +1048,7 @@ fn run_bin(
             &project.root,
             &builder::exe_path(opts, target),
             _built.plan.runtime_libraries(&target.build),
-            target.build.system.iter().any(SysDep::is_mpi),
+            project.target_uses_mpi(target),
             qml,
             |bundle, hash| {
                 experiment::record_build(bundle, project, opts, target, hash, &_built.work)

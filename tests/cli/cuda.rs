@@ -136,6 +136,48 @@ exit 1
 }
 
 #[test]
+fn cuda_device_link_tracks_an_installed_static_library() {
+    if !have("nvcc") || !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("cuda-archive");
+    p.write("easypp.conf", "pkg_config_prefix = 'sdk'\n")
+        .write("sdk/include/solver.h", "__device__ int answer();\n")
+        .write(
+            "sdk/lib/pkgconfig/solver.pc",
+            "prefix=${pcfiledir}/../..\nName: solver\nVersion: 1\nDescription: CUDA solver\n\
+             Cflags: -I${prefix}/include\nLibs: -L${prefix}/lib -lsolver\n",
+        )
+        .write(
+            "src/bin/check.cu",
+            "#include <solver.h>\n__global__ void solve(int* out) { *out = answer(); }\nint main() {}\n",
+        );
+    p.ok(&["cuda-arch", "default"]);
+    for value in [41, 42] {
+        p.write(
+            "solver.cu",
+            &format!("__device__ int answer() {{ return {value}; }}\n"),
+        );
+        let out = Command::new("nvcc")
+            .args([
+                "--lib",
+                "-rdc=true",
+                "solver.cu",
+                "-o",
+                "sdk/lib/libsolver.a",
+            ])
+            .current_dir(&p.dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let build = p.ok(&["build", "-r"]);
+        assert!(build.contains("Device linking"), "{build}");
+        let repeat = p.ok(&["build", "-r"]);
+        assert!(!repeat.contains("Device linking"), "{repeat}");
+    }
+}
+
+#[test]
 fn cuda_builds_a_library_and_rebuilds_when_a_header_changes() {
     use std::os::unix::fs::PermissionsExt;
 

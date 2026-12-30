@@ -67,8 +67,11 @@ offers the GPU-based recommendation in a terminal. The next build recompiles
 the affected CUDA sources and relinks their targets.
 
 CUDA kernels can call device functions defined in other CUDA sources in the
-target or its static libraries. easypp runs device linking before host linking
-and carries this setup into CMake exports.
+target or its static libraries. For native builds, EasyPP also passes external
+static archives such as a CUDA library discovered through pkg-config to
+NVCC's device linker. Changes to these archives trigger a new device link.
+EasyPP runs device linking before host linking and carries the project CUDA
+setup into CMake exports.
 
 The [CUDA smoke project](../tests/fixtures/cuda) builds without a GPU. Its
 `--gpu` argument launches a kernel and checks the result on a machine with
@@ -226,8 +229,10 @@ The HPC examples cover communication and dependency setup.
 
 In a Slurm allocation, `easypp run` builds the selected
 executable once on a compute task, then launches it in a separate step.
-An executable that links MPI, including through an internal library, uses the
-allocation's task count. Other executables use one task. OpenMP defaults to
+An executable that links MPI uses the allocation's task count. EasyPP checks
+the executable and its local libraries, including MPI link flags supplied by
+installed packages. The application can leave MPI headers private to the
+library that uses them. Other executables use one task. OpenMP defaults to
 the number of CPUs per task. easypp generates `run.slurm` on the first
 successful build for a Slurm run and reuses it on later runs. Edit that file to
 customize the application step.
