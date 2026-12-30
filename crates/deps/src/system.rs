@@ -1389,10 +1389,15 @@ impl System {
             *dir != include_dir && package.supported() && !package.declared_libraries.is_empty()
         });
         let (rest, matches) = nested_headers(eligible, include, include_dir)?;
-        matches
+        let shared = matches.len() > 1;
+        let (package, dir) = matches
             .into_iter()
-            .min_by(|a, b| compare_header_matches(&rest, a, b))
-            .map(|(package, _)| SysDep::Pkg(package.name.clone()))
+            .min_by(|a, b| compare_header_matches(&rest, a, b))?;
+        // <suitesparse/ccolamd.h> and <ccolamd.h> share the same owner.
+        if shared && let Some(owner) = self.package_with_functions(&rest, package, dir) {
+            return Some(owner);
+        }
+        Some(SysDep::Pkg(package.name.clone()))
     }
 
     /// The package for a header's folder when the names differ by an API
@@ -1883,9 +1888,22 @@ fn compare_header_matches(
         .then_with(|| gtk_variant(right_dir).cmp(&gtk_variant(left_dir)))
         .then_with(|| name_rank(include, left, left_dir).cmp(&name_rank(include, right, right_dir)))
         .then_with(|| {
-            let prefix = include.split_once('/').map(|(name, _)| name);
-            let matches = |p: &Package| prefix.is_some_and(|s| p.name.eq_ignore_ascii_case(s));
-            matches(right).cmp(&matches(left))
+            let Some((prefix, _)) = include.split_once('/') else {
+                return Ordering::Equal;
+            };
+            // dbus-1 owns <dbus/dbus.h> even if dbus-glib-1 lists fewer folders.
+            let rank = |p: &Package| {
+                if p.name.eq_ignore_ascii_case(prefix) {
+                    0
+                } else if p.name.rsplit_once('-').is_some_and(|(base, version)| {
+                    base.eq_ignore_ascii_case(prefix) && is_numeric_version(version)
+                }) {
+                    1
+                } else {
+                    2
+                }
+            };
+            rank(left).cmp(&rank(right))
         })
         .then(left.include_dirs.len().cmp(&right.include_dirs.len()))
         .then(left.name.len().cmp(&right.name.len()))

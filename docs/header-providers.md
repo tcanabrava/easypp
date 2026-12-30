@@ -29,6 +29,8 @@ packages, with and without `lib` in front, and then with library files.
 | The rest of the path, in folders that many projects share (`X11`, `google`, `oneapi`, `security`) | `<X11/Xft/Xft.h>` → `xft` |
 | The folder that holds the header, for packages with their own include folder | `<SDL_image.h>` in `SDL2/` → `SDL2_image` |
 | The package whose include folder is part of the path | `<mysql/mysql.h>` is in `/usr/include/mysql` → `mysqlclient` |
+| The package named after the folder, allowing an API version in a tie | `<dbus/dbus.h>` → `dbus-1` ahead of `dbus-glib-1` |
+| Functions exported by libraries sharing an include folder | Both `<suitesparse/ccolamd.h>` and `<ccolamd.h>` → `CCOLAMD` |
 | The folder that a symbolic link points to | `<foo.h>` → `bar/foo.h` → `bar` |
 
 Other inner folders do not count, because they often hold a copy of another library:
@@ -48,9 +50,8 @@ Any one of these lets Easypp find the library without the table:
 - Install the header only in a private include folder, and name that folder in the
   `Cflags` of the `.pc` file. This breaks builds that do not use pkg-config.
 
-The first is the best patch to send. The folder names below were tried with Easypp on
-Arch Linux, with the table disabled, both through a link at the old path and by
-including the header from the new folder.
+The first is the best patch to send. The table suggests folder names for libraries
+that can change their layout.
 
 | Headers | Package | Folder to install into | Project |
 |---|---|---|---|
@@ -58,6 +59,7 @@ including the header from the new folder.
 | `bzlib.h` | `bzip2` | `bzip2/` | [bzip2](https://sourceware.org/bzip2/) |
 | `cblas.h` | `cblas` | `cblas/`, see below | [BLAS](https://www.netlib.org/blas/) and [OpenBLAS](https://www.openblas.net/) |
 | `gelf.h` | `libelf` | `libelf/` | [elfutils](https://sourceware.org/elfutils/) |
+| `gssapi/gssapi.h` | `gssapi` | None, see below | MIT Kerberos and Heimdal |
 | `elfutils/` | `libdw` | `libdw/` | [elfutils](https://sourceware.org/elfutils/) |
 | `H5Cpp.h` | `hdf5_cpp` | `hdf5_cpp/` | [HDF5](https://www.hdfgroup.org/hdf5) |
 | `histedit.h`, `editline/readline.h` | `libedit` | `libedit/` | [libedit](https://thrysoee.dk/editline/) |
@@ -65,7 +67,9 @@ including the header from the new folder.
 | `lz4frame.h`, `lz4hc.h` | `liblz4` | `lz4/` | [LZ4](https://lz4.github.io/lz4/) |
 | `numaif.h` | `numa` | `numa/` | [numactl](https://github.com/numactl/numactl) |
 | `pcre2.h` | `libpcre2-8` | None, see below | [PCRE2](https://github.com/PCRE2Project/pcre2) |
+| `term.h`, `termcap.h` | `tinfo` | `tinfo/`, see below | ncurses |
 | `tiffio.h` | `libtiff-4` | `tiff/` | [libtiff](http://www.simplesystems.org/libtiff/) |
+| `unistr.h` | `libunistring` | `unistring/` | GNU libunistring |
 | `zdict.h` | `libzstd` | `zstd/` | [Zstandard](https://facebook.github.io/zstd/) |
 | `event2/bufferevent_ssl.h` | `libevent_openssl` | `event_openssl/` | [libevent](https://libevent.org/) |
 | `event2/thread.h` | `libevent_pthreads` | `event_pthreads/` | [libevent](https://libevent.org/) |
@@ -85,9 +89,11 @@ including the header from the new folder.
 | `X11/extensions/scrnsaver.h` | `xscrnsaver` | `xscrnsaver/` | [X.Org](https://xorg.freedesktop.org/) libXScrnSaver |
 | `X11/extensions/dpms.h`, `X11/extensions/shape.h`, `X11/extensions/sync.h`, `X11/extensions/Xdbe.h`, `X11/extensions/XShm.h` | `xext` | `Xext/` | [X.Org](https://xorg.freedesktop.org/) libXext |
 | `X11/extensions/XInput.h`, `X11/extensions/XInput2.h` | `xi` | `Xi/` | [X.Org](https://xorg.freedesktop.org/) libXi |
+| `X11/extensions/XKBrules.h` | `xkbfile` | `xkbfile/` | [X.Org](https://xorg.freedesktop.org/) libxkbfile |
 | `X11/extensions/record.h`, `X11/extensions/XTest.h` | `xtst` | `Xtst/` | [X.Org](https://xorg.freedesktop.org/) libXtst |
 | `X11/extensions/xf86vmode.h` | `xxf86vm` | `Xxf86vm/` | [X.Org](https://xorg.freedesktop.org/) libXxf86vm |
 | `X11/extensions/Xvlib.h` | `xv` | `Xv/` | [X.Org](https://xorg.freedesktop.org/) libXv |
+| `X11/fonts/libxfont2.h` | `xfont2` | `xfont2/` | [X.Org](https://xorg.freedesktop.org/) libXfont2 |
 | `X11/Xaw/` | `xaw7` | `xaw7/` | [X.Org](https://xorg.freedesktop.org/) libXaw |
 | `AL/` | `openal` | `openal/` | [OpenAL Soft](https://github.com/kcat/openal-soft) |
 | `CL/` | `OpenCL` | `OpenCL/` | [OpenCL headers](https://github.com/KhronosGroup/OpenCL-Headers) |
@@ -96,6 +102,10 @@ including the header from the new folder.
 
 A few need more than a new folder:
 
+- Several Kerberos implementations use `<gssapi/gssapi.h>`. Easypp checks for
+  `gssapi`, `krb5-gssapi`, `heimdal-gssapi` and `gssapi_krb5`.
+- Some systems provide the terminal functions in `ncursesw` or `ncurses` instead
+  of a separate `tinfo` library. For `<termcap.h>`, Easypp also checks `termcap`.
 - `<GL/glx.h>` has a matching `glx` package, but that package links only the GLX
   functions. Programs that include this header also call OpenGL, so Easypp picks `gl`.
 - The `AL`, `CL`, `GLES2` and `GLES3` paths come from the Khronos and OpenAL

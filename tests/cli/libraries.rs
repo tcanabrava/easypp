@@ -1122,7 +1122,15 @@ fn headers_lead_to_packages_with_other_names() {
         ("hidapi/hidapi.h", Some("hidapi-hidraw")),
         ("X11/xpm.h", Some("xpm")),
         ("X11/extensions/XShm.h", Some("xext")),
+        ("X11/extensions/XKBrules.h", Some("xkbfile")),
+        ("X11/fonts/libxfont2.h", Some("xfont2")),
         ("X11/Xaw/Form.h", Some("xaw7")),
+        ("gssapi/gssapi.h", Some("krb5-gssapi")),
+        ("term.h", Some("tinfo")),
+        ("termcap.h", Some("tinfo")),
+        ("unistr.h", Some("libunistring")),
+        ("wire/wire.h", Some("wire-1")),
+        ("wire/wire-glib.h", Some("wire-glib-1")),
         ("pcre2.h", Some("libpcre2-8")),
         // The include folder of a package with another name holds this one.
         ("mysql/mysql.h", Some("mysqlclient")),
@@ -1149,12 +1157,15 @@ fn headers_lead_to_packages_with_other_names() {
             "SDL_image.h" => "SDL2/SDL_image.h",
             "Python.h" => "python3.14/Python.h",
             "unrelated.h" => "named/unrelated.h",
+            "wire/wire.h" => "wire-1.0/wire/wire.h",
+            "wire/wire-glib.h" => "wire-1.0/wire/wire-glib.h",
             _ => header,
         };
         p.write(&format!("sdk/include/{path}"), "#pragma once\n");
         main += &format!("#include <{header}>\n");
     }
     std::os::unix::fs::symlink("named/unrelated.h", p.dir.join("sdk/include/unrelated.h")).unwrap();
+    p.write("sdk/platform/wire-config.h", "#pragma once\n");
     for package in [
         "glfw3",
         "libjpeg",
@@ -1184,6 +1195,14 @@ fn headers_lead_to_packages_with_other_names() {
         "mount",
         "xext",
         "xaw7",
+        "xkbfile",
+        "xfont2",
+        "krb5-gssapi",
+        "ncurses",
+        "tinfo",
+        "libunistring",
+        "wire-1",
+        "wire-glib-1",
         "libpcre2-8",
         "libpcre2-32",
         "mysqlclient",
@@ -1194,6 +1213,9 @@ fn headers_lead_to_packages_with_other_names() {
     ] {
         let folder = match package {
             "mysqlclient" => "/mysql",
+            // The core package needs an additional platform include directory.
+            "wire-1" => "/wire-1.0 -I${pcfiledir}/../platform",
+            "wire-glib-1" => "/wire-1.0",
             "ldb" | "smbclient" => "/samba-4.0",
             "eigen3" | "ceres" => "/eigen3",
             "sdl2" | "SDL2_image" | "SDL2_ttf" => "/SDL2",
@@ -1375,6 +1397,7 @@ fn common_system_headers_link_a_real_call() {
         ("fftw3.h", "fftw_malloc(1) != 0"),
         ("fontconfig/fontconfig.h", "FcGetVersion()"),
         ("gmp.h", "mp_set_memory_functions(0, 0, 0), 0"),
+        ("gssapi/gssapi.h", "gss_indicate_mechs(0, 0)"),
         ("hdf5.h", "H5open()"),
         ("jpeglib.h", "jpeg_std_error(0) != 0"),
         ("libelf.h", "(int)elf_version(EV_CURRENT)"),
@@ -1391,8 +1414,11 @@ fn common_system_headers_link_a_real_call() {
         ("sqlite3.h", "sqlite3_libversion_number()"),
         ("sys/acl.h", "acl_init(1) != 0"),
         ("sys/capability.h", "cap_get_proc() != 0"),
+        ("term.h", "tigetnum(\"cols\")"),
+        ("termcap.h", "tgetnum(\"co\")"),
         ("tiffio.h", "TIFFGetVersion() != 0"),
         ("unicode/uversion.h", "u_getVersion(0), 0"),
+        ("unistr.h", "u8_strlen((const uint8_t *)argv[0])"),
         ("uuid/uuid.h", "uuid_generate(0), 0"),
         ("xcb/xcb.h", "xcb_generate_id(0) != 0"),
         ("xxhash.h", "(int)XXH_versionNumber()"),
@@ -1808,6 +1834,35 @@ fn a_header_links_the_library_with_its_functions() {
     );
     let info = run(&["info", "--explain", "--release"]);
     assert!(info.contains("Provider kit-1"), "{info}");
+
+    // Including a header through the parent directory must still select
+    // the library exporting its functions, even when the folder has another name.
+    p.write("sdk/include/bundle/part.h", "int kit_extra_value(void);\n")
+        .write(
+            "src/bin/show.c",
+            "#include <bundle/part.h>\nint main(void) { return kit_extra_value() != 40; }\n",
+        );
+    for name in ["kit", "extra"] {
+        let path = format!("sdk/pc/{name}-1.pc");
+        p.write(
+            &path,
+            &format!(
+                "Name: {name}\nDescription: fixture\nVersion: 1\n\
+                 Cflags: -I{0}/sdk/include/bundle\nLibs: -L{0}/sdk/lib -l{name}\n",
+                p.dir.display()
+            ),
+        );
+    }
+    let out = Command::new(easypp())
+        .args(["run", "--release"])
+        .current_dir(&p.dir)
+        .env("CPATH", p.dir.join("sdk/include"))
+        .env("LD_LIBRARY_PATH", p.dir.join("sdk/lib"))
+        .env("PKG_CONFIG_LIBDIR", p.dir.join("sdk/pc"))
+        .env_remove("PKG_CONFIG_PATH")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
 }
 
 #[test]
