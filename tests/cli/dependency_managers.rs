@@ -75,7 +75,8 @@ esac
         "build_prefix/include/inq_fortran.h",
         "#include <module_mpi.h>\n#include <support.h>\n",
     )
-    .write("build_prefix/support/support.h", "")
+    .write("build_prefix/support/support.h", "#include <adapter.h>\n")
+    .write("build_prefix/sdk/adapter.h", "")
     .write("module/mpi/module_mpi.h", "")
     // An older installation in the prefix also references the solver's
     // headers. It must not outrank the module that actually supplies them.
@@ -110,7 +111,7 @@ esac
     .write(
         "build_prefix/lib64/pkgconfig/support.pc",
         "Name: support\nDescription: fixture\nVersion: 1\nRequires: settings\n\
-             Cflags: -I${pcfiledir}/../../support\n",
+             Cflags: -I${pcfiledir}/../../support -isystem ${pcfiledir}/../../sdk\n",
     );
     fs::set_permissions(p.dir.join("lmod"), fs::Permissions::from_mode(0o755)).unwrap();
     for version in [1, 2] {

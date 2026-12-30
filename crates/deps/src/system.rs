@@ -856,6 +856,10 @@ impl System {
         };
         // In the compiler's default folders: guess the library from the header's name.
         if let Some(dir) = compiler_dir {
+            // libassert provides <libassert/assert.hpp>, not the C assertion macro.
+            if include == "assert.h" {
+                return (None, "standard C assertion header");
+            }
             if self.snapshot.builtin_dirs.contains(dir) {
                 return (None, "compiler builtin header");
             }
@@ -1503,10 +1507,21 @@ impl System {
         for dep in self.pinned_first(deps.iter()) {
             match dep {
                 SysDep::Pkg(_) | SysDep::CMake { .. } => {
-                    for flag in self.flags_of(dep).0 {
-                        match flag.strip_prefix("-I") {
-                            Some(dir) => push_pair(&mut out, "-isystem", dir),
-                            None => push_unique(&mut out, flag),
+                    let mut flags = self.flags_of(dep).0.into_iter();
+                    while let Some(flag) = flags.next() {
+                        // Deduplicate split options with their values. An earlier
+                        // -I may already have emitted -isystem for another path.
+                        if let Some((_, None)) = toolchain::Flag::parse(&flag) {
+                            let Some(value) = flags.next() else {
+                                out.push(flag);
+                                break;
+                            };
+                            let option = if flag == "-I" { "-isystem" } else { &flag };
+                            push_pair(&mut out, option, &value);
+                        } else if let Some(dir) = flag.strip_prefix("-I") {
+                            push_pair(&mut out, "-isystem", dir);
+                        } else {
+                            push_unique(&mut out, flag);
                         }
                     }
                 }
@@ -2221,6 +2236,21 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn standard_assert_header_does_not_link_libassert() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("assert.h"), "").unwrap();
+        fs::write(root.join("libassert.a"), "").unwrap();
+        let system = Snapshot {
+            include_dirs: vec![root.to_owned()],
+            lib_dirs: vec![root.to_owned()],
+            ..Default::default()
+        }
+        .into_system();
+        assert_eq!(system.resolve("assert.h"), None);
     }
 
     #[test]

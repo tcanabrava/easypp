@@ -405,7 +405,9 @@ when pkg-config already finds your dependencies. Cross builds keep using
 their target's search paths.
 
 - **System libraries** (Linux): `#include` a system header and easypp
-  links the library that provides it. It checks these rules in order:
+  links the library that provides it. The compiler's standard `<assert.h>`
+  needs no extra library. Use `<libassert/assert.hpp>` for libassert.
+  For ordinary library headers, easypp checks these rules in order:
   1. A pkg-config package named like the header: `<SDL2/SDL.h>` → `sdl2`,
      `<curl/curl.h>` → `libcurl`, `<GLFW/glfw3.h>` → `glfw3`, `<zlib.h>` → `zlib`.
      Folder, file name and symbolic links all count: `<event2/event.h>` →

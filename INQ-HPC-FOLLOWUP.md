@@ -90,26 +90,49 @@ Our `-Isrc/libs/inq` flag hid the mismatch during local builds. Both installed
 pkg-config and CMake consumers failed on `<bomd/propagate.hpp>`. The original
 include spelling predates the port.
 
-- [ ] Align the port's header layout and includes with the table above.
-  Remove `-Isrc/libs/inq` once they resolve through `src/libs/` alone.
+- [x] Aligned the port's public includes with the table above and removed
+  `-Isrc/libs/inq`. The two top-level headers retained their original
+  embedded test names. All 212 headers kept their tags and ordering.
+  Rebuilt all six CPU programs and ran the embedded suite in a separate
+  working directory. All 217 cases passed, with 3,005,261 assertions.
 - [x] Warn when a public header needs a local `-I` flag to include another
   library header. Check one example per library with the consumer's flags.
   The INQ scratch build suggested `<inq/math/vector3.hpp>` in
   `parallel/deterministic_reduce.hpp`. The regression in `tests/cli/install.rs`
   covers `info`, `install`, quoted includes and producer-only guards.
 
-**Remaining packaging questions.** Existing CLI tests cover public option
+**Package verification.** Existing CLI tests cover public option
 macros, private flags, generated headers and relocated pkg-config and CMake
 clients with dependencies in `src/thirdparty`.
+
+- [x] Built and ran independent C++20 CPU clients with direct pkg-config
+  flags and the native `inq::inq` target. INQ's `scripts/test-installed-inq.sh`
+  exercises both. The support install supplies bundled headers and their
+  licenses. Python uses the installed CMake target and imports outside the
+  checkout. The clients needed no CUDA flags. NVCC also compiled the updated
+  source umbrella header for SM 80 and the GPU MPI device-pointer test passed.
+- [x] Reproduced two EasyPP discovery bugs with the INQ prefix. The standard
+  `<assert.h>` pulled in a spurious `-lassert` alongside the real libassert
+  CMake target. Deduplicating `-isystem` separately from its argument left
+  a bare directory in Clang's command line. Both have regression coverage.
+- [x] A fresh support build passed the relative `-Lbuild_prefix/lib` to ELPA's
+  libtool from another directory. Switched the port to `LIBRARY_PATH` for
+  local libassert discovery and rebuilt ELPA.
+
+**Remaining packaging questions**
 
 - [ ] Decide how to communicate the minimum C++ standard for ordinary public
   headers. A fixture using `std::span` exported its option macro in both
   formats. Neither advertised C++20. The Clang client needed `-std=c++20`.
-- [ ] Verify the actual INQ package outside the checkout with pkg-config
-  and `inq::inq`. Adding the missing include root exposed `<gpu/run.hpp>`
-  from `external_libs`. Check that the port supplies those dependencies and
-  configuration headers. Verify CPU-only consumption without CUDA once the
-  installed headers are usable.
+- [ ] Check CMake's `PkgConfig::INQ` wrapper separately. It placed absolute
+  shared libraries from `inq.pc` before the client object. With
+  `--as-needed` the linker dropped libassert. A scratch Linux client linked
+  and ran with `-l:libassert.so.2.2.1` and `-l:libcpptrace.so.1.0.4` in the
+  same prefix. Check search order with duplicate filenames and other linkers
+  before changing how EasyPP exports absolute libraries.
+- [ ] Check the CMake package name in a renamed checkout. EasyPP takes the
+  namespace from the project directory. A checkout named `gpu` exports
+  `gpu::inq`, while INQ's Python binding expects `inq::inq`.
 
 ## 6. Select CUDA compilation for existing C++ files
 
