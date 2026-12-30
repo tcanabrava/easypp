@@ -129,7 +129,9 @@
   and keep the result in `data/`.
 
   `easypp install` puts the schemas in `share/glib-2.0/schemas` and updates the
-  cache there, which all programs in the prefix share. `easypp uninstall`
-  updates it again. With `DESTDIR` and in packages the cache is left out,
+  cache there, which all programs in the prefix share. Upgrading or
+  uninstalling a project refreshes the cache when it removes schemas,
+  even the project's last one. Easypp skips any `gschemas.compiled` file
+  left in `data/glib-2.0/schemas/`. With `DESTDIR` and in packages the cache is left out,
   because Linux distributions build it when they install a package. CMake exports do
   the same.

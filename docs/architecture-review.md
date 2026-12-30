@@ -8,13 +8,15 @@ The [original checklist](#work-in-priority-order) is complete. Resume at
 
 ## Phase two. Structural simplification
 
-**Resume here — 7, installation.** Trace [destination selection and
-staging](../crates/packaging/src/install.rs) through [`transact`, `publish`
-and `recover`](../crates/packaging/src/install/transaction.rs). Start with
-the [header-only upgrade and uninstall test](../tests/cli/install.rs).
-Use a temporary prefix, replace one header and remove another during an
-upgrade. Compare the files and ownership manifest after an interruption,
-a retry and uninstall. Verify that unrelated files and local edits survive.
+**Resume here — 8, HPC and experiments.** Trace [module replay](../crates/hpc/src/hpc.rs)
+through [Slurm preparation](../crates/hpc/src/slurm.rs) and
+[experiment snapshots](../crates/experiments/src/snapshot.rs). Start with
+the [Lmod replay tests](../tests/cli/hpc.rs) and the [provenance
+checks](../tests/cli/experiments.rs). Compare a local run and a simulated
+Slurm submission with a named environment and two required modules.
+Change one module after submission and check which paths, flags and
+versions the worker uses and records. Verify that a failed replay leaves
+no partial environment changes.
 
 The baseline at `13dafe2` has 40,175 production Rust lines, 5,999 embedded test
 lines and 52,769 physical lines under `src/` and `crates/`. Exclude the
@@ -327,7 +329,7 @@ tests, installed student and Conan smoke checks and the Boost.Multi and
 INQ CPU examples passed. The optional tool and platform gaps listed for
 item 2 still apply. Cluster and GPU runs remain pending.
 
-**6 · HIGH · Stale include scans** (after `e2667b8`, closes item 6).
+**6 · HIGH · Stale include scans** (`db972d7`, closes item 6).
 Replacing a read-only hard-linked header with a different file of the same
 size and timestamp made a warm build link the wrong library. The compiler
 needed `two` but discovery still selected `one`. The linker failed.
@@ -385,6 +387,47 @@ tests). Formatting, release Clippy, the beginner walkthrough, stable native
 host tests, both installed smoke checks and the Boost.Multi and INQ CPU
 examples passed. The optional tool and platform gaps listed for item 2
 still apply. Cluster and GPU execution remain unverified.
+
+**7 · HIGH · Shared installation cache** (after `db972d7`, closes item 7).
+Upgrading a project that dropped its last GSettings schema removed the
+XML file but left the schema visible in the prefix's shared cache. With
+a stray `gschemas.compiled` in the source tree, the installer also copied
+it over the shared cache, claimed ownership and included it in staged
+packages. The [regression](../tests/cli/desktop.rs) failed before the
+fix and now checks that another application's schema survives.
+
+[Installation](../crates/packaging/src/install.rs) always excludes the
+shared cache from project files. Both backends now use the paths changed
+by the operation to decide whether to refresh it. This replaces the
+new project's schema flag at install time and two directory listings at
+uninstall time. [Folder installs](../crates/packaging/src/install/folder.rs)
+refresh after publication. On Linux the [transaction](../crates/packaging/src/install/transaction.rs)
+keeps the prefix locked during refresh. Only committed changes with a
+managed ownership manifest qualify. Staged packages leave compilation to
+the target system.
+
+In two temporary Linux prefixes, `SIGKILL` interrupted an upgrade after
+header replacement and again in a separate run after removal of an
+obsolete header. Recovery restored the original headers and the exact
+manifest bytes. Retrying with `--override` published the new set. Uninstall
+left only a locally edited header and an unrelated header. A third
+interruption during GLib refresh left a committed transaction. The next
+invocation refreshed the cache and kept the committed manifest.
+An override-only project changed a separate program's GSettings default
+from 42 to 12 on install, then to 13 on upgrade. Uninstall restored 42.
+
+ZIP, tar.zst and Debian archives with and without a schema all contained
+the expected headers and XML files. None included the cache, manifest
+or journal. Production Rust grew from 44,048 to 44,065 lines. Embedded
+tests stayed at 6,573 and physical lines in scope grew from 57,854 to
+57,874.
+
+On Linux the full release workspace run including ignored tests reported
+748 passes and zero failures (246 unit, 495 CLI and seven native host
+tests). Formatting, release Clippy, the beginner walkthrough, stable
+native host tests, installed student and Conan checks and the Boost.Multi
+and INQ CPU examples passed. The optional tool and platform gaps listed
+for item 2 still apply. Cluster and GPU execution remain unverified.
 
 ## Scope
 

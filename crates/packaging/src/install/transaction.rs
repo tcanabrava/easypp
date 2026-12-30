@@ -43,7 +43,7 @@ pub(super) enum Payload<'a> {
 
 pub(super) fn recover_pending(project_lock: Option<&File>, prefix: &Path) -> io::Result<()> {
     match fs::symlink_metadata(prefix.join(JOURNAL)) {
-        Ok(_) => recover(&lock_prefix(project_lock, prefix, &|| false)?.root),
+        Ok(_) => recover(&lock_prefix(project_lock, prefix, &|| false)?.root, prefix),
         Err(e) if e.kind() == io::ErrorKind::NotFound || permission_blocked(&e) => Ok(()),
         Err(e) => Err(e),
     }
@@ -202,7 +202,7 @@ pub(super) fn recover_staged(
     prefix: &Path,
 ) -> io::Result<()> {
     match lock_staged(project_lock, root, prefix, false, &|| false) {
-        Ok(prefix) => recover(&prefix.root),
+        Ok(locked) => recover(&locked.root, &root.join(prefix)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
@@ -236,7 +236,7 @@ pub(super) fn install_into<'a>(
     };
     lock.and_then(|locked| {
         let root = &locked.root;
-        recover(root)
+        recover(root, &path)
             .map_err(|e| io::Error::other(format!("cannot recover prior installation: {e}")))?;
         check_cancelled(cancelled)?;
 
@@ -311,7 +311,7 @@ pub(super) fn uninstall_from(
         Err(error) => return Err(error),
     };
     let root = &locked.root;
-    recover(root)?;
+    recover(root, prefix)?;
     check_cancelled(cancelled)?;
     let Some(mut registry) = Manifest::read(root, owner)? else {
         return Ok(None);
@@ -410,7 +410,7 @@ fn transact(
         publish(root, &journal, id, &planned, registry, owner, cancelled)
     })();
     // The same recovery path handles errors, signals, and an interrupted prior run.
-    if let Err(e) = recover(root) {
+    if let Err(e) = recover(root, prefix) {
         let cause = result.err().map_or_else(
             || "installation committed".to_owned(),
             |cause| cause.to_string(),
@@ -885,11 +885,12 @@ fn copy_file(
     }
 }
 
-fn recover(root: &File) -> io::Result<()> {
+fn recover(root: &File, prefix: &Path) -> io::Result<()> {
     let Some(journal) = open_journal(root)? else {
         return Ok(());
     };
     let id = fstat(&journal)?.st_ino;
+    let mut refresh = Ok(());
     if let Some(records) = load::<Vec<Record>>(&journal, "plan")? {
         let ready = load::<Vec<Option<StagedFile>>>(&journal, "ready")?;
         let devices = load::<Mount>(&journal, "mount")?
@@ -901,6 +902,12 @@ fn recover(root: &File) -> io::Result<()> {
         {
             return Err(io::Error::other("invalid installation journal"));
         }
+        // The journal belongs to the previous operation. Only managed
+        // transactions publish a manifest, always as the last record.
+        let managed = records
+            .last()
+            .is_some_and(|r| r.path == manifest::NAME.as_bytes());
+        let mut schemas = super::SchemaChanges::default();
         for (index, record) in records.iter().enumerate().rev() {
             let path = record.path()?;
             let dir = match destination_dir(root, path, false) {
@@ -948,18 +955,25 @@ fn recover(root: &File) -> io::Result<()> {
                         path.with_file_name(&backup).display()
                     )));
                 }
+            } else if managed {
+                schemas.record(path);
             }
             // Until the backup is gone, the staged name proves that a
             // replacement was never published if cleanup is interrupted.
             remove_file(&dir, &backup)?;
             remove_file(&dir, &new)?;
         }
+        // Keep the prefix locked and the plan available until GLib finishes.
+        // A retry after a kill following the commit repeats this step.
+        if !schemas.files.is_empty() && file_stat(&journal, OsStr::new("committed"))?.is_some() {
+            refresh = schemas.refresh(prefix);
+        }
     }
     for filename in ["plan", "ready", "committed", "draft", "mount"] {
         remove_file(&journal, filename)?;
     }
     unlinkat(root, JOURNAL, AtFlags::REMOVEDIR)?;
-    Ok(())
+    refresh
 }
 
 fn open_journal(root: &File) -> io::Result<Option<OwnedFd>> {

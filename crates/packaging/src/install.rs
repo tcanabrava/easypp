@@ -157,7 +157,7 @@ pub fn run(
                 ));
             }
             let dest = data_destination(path.strip_prefix(data).unwrap());
-            if project.gsettings.is_some() && dest == Path::new("share").join(gsettings::CACHE) {
+            if dest.strip_prefix("share") == Ok(Path::new(gsettings::CACHE)) {
                 // Installed schemas share one cache, which no project owns.
                 return Ok(());
             }
@@ -183,37 +183,44 @@ pub fn run(
             prefix.display()
         ),
     );
-    // A package must not contain the cache. The system it is installed on
-    // builds its own from the schemas of all packages.
-    if project.gsettings.is_some() && !destination.is_staged() {
-        gsettings::refresh(&schema_directory(&prefix))?;
-    }
     Ok(())
 }
 
-fn schema_directory(prefix: &Path) -> PathBuf {
-    prefix.join("share").join(gsettings::DIRECTORY)
+// The shared cache follows committed schema changes, including removals
+// during upgrades. A package staging tree never receives a compiled cache.
+#[derive(Default)]
+struct SchemaChanges {
+    files: Vec<PathBuf>,
 }
 
-/// Run `uninstall` and drop the schemas it removed from the shared cache.
-fn updating_schemas<T>(prefix: &Path, uninstall: impl FnOnce() -> T) -> T {
-    let directory = schema_directory(prefix);
-    let before = gsettings::files_in(&directory);
-    let result = uninstall();
-    if gsettings::files_in(&directory) != before
-        && let Err(error) = gsettings::refresh(&directory)
-    {
-        ui::warn(&error);
+impl SchemaChanges {
+    fn record(&mut self, relative: &Path) {
+        if gsettings::is_schema_file(relative)
+            && let Ok(path) = relative.strip_prefix("share")
+            && path.parent() == Some(Path::new(gsettings::DIRECTORY))
+        {
+            self.files.push(relative.to_owned());
+        }
     }
-    result
+
+    fn refresh(self, prefix: &Path) -> std::io::Result<()> {
+        if self.files.is_empty() {
+            return Ok(());
+        }
+        let directory = prefix.join("share").join(gsettings::DIRECTORY);
+        if let Err(error) = gsettings::refresh(&directory) {
+            // A removal can succeed on a machine without the compiler.
+            if self.files.iter().any(|path| prefix.join(path).is_file()) {
+                return Err(std::io::Error::other(error));
+            }
+            ui::warn(&error);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "linux")]
 impl Destination {
-    fn is_staged(&self) -> bool {
-        matches!(self, Self::Staged { .. })
-    }
-
     fn publish(
         &self,
         built: &builder::BuildResult<'_>,
@@ -279,17 +286,15 @@ pub fn uninstall(
     lock: &File,
     cancelled: impl Fn() -> bool,
 ) -> Result<(), String> {
-    if destination.is_staged() {
+    if matches!(destination, Destination::Staged { .. }) {
         return Err("easypp uninstall requires an installed prefix. DESTDIR selects a packaging staging tree.".into());
     }
     let root = canonical_project(root)?;
     let owner = rustix::process::getuid().as_raw();
     let mut found = false;
     for prefix in destination.managed_prefixes() {
-        let removal = updating_schemas(&prefix, || {
-            uninstall_from(Some(lock), &prefix, &root, owner, &cancelled)
-        })
-        .map_err(|e| format!("cannot uninstall from {}: {e}", prefix.display()))?;
+        let removal = uninstall_from(Some(lock), &prefix, &root, owner, &cancelled)
+            .map_err(|e| format!("cannot uninstall from {}: {e}", prefix.display()))?;
         if let Some(count) = removal {
             found = true;
             ui::status(

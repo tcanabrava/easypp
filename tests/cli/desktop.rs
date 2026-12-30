@@ -277,6 +277,75 @@ int main(void) {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn upgrading_without_the_last_schema_preserves_the_shared_cache() {
+    if !have("glib-compile-schemas") {
+        return;
+    }
+    let p = Project::temporary("schema-upgrade");
+    let schema = |id: &str| {
+        format!(
+            "<schemalist><schema id='org.example.{id}' path='/org/example/{id}/'/></schemalist>"
+        )
+    };
+    p.write(
+        "src/libs/units/units.hpp",
+        "inline int units() { return 1; }\n",
+    )
+    .write("data/demo.gschema.xml", &schema("demo"))
+    .write(
+        "prefix/share/glib-2.0/schemas/other.gschema.xml",
+        &schema("other"),
+    );
+    let prefix = p.dir.join("prefix");
+    let schemas = prefix.join("share/glib-2.0/schemas");
+    let install = || {
+        let out = Command::new(easypp())
+            .current_dir(&p.dir)
+            .env_remove("DESTDIR")
+            .args(["install", "--override", "--release", "--prefix"])
+            .arg(&prefix)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    };
+    let contains = |id: &str| {
+        fs::read(schemas.join("gschemas.compiled"))
+            .unwrap()
+            .windows(id.len())
+            .any(|w| w == id.as_bytes())
+    };
+    install();
+    assert!(contains("org.example.demo") && contains("org.example.other"));
+    p.remove("data/demo.gschema.xml");
+    install();
+    assert!(!schemas.join("demo.gschema.xml").exists());
+    assert!(!contains("org.example.demo") && contains("org.example.other"));
+
+    // A leftover compiled cache must never become an owned file or package input.
+    p.write("data/glib-2.0/schemas/gschemas.compiled", "stale");
+    install();
+    assert!(contains("org.example.other"));
+    let removed = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env_remove("DESTDIR")
+        .args(["uninstall", "--prefix"])
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    assert!(removed.status.success(), "{}", text(&removed));
+    assert!(contains("org.example.other"));
+    let staged = Command::new(easypp())
+        .current_dir(&p.dir)
+        .env("DESTDIR", p.dir.join("stage"))
+        .args(["install", "--release", "--prefix", "/usr"])
+        .output()
+        .unwrap();
+    assert!(staged.status.success(), "{}", text(&staged));
+    assert!(!p.exists("stage/usr/share/glib-2.0/schemas/gschemas.compiled"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn gsettings_schemas_work_in_programs_tests_and_installs() {
     if !have("glib-compile-schemas") || !have("pkg-config") {
         return;
