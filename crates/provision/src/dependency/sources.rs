@@ -95,6 +95,80 @@ fn selected(files: Option<&BTreeSet<String>>, name: &str, directory: bool) -> bo
     }
 }
 
+fn unsupported(path: &Path) -> Error {
+    Error::other(format!("unsupported dependency entry {}", path.display()))
+}
+
+type Tree = BTreeMap<PathBuf, Option<String>>;
+
+// Resolve only names already recorded in the selected tree. Never open a
+// path through an input link or create a symlink in the published copy.
+fn link_target(link: &Path, target: &Path, files: &Tree) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut path = link.parent()?.to_owned();
+    for part in target.components() {
+        match part {
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => (),
+            Component::ParentDir if files.get(&path) == Some(&None) => {
+                path.pop();
+            }
+            _ => return None,
+        }
+    }
+    Some(path)
+}
+
+fn expand_links(
+    files: &mut Tree,
+    mut links: BTreeMap<PathBuf, PathBuf>,
+    copy: Option<&Path>,
+) -> io::Result<()> {
+    for (link, target) in &mut links {
+        *target = link_target(link, target, files).ok_or_else(|| unsupported(link))?;
+    }
+    let mut directory_copies = BTreeSet::<PathBuf>::new();
+    // Expand leaves first. Missing targets and cycles never become ready.
+    while let Some((first, _)) = links.first_key_value() {
+        let ready = links.iter().find(|(_, target)| {
+            files.contains_key(*target) && !links.keys().any(|link| link.starts_with(target))
+        });
+        let Some((link, target)) = ready else {
+            return Err(unsupported(first));
+        };
+        let link = link.clone();
+        // Do not recursively multiply directory copies inside other copies.
+        if files[target].is_none() {
+            if directory_copies
+                .iter()
+                .any(|dir| dir != target && dir.starts_with(target))
+            {
+                return Err(unsupported(&link));
+            }
+            directory_copies.insert(link.clone());
+        }
+        let mut aliases = Tree::new();
+        for (path, digest) in files
+            .range(target.clone()..)
+            .take_while(|(path, _)| path.starts_with(target))
+        {
+            let mut alias = link.clone();
+            alias.extend(path.strip_prefix(target).unwrap());
+            if let Some(dest) = copy {
+                if digest.is_some() {
+                    fs::copy(dest.join(path), dest.join(&alias))?;
+                } else {
+                    fs::create_dir(dest.join(&alias))?;
+                }
+            }
+            aliases.insert(alias, digest.clone());
+        }
+        files.extend(aliases);
+        links.remove(&link);
+    }
+    Ok(())
+}
+
 fn tree(
     root: &Path,
     selection: Option<&BTreeSet<String>>,
@@ -102,6 +176,7 @@ fn tree(
 ) -> io::Result<String> {
     let mut pending = vec![PathBuf::new()];
     let mut hashes = BTreeMap::new();
+    let mut links = BTreeMap::new();
     while let Some(dir) = pending.pop() {
         for entry in fs::read_dir(root.join(&dir))? {
             let entry = entry?;
@@ -119,11 +194,15 @@ fn tree(
             if selection.is_some() && path == Path::new(MANAGED_SOURCES) {
                 continue;
             }
-            if name.eq_ignore_ascii_case(".git") || (!kind.is_dir() && !kind.is_file()) {
-                return Err(Error::other(format!(
-                    "unsupported dependency entry {}",
-                    path.display()
-                )));
+            if name.eq_ignore_ascii_case(".git") {
+                return Err(unsupported(&path));
+            }
+            if kind.is_symlink() && selection.is_some() {
+                links.insert(path, fs::read_link(entry.path())?);
+                continue;
+            }
+            if !kind.is_dir() && !kind.is_file() {
+                return Err(unsupported(&path));
             }
             if kind.is_dir() {
                 if let Some(dest) = copy {
@@ -144,6 +223,7 @@ fn tree(
             }
         }
     }
+    expand_links(&mut hashes, links, copy)?;
     if let Some(files) = selection {
         for file in files {
             if !hashes.contains_key(Path::new(file)) {

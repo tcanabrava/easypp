@@ -1878,3 +1878,29 @@ fn checks_and_kernel_tests_know_the_options_of_dependencies() {
         "{out}"
     );
 }
+
+#[test]
+fn unused_vendor_adapter_cannot_require_a_disabled_library() {
+    let p = Project::temporary("options-headers");
+    p.write(
+        "easypp.conf",
+        "[options]\ngpu = { paths = ['src/libs/gpu'] }\n",
+    )
+    .write("src/libs/gpu/gpu.h", "#define VALUE 42\n")
+    .write("src/thirdparty/grid/include/grid.h", "#define SIDE 2\n")
+    .write(
+        "src/thirdparty/grid/include/adapter.h",
+        "#include <gpu/gpu.h>\n",
+    )
+    .write(
+        "src/bin/basic.c",
+        "#include <grid.h>\nint main(void){return SIDE!=2;}\n",
+    );
+    p.ok(&["run", "--release"]);
+    p.write(
+        "src/bin/basic.c",
+        "#include <adapter.h>\nint main(void){return VALUE!=42;}\n",
+    );
+    assert!(p.fails(&["build", "--release"]).contains("--with gpu"));
+    p.ok(&["run", "--release", "--with", "gpu"]);
+}

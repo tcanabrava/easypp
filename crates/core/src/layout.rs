@@ -245,35 +245,53 @@ pub fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
 }
 
 // Follow source aliases, detecting cycles only on the current ancestry chain.
-fn entries(dir: &Path, hidden: bool) -> impl Iterator<Item = walkdir::Result<DirEntry>> + use<> {
+fn entries(dir: &Path) -> walkdir::IntoIter {
     WalkDir::new(dir)
         .min_depth(1)
         .follow_links(true)
         .sort_by_file_name()
         .into_iter()
-        .filter_entry(move |e| hidden || !is_hidden(e.file_name()))
+}
+
+fn visible(entry: &DirEntry) -> bool {
+    !is_hidden(entry.file_name())
 }
 
 /// Return visible non-directory entries, preserving traversal errors for
 /// callers that need a complete record of the tree.
 pub fn walk_checked(dir: &Path) -> impl Iterator<Item = std::io::Result<PathBuf>> + use<> {
-    entries(dir, false).filter_map(|entry| match entry {
-        Ok(entry) => (!entry.file_type().is_dir()).then(|| Ok(entry.into_path())),
-        // WalkDir resolves symlinks before filter_entry sees their names.
-        Err(e) if e.path().and_then(Path::file_name).is_some_and(is_hidden) => None,
-        Err(e) => Some(Err(std::io::Error::other(e))),
-    })
+    entries(dir)
+        .filter_entry(visible)
+        .filter_map(|entry| match entry {
+            Ok(entry) => (!entry.file_type().is_dir()).then(|| Ok(entry.into_path())),
+            // WalkDir resolves symlinks before filter_entry sees their names.
+            Err(e) if e.path().and_then(Path::file_name).is_some_and(is_hidden) => None,
+            Err(e) => Some(Err(std::io::Error::other(e))),
+        })
 }
 
-fn files(dir: &Path, hidden: bool) -> impl Iterator<Item = DirEntry> + use<> {
-    entries(dir, hidden)
+fn files(dir: &Path, keep: fn(&DirEntry) -> bool) -> impl Iterator<Item = DirEntry> + use<> {
+    entries(dir)
+        .filter_entry(keep)
         .flatten()
         .filter(|e| e.file_type().is_file())
 }
 
 /// Visible files under `dir`, recursively, sorted.
 pub fn walk(dir: &Path) -> Vec<PathBuf> {
-    files(dir, false).map(DirEntry::into_path).collect()
+    files(dir, visible).map(DirEntry::into_path).collect()
+}
+
+pub(crate) fn vendor_files(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    files(dir, |entry| {
+        visible(entry)
+            && !(entry.file_type().is_dir()
+                && matches!(
+                    entry.file_name().to_str(),
+                    Some("test" | "tests" | "example" | "examples" | "benchmark" | "benchmarks")
+                ))
+    })
+    .map(DirEntry::into_path)
 }
 
 /// Project-relative files for source tools that may edit them in place.
@@ -304,7 +322,7 @@ pub fn project_files<'a>(
 
 /// Visit files under `dir`, including hidden entries, in sorted order.
 pub fn walk_all(dir: &Path, mut visit: impl FnMut(PathBuf, Metadata)) {
-    for entry in files(dir, true) {
+    for entry in files(dir, |_| true) {
         if let Ok(metadata) = entry.metadata() {
             visit(entry.into_path(), metadata);
         }

@@ -330,14 +330,18 @@ impl Graph<'_> {
                 .get_or_insert_with(|| self.unavailable(file, "include", name, off));
             return;
         }
-        match found.owner {
-            Some(owner) if owner != walk.component => {
+        if let Some(owner) = found.owner {
+            if owner != walk.component {
                 walk.libraries.insert(owner);
             }
-            // The component's own files are all visited anyway.
-            Some(_) => {}
-            None if search.visited.contains(&found.canonical) => {}
-            None => search.pending.push(header),
+            // Project headers are scanned as part of their own component.
+            // A vendor adapter is only active through the code using it.
+            if self.components[owner].kind != Kind::ThirdParty {
+                return;
+            }
+        }
+        if !search.visited.contains(&found.canonical) {
+            search.pending.push(header);
         }
     }
 
@@ -813,7 +817,7 @@ impl Configuration {
                 )
                 .filter(|file| {
                     Lang::of(file).is_some()
-                        || has_header_extension(file)
+                        || kind != Kind::ThirdParty && has_header_extension(file)
                         || file.extension().is_some_and(|ext| {
                             ["ui", "l", "ll", "y", "yy"].iter().any(|e| ext == *e)
                         })

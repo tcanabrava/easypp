@@ -307,16 +307,15 @@ pub fn is_markdown(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
 }
 
-/// The files of a third-party folder that belong to the library: those in the
-/// folder itself and in its include/, src/ and source/ sub-folders. Examples,
-/// tests, platform backends and docs in other sub-folders are left out.
+/// Keep the library's files, pruning nested samples and test programs
+/// even when a vendor ships them alongside its public headers.
 pub fn thirdparty_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = sorted_entries(dir)
+    let mut files: Vec<_> = sorted_entries(dir)
         .into_iter()
         .filter(|p| p.is_file())
         .collect();
     for sub in ["include", "src", "source"] {
-        files.extend(walk(&dir.join(sub)));
+        files.extend(crate::layout::vendor_files(&dir.join(sub)));
     }
     files
 }
@@ -362,7 +361,12 @@ pub fn project_dependencies(
     let vendors = config.vendors(root);
     let files = walk(&root.join(LIBS_DIR))
         .into_iter()
-        .chain(vendors.iter().flat_map(|dir| thirdparty_files(dir)))
+        .chain(
+            vendors
+                .iter()
+                .flat_map(|dir| thirdparty_files(dir))
+                .filter(|file| Lang::of(file).is_some()),
+        )
         .chain(
             executables
                 .directories()
@@ -374,25 +378,48 @@ pub fn project_dependencies(
         });
 
     let mut deps = ProjectDependencies::default();
-    for file in files {
+    let mut local = vec![root.join(LIBS_DIR), thirdparty.clone()];
+    let vendor_root = thirdparty.canonicalize().ok();
+    local.extend(vendors.iter().map(|dir| thirdparty_include_root(dir)));
+    // Before loading modules, follow vendor headers from the selected project
+    // and compiled sources. Optional adapters are not independent entry points.
+    let mut pending: Vec<_> = files.collect();
+    let mut visited = BTreeSet::new();
+    let mut shared = BTreeSet::new();
+    while let Some(file) = pending.pop() {
         deps.uses_cuda |= opts.language(&file) == Some(Lang::Cuda);
         if let (Ok(text), Some(parent)) = (fs::read_to_string(&file), file.parent()) {
             for token in include_tokens(&text, opts.known()) {
+                if token.starts_with('#') {
+                    continue;
+                }
                 let (name, quoted) = include_target(&token);
-                if !(token.starts_with('#') || quoted && parent.join(name).is_file()) {
+                let beside = parent.join(name);
+                let found = if quoted && beside.is_file() {
+                    Some(beside)
+                } else if shared.insert(name.to_owned()) {
+                    local
+                        .iter()
+                        .map(|dir| dir.join(name))
+                        .find(|path| path.is_file())
+                } else {
+                    continue;
+                };
+                if let Some(header) = found {
+                    if let Some(vendor_root) = &vendor_root
+                        && let Ok(path) = header.canonicalize()
+                        && path.starts_with(vendor_root)
+                        && visited.insert(path.clone())
+                    {
+                        pending.push(path);
+                    }
+                } else {
                     deps.headers.insert(name.to_owned());
                 }
             }
         }
         deps.files.push(file);
     }
-
-    // Only quoted includes depend on the including file's directory.
-    // Check shared search paths once per distinct remaining header.
-    let mut local = vec![root.join(LIBS_DIR), thirdparty];
-    local.extend(vendors.iter().map(|dir| thirdparty_include_root(dir)));
-    deps.headers
-        .retain(|name| !local.iter().any(|dir| dir.join(name).is_file()));
     deps.include_dirs = local;
     deps
 }
@@ -619,6 +646,19 @@ mod tests {
         let deps = scan();
         assert!(!deps.uses_cuda);
         assert_eq!(deps.headers, BTreeSet::from(["vendor_dependency.h".into()]));
+        fs::create_dir_all(vendor.join("include/math/tests")).unwrap();
+        fs::write(vendor.join("include/math/tests/test.cu"), "").unwrap();
+        fs::write(vendor.join("include/math/fft.h"), "#include <fftw3.h>\n").unwrap();
+        fs::write(
+            vendor.join("include/math/gpu.h"),
+            "#include <cuda_runtime.h>\n",
+        )
+        .unwrap();
+        fs::write(vendor.join("include/math/core.h"), "#include \"fft.h\"\n").unwrap();
+        fs::write(vendor.join("src/vendor.c"), "#include <math/core.h>\n").unwrap();
+        let deps = scan();
+        assert!(!deps.uses_cuda);
+        assert_eq!(deps.headers, BTreeSet::from(["fftw3.h".into()]));
         fs::write(vendor.join("src/required.cu"), "").unwrap();
         assert!(scan().uses_cuda);
     }

@@ -97,6 +97,15 @@ impl Discovery<'_> {
         None
     }
 
+    // A vendor header inherits the dependencies and visibility of the
+    // including component. Starting from all adapters would require every SDK.
+    pub(super) fn scan_roots(&self, entry: &Path) -> impl Iterator<Item = &PathBuf> {
+        let vendor = entry.starts_with(THIRDPARTY_DIR);
+        self.inventory[entry]
+            .iter()
+            .filter(move |path| !vendor || Lang::of(path).is_some())
+    }
+
     pub(super) fn source_includes(&self, entry: &Path) -> SourceIncludes<'_> {
         let mut dirs = SourceIncludes {
             common: &self.compiler_includes.common,
@@ -106,7 +115,7 @@ impl Discovery<'_> {
             return dirs;
         }
         let mut seen = HashMap::new();
-        for source in &self.inventory[entry] {
+        for source in self.scan_roots(entry) {
             // Discovery precedes the generator plan.
             let lang = self
                 .opts
@@ -321,7 +330,6 @@ impl Discovery<'_> {
         build: Option<&BuildInputs>,
     ) -> Scan {
         let check_header = build.and(self.check_header);
-        let files = &self.inventory[entry];
         let generated = self.generated.include_dir(entry);
         let search = self.source_includes(entry);
         let mut scan = Scan::default();
@@ -329,7 +337,7 @@ impl Discovery<'_> {
         let mut work = Vec::new();
         let mut standalone = BTreeMap::new();
         let mut own = HashMap::new();
-        for source in files {
+        for source in self.scan_roots(entry) {
             let path = canonical(source);
             own.insert(path.clone(), source);
             let dirs = search.for_source(source);
@@ -341,14 +349,17 @@ impl Discovery<'_> {
             {
                 standalone.insert(path, dirs);
             } else {
-                work.push((path, dirs));
+                work.push((path, dirs, None));
             }
         }
         let mut macro_include = false;
         let mut library_headers = Vec::new();
 
-        while let Some((file, dirs)) = work.pop().or_else(|| standalone.pop_last()) {
-            if !visited.insert((file.clone(), dirs)) {
+        while let Some((file, dirs, inherited)) = work
+            .pop()
+            .or_else(|| standalone.pop_last().map(|(path, dirs)| (path, dirs, None)))
+        {
+            if !visited.insert((file.clone(), dirs, inherited)) {
                 continue;
             }
             standalone.remove(&file);
@@ -356,12 +367,13 @@ impl Discovery<'_> {
             if is_markdown(source) {
                 continue;
             }
-            let public = modules.provides(source)
-                || (has_header_extension(source)
-                    && !source.strip_prefix(entry).is_ok_and(private_header)
-                    // A header reached only through an excluded directory
-                    // is not itself an entry point for consumers.
-                    && (own.contains_key(&file) || !self.excluded_header(&file)));
+            // Excluded paths are not entry points for consumers.
+            let public = inherited.unwrap_or_else(|| {
+                modules.provides(source)
+                    || (has_header_extension(source)
+                        && !source.strip_prefix(entry).is_ok_and(private_header)
+                        && (own.contains_key(&file) || !self.excluded_header(&file)))
+            });
             let file_includes = self.file_includes(&file);
             let headers = own
                 .get(&file)
@@ -501,18 +513,22 @@ impl Discovery<'_> {
                                 scan.visibility.conservative = true;
                             }
                         }
-                        if own.contains_key(&header) {
-                            work.push((header, dirs));
+                        if self.library_dirs[lib].0.starts_with(THIRDPARTY_DIR) {
+                            // A vendor header reached from a private implementation
+                            // must not expose its dependencies to consumers.
+                            work.push((header, dirs, Some(public)));
+                        } else if own.contains_key(&header) {
+                            work.push((header, dirs, None));
                         } else if build.is_some() {
                             library_headers.push((header, dirs));
                         }
                     }
-                    None => work.push((header, dirs)),
+                    None => work.push((header, dirs, inherited)),
                 }
             }
         }
         if let Some(build) = build
-            && (macro_include || self.has_macro_include(library_headers, &mut visited))
+            && (macro_include || self.has_macro_include(library_headers, &mut HashSet::new()))
         {
             for src in &build.sources {
                 if matches!(self.opts.language(src), Some(Lang::C | Lang::Cpp))

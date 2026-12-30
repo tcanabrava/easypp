@@ -1013,7 +1013,7 @@ fn source_inputs_reject_unsafe_names_refs_and_symlinks() {
     }
     p.write("easypp.conf", "[dependencies]\nlib = {path='../repo'}")
         .write("../repo/include/input.h", "ok");
-    symlink("input.h", p.dir.join("../repo/include/link.h")).unwrap();
+    symlink("../../outside", p.dir.join("../repo/include/link.h")).unwrap();
     assert!(p.fails(&["build"]).contains("unsupported dependency entry"));
     assert!(!p.exists("src/thirdparty/.easypp/lib"));
     p.remove("../repo/include/link.h");
@@ -1707,4 +1707,132 @@ fn cmake_export_leaves_source_dependency_copies_unmodified() {
             .unwrap();
         assert!(compile.status.success(), "{}", text(&compile));
     }
+}
+
+#[test]
+fn third_party_headers_only_add_dependencies_to_their_users() {
+    let p = Project::temporary("vendor-reach");
+    p.write("src/bin/basic.c", "#include <grid.h>\nint main(void){return grid()!=42;}\n")
+        .write("src/thirdparty/grid/include/grid.h", "int grid(void);\n")
+        .write("src/thirdparty/grid/src/grid.c", "#include <grid.h>\n#include <helper.h>\nint grid(void){return helper();}\n")
+        .write("src/thirdparty/helper/src/helper.c", "int helper(void){return 42;}\n")
+        .write("src/thirdparty/helper/include/helper.h", "int helper(void);\n")
+        .write("src/thirdparty/grid/include/extra/adapter.h", "#include \"detail.h\"\n")
+        .write("src/thirdparty/grid/include/extra/detail.h", "#pragma once\n#include <adapter_sdk.h>\n")
+        .write("sdk/include/adapter_sdk.h", "#define ADAPTER_VALUE 42\n")
+        .write("sdk/adapter_sdk.pc", "Name: adapter_sdk\nVersion: 1\nDescription: optional adapter\nCflags: -I${pcfiledir}/include\n");
+    for folder in [
+        "test",
+        "tests",
+        "example",
+        "examples",
+        "benchmark",
+        "benchmarks",
+    ] {
+        p.write(
+            &format!("src/thirdparty/grid/include/extra/{folder}/demo.c"),
+            "#error not part of the library\n",
+        );
+    }
+    let run = |args: &[&str]| {
+        let out = command(&p, args)
+            .env("PKG_CONFIG_PATH", p.dir.join("sdk"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    run(&["run", "--release", "basic"]);
+    let info = run(&["info"]);
+    assert!(!info.contains("adapter_sdk"), "{info}");
+    p.write(
+        "src/bin/extra.c",
+        "#include <extra/adapter.h>\nint main(void){return ADAPTER_VALUE!=42;}\n",
+    );
+    run(&["run", "--release", "extra"]);
+    let info = run(&["info"]);
+    assert!(info.contains("adapter_sdk"), "{info}");
+    // The compiler already finds this SDK, so -MG returns an absolute
+    // path. The provider still supplies the compile and link requirements.
+    p.write("src/bin/extra.c", "#define CHOICE <extra/adapter.h>\n#include CHOICE\nint main(void){return ADAPTER_VALUE!=42;}\n");
+    let out = command(&p, &["info"])
+        .env("PKG_CONFIG_PATH", p.dir.join("sdk"))
+        .env("CPATH", p.dir.join("sdk/include"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success() && text(&out).contains("adapter_sdk"),
+        "{}",
+        text(&out)
+    );
+    p.write("src/bin/extra.c", "int main(void){}\n");
+    let info = run(&["info"]);
+    assert!(!info.contains("adapter_sdk"), "{info}");
+}
+
+#[test]
+fn git_source_links_stay_inside_the_selected_tree() {
+    use std::os::unix::fs::symlink;
+    let p = Project::temporary("vendor-alias");
+    p.write(
+        "src/bin/app.c",
+        "#include <multi/value.h>\nint main(void){return VALUE!=42;}\n",
+    )
+    .write(
+        "easypp.conf",
+        "[dependencies]\nmulti={git='../repo',tag='v1',files=['include']}\n",
+    )
+    .write("../repo/include/boost/multi/value.h", "#define VALUE 42\n")
+    .write("../repo/private/secret.h", "#error private\n");
+    let repo = p.dir.join("../repo");
+    symlink("boost/multi", repo.join("include/multi")).unwrap();
+    let git = |args: &[&str]| git_in(&repo, args);
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "alias"]);
+    git(&["tag", "v1"]);
+    p.ok(&["run", "--release"]);
+    p.ok(&["run", "--release", "--no-provision"]);
+    let link = repo.join("include/alias");
+    p.write(
+        "easypp.conf",
+        "[dependencies]\nmulti={path='../repo',files=['include']}\n",
+    );
+    for target in [
+        "../private/secret.h",
+        "../../outside",
+        "/absolute",
+        "missing",
+        ".",
+        "alias",
+    ] {
+        symlink(target, &link).unwrap();
+        let err = p.fails(&["deps", "install"]);
+        assert!(err.contains("include/alias"), "{target}: {err}");
+        fs::remove_file(&link).unwrap();
+    }
+    symlink("boost/multi/value.h", &link).unwrap();
+    symlink("../alias", repo.join("include/boost/other.h")).unwrap();
+    p.ok(&["deps", "install"]);
+    p.ok(&["run", "--release", "--no-provision"]);
+    let cached = "src/thirdparty/.easypp/multi/include/multi/value.h";
+    assert!(!p.dir.join(cached).parent().unwrap().is_symlink());
+    p.write("../repo/include/boost/multi/value.h", "#define VALUE 13\n");
+    assert!(
+        p.fails(&["build", "--no-provision"])
+            .contains("out of date")
+    );
+    p.ok(&["deps", "install"]);
+    assert_eq!(
+        fs::read_to_string(p.dir.join(cached)).unwrap(),
+        "#define VALUE 13\n"
+    );
+    // A symlink injected into the cache must never be followed, even if
+    // it resolves to the same bytes as the verified file.
+    p.remove(cached);
+    symlink("../boost/multi/value.h", p.dir.join(cached)).unwrap();
+    assert!(
+        p.fails(&["build", "--no-provision"])
+            .contains("unsupported dependency entry")
+    );
 }

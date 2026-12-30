@@ -59,10 +59,16 @@ own builds may make additional decisions that easypp cannot report.
   sub-folder when only that one holds headers) goes on with
   `-isystem`, so warnings from third-party code don't break the build. A
   third-party folder with `.c`/`.cpp` files (in it or its `src/`) is compiled
-  into a library, in the GNU dialect and without warnings, and linked into
-  whatever includes its headers; files defining `main()` and folders such as
-  `examples/` or `tests/` are left out. The
-  system's default include and library folders are used as usual.
+  into a library in the GNU dialect and linked into targets that include
+  its headers. EasyPP skips programs defining `main()` and nested directories
+  named `test`, `tests`, `example`, `examples`, `benchmark` or `benchmarks`.
+
+  EasyPP follows third-party headers from the code that includes them.
+  For example, including `<boost/multi/array.hpp>` uses the array library
+  alone. A program that also includes `<boost/multi/adaptors/fftw.hpp>`
+  picks up FFTW. Compiled third-party sources still contribute their own
+  dependencies. Project libraries under `src/libs` retain their full public
+  interfaces, including headers that no program in the project uses yet.
 
 ### Flex and Bison
 
@@ -1366,14 +1372,24 @@ solver = { path = "../solver", files = ["include", "src"] }
 * By default easypp copies visible top-level files and the `include/`,
   `src/` and `source/` directories. Set `files` to select top-level files
   and directories explicitly. Easypp also copies the library's top-level
-  `easypp.conf` when present. Selected trees must contain regular files and
-  directories only.
+  `easypp.conf` when present. A relative symlink can point to another
+  selected file or directory. EasyPP copies its contents into the cache
+  as ordinary files. Absolute, missing, circular and out-of-tree links
+  are rejected, as are directory copies containing other directory copies.
 
 Easypp builds these libraries using the usual `src/thirdparty` layout.
 It does not run upstream CMake or resolve nested `FetchContent` declarations.
 `easypp export-cmake` defines them in `cmake/thirdparty/<name>/CMakeLists.txt`
 and leaves the verified copies unchanged.
 Only use sources you trust.
+
+For example, Boost.Multi includes a compatibility link from `include/multi`
+to `include/boost/multi`. Both include paths work with this declaration.
+
+```toml
+[dependencies]
+boost-multi = { git = "https://github.com/correaa/boost-multi.git", tag = "v0.91.1" }
+```
 
 ```sh
 easypp deps install                 # optional, build also prepares sources

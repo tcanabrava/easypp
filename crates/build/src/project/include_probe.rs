@@ -6,7 +6,8 @@ use super::{
     shared_export_symbol,
 };
 use crate::{builder, cache::CompilePaths};
-use easypp_core::source::{Lang, NCCL_HEADER};
+use easypp_core::layout::THIRDPARTY_DIR;
+use easypp_core::source::{Lang, NCCL_HEADER, include_target};
 use easypp_core::{depfile, generated, inactive, options::Options, parallel, process, ui};
 use easypp_deps::system::{SysDep, System};
 use serde::{Deserialize, Serialize};
@@ -95,10 +96,10 @@ impl Discovery<'_> {
     fn inactive_headers(&self) -> BTreeSet<String> {
         let wanted = |header: &str| self.needs_probe(header);
         let mut units = Vec::new();
-        for (entry, files) in &self.inventory {
+        for entry in self.inventory.keys() {
             let rules = self.source_includes(entry);
             let generated = self.generated.include_dir(entry);
-            for path in files {
+            for path in self.scan_roots(entry) {
                 let roots = self.include_roots(generated, rules.for_source(path));
                 units.push(inactive::Unit {
                     path: path.clone(),
@@ -310,11 +311,34 @@ impl Discovery<'_> {
                 }
             }
         }
-        for name in paths
-            .iter()
-            .filter_map(|path| self.owner(path))
-            .filter(|&name| Some(name) != own)
-        {
+        for path in &paths {
+            let Some(name) = self.owner(path) else {
+                continue;
+            };
+            // A macro can be the only route to a vendor adapter. If the
+            // compiler already found its SDK, -MG reports the full path
+            // instead of the include spelling needed for package lookup.
+            if self.library_dirs[name].0.starts_with(THIRDPARTY_DIR) {
+                for token in self.file_includes(path) {
+                    let (header, _) = include_target(&token);
+                    if !token.starts_with('#')
+                        && let Some(dep) = self.system.resolve(header)
+                        && paths.iter().any(|file| {
+                            file.ends_with(header)
+                                && self.owner(file).is_none()
+                                && self.system.supplies(header, file)
+                        })
+                    {
+                        scan.external.insert(header.to_owned());
+                        if own.is_some() {
+                            record(&mut scan.visibility.system, dep, &src, consumer);
+                        }
+                    }
+                }
+            }
+            if Some(name) == own {
+                continue;
+            }
             scan.libs.insert(name.to_owned());
             if own.is_some() {
                 record(
