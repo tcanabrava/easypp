@@ -1351,6 +1351,53 @@ fn restored_timestamps_invalidate_objects_and_library_discovery() {
 }
 
 #[test]
+#[cfg(unix)]
+fn replacing_a_snapshot_header_refreshes_literal_and_macro_dependencies() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (directive, extra) in [("#include", ""), ("#define SELECT", "#include SELECT\n")] {
+        let p = Project::temporary("snapshot-header");
+        p.write(
+            "easypp.conf",
+            "[[compile]]\npath='src/bin/main.c'\nflags=['-Isdk']\n",
+        )
+        .write(
+            "src/bin/main.c",
+            &format!(
+                "#include <live/select.h>\n{extra}#include <stdio.h>\n\
+                 int main(void) {{ printf(\"%d\\n\", value()); }}\n"
+            ),
+        );
+        // Keep the search root and src tree unchanged when switching copies.
+        fs::create_dir_all(p.dir.join("sdk/live")).unwrap();
+        let header = p.dir.join("sdk/live/select.h");
+        for (lib, value) in [("one", 11), ("two", 42)] {
+            p.write(
+                &format!("src/libs/{lib}/api.h"),
+                &format!("int {lib}(void);\n#define value {lib}\n"),
+            )
+            .write(
+                &format!("src/libs/{lib}/api.c"),
+                &format!("int {lib}(void) {{ return {value}; }}\n"),
+            );
+            let stored = p.dir.join(format!("{lib}.h"));
+            fs::write(&stored, format!("{directive} <{lib}/api.h>\n")).unwrap();
+            let file = fs::File::open(&stored).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH).unwrap();
+            file.set_permissions(fs::Permissions::from_mode(0o444))
+                .unwrap();
+        }
+        for (lib, value) in [("one", 11), ("two", 42)] {
+            fs::hard_link(p.dir.join(format!("{lib}.h")), &header).unwrap();
+            let output = p.ok(&["run", "--release"]);
+            assert!(output.contains(&format!("{value}\n")), "{output}");
+            assert!(!p.ok(&["run", "--release"]).contains("Compiling"));
+            fs::remove_file(&header).unwrap();
+        }
+    }
+}
+
+#[test]
 fn touching_a_header_recompiles_only_its_users() {
     let p = Project::temporary("incremental-header");
     p.write(

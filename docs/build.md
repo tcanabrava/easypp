@@ -1173,7 +1173,10 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   Compiler cache entries can be reused after `easypp clean`.
 - **Discovery cache**: `build/easypp.db` (an embedded Turso database) stores the
   compiler's search paths, the parsed pkg-config index, which system library
-  each header maps to, and each source file's `#include` list. Native projects
+  each header maps to, and each source file's `#include` list. On Unix,
+  include and module scans check file identity as well as time and size.
+  Replacing a read-only snapshot header with another of the same size and
+  timestamp refreshes the selected libraries. Native projects
   can reuse host discovery through the user cache directory
   (`$XDG_CACHE_HOME/easypp/toolchains` when set). Cross-target settings, Conan
   metadata, and explicit compiler flags use project-local discovery.

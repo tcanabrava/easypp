@@ -8,14 +8,13 @@ The [original checklist](#work-in-priority-order) is complete. Resume at
 
 ## Phase two. Structural simplification
 
-**Resume here — 6, cache infrastructure.** Trace [`IncludeIndex::includes`
-and `Cache::system`](../crates/build/src/cache.rs) through
-[project discovery](../crates/build/src/project.rs). Start with the
-[intermediate symlink and forced header tests](../tests/cli/incremental.rs).
-Change an include to a different name of the same length, then redirect a
-parent symlink to an older tree. Compare the selected libraries, program
-output and recompiled objects on warm, `--no-cache` and clean builds.
-Record which input invalidates each decision.
+**Resume here — 7, installation.** Trace [destination selection and
+staging](../crates/packaging/src/install.rs) through [`transact`, `publish`
+and `recover`](../crates/packaging/src/install/transaction.rs). Start with
+the [header-only upgrade and uninstall test](../tests/cli/install.rs).
+Use a temporary prefix, replace one header and remove another during an
+upgrade. Compare the files and ownership manifest after an interruption,
+a retry and uninstall. Verify that unrelated files and local edits survive.
 
 The baseline at `13dafe2` has 40,175 production Rust lines, 5,999 embedded test
 lines and 52,769 physical lines under `src/` and `crates/`. Exclude the
@@ -283,7 +282,7 @@ for item 2 still apply. Production Rust grew from 44,034 to 44,048 lines.
 Embedded tests stayed at 6,570 and physical lines in scope grew from
 57,829 to 57,847.
 
-**5 · HIGH · CLI orchestration** (after `da5c56a`, closes item 5).
+**5 · HIGH · CLI orchestration** (`e2667b8`, closes item 5).
 During an interrupted source dependency update, `info` and `options NAME`
 could restore old copies and remove the journal. Both now use the same
 [inspection mode](../crates/provision/src/dependency/sources.rs) as
@@ -327,6 +326,65 @@ Formatting, release Clippy, the beginner walkthrough, stable native host
 tests, installed student and Conan smoke checks and the Boost.Multi and
 INQ CPU examples passed. The optional tool and platform gaps listed for
 item 2 still apply. Cluster and GPU runs remain pending.
+
+**6 · HIGH · Stale include scans** (after `e2667b8`, closes item 6).
+Replacing a read-only hard-linked header with a different file of the same
+size and timestamp made a warm build link the wrong library. The compiler
+needed `two` but discovery still selected `one`. The linker failed.
+Bypassing the cache or cleaning the build selected `two` and printed 42.
+Both literal and macro-expanded includes reproduced the failure.
+
+[`input_time`](../crates/core/src/process.rs) deliberately ignores Unix
+change time for these files because adding links to a shared snapshot
+changes it. The [include index](../crates/build/src/cache.rs) and
+[compiler probes](../crates/build/src/project/include_probe.rs) now use
+the same file stamp as [module scans](../crates/build/src/modules/cache.rs).
+It includes device and inode on Unix, with the existing GPFS device
+normalization. A scan still checks preprocessing conditions. Compiler
+probes also check resolved paths, command arguments, toolchain, environment
+and search paths.
+
+The source table now stores a path and one checksummed scan containing
+its stamp. Opening schema 26 with the new binary refreshes discovery
+records once. The upgrade test verifies that the CUDA setting survives.
+A separate upgrade from `e2667b8` preserved `default` for `local` and
+`sm_90` for `lab`, including when queried with `--no-cache`.
+
+The [regression](../tests/cli/incremental.rs) failed before the fix and
+passed afterward. Independent Linux fixtures exercised a same-length edit
+with restored modification time, a parent symlink redirect to an older
+tree and a hard-link replacement. Each used literal and macro includes
+with warm, `--no-cache` and clean builds. Those 18 runs and two upgrades
+from the previous binary selected `two`, compiled the program and the
+new library, printed 42 and compiled nothing on the next run.
+
+[`Cache::system`](../crates/build/src/cache.rs) separately validates the
+[system fingerprint](../crates/deps/src/system/discovery.rs) before reusing
+header and package answers. It covers compiler and tool identities, flags,
+search directories and package metadata. Redirecting a parent directory
+of `PKG_CONFIG_LIBDIR` refreshed the snapshot. Warm, `--no-cache` and
+clean builds all picked up the changed definition and printed 42.
+
+The first full run caught an extra module scan on an unchanged build.
+[Module inputs](../crates/build/src/modules.rs) include parent directories.
+The regular-file check now stays in the macro probe. The
+[module regression](../tests/cli/modules.rs) passed on the corrected code
+in debug and release builds.
+
+Production Rust fell from 44,054 to 44,048 lines. Embedded tests grew from
+6,570 to 6,573 and physical lines in scope grew from 57,853 to 57,854.
+On a synthetic project with 1,000 headers, the database and write-ahead
+log together grew from 1,046,488 to 1,174,208 bytes after initial
+discovery. Median warm `info --release --verbose` time was 27.71 ms
+before and 28.35 ms after over 30 alternating runs per binary. The
+timings overlapped and other tests were running on the same host.
+
+The final Linux release workspace run including ignored tests reported
+747 passes and zero failures (246 unit, 494 CLI and seven native host
+tests). Formatting, release Clippy, the beginner walkthrough, stable native
+host tests, both installed smoke checks and the Boost.Multi and INQ CPU
+examples passed. The optional tool and platform gaps listed for item 2
+still apply. Cluster and GPU execution remain unverified.
 
 ## Scope
 

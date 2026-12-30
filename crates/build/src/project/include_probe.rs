@@ -5,7 +5,10 @@ use super::{
     includes::{Scan, record},
     shared_export_symbol,
 };
-use crate::{builder, cache::CompilePaths};
+use crate::{
+    builder,
+    cache::{CompilePaths, Stamp},
+};
 use easypp_core::layout::THIRDPARTY_DIR;
 use easypp_core::source::{Lang, NCCL_HEADER, include_target};
 use easypp_core::{depfile, generated, inactive, options::Options, parallel, process, ui};
@@ -409,7 +412,7 @@ impl Discovery<'_> {
                     .or_insert_with_key(|path| Input::read(path));
                 if let Some(input) = input {
                     headers[index].insert(input.resolved.clone());
-                    complete &= input.modified <= start;
+                    complete &= input.stamp.modified <= start;
                     observed.push(input.clone());
                 } else {
                     headers[index].insert(path);
@@ -481,8 +484,7 @@ fn dependencies_for_source(opts: &Options, src: &Path, args: &[String]) -> Vec<P
 struct Input {
     path: PathBuf,
     resolved: PathBuf,
-    modified: SystemTime,
-    size: u64,
+    stamp: Stamp,
 }
 
 impl Input {
@@ -494,9 +496,8 @@ impl Input {
         }
         Some(Self {
             path: path.to_path_buf(),
+            stamp: Stamp::from_metadata(&resolved, &metadata)?,
             resolved,
-            modified: process::input_time(&metadata).ok()?,
-            size: metadata.len(),
         })
     }
 }

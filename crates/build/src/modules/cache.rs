@@ -1,38 +1,13 @@
 //! Cached source declarations and compiler-scanned module dependencies.
 
 use super::{Unit, parse};
-use easypp_core::{cond::Known, generated, options::Options, process};
+use crate::cache::Stamp;
+use easypp_core::{cond::Known, generated, options::Options};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-
-#[derive(Deserialize, Eq, Hash, PartialEq, Serialize)]
-struct Stamp {
-    modified: SystemTime,
-    size: u64,
-    #[cfg(unix)]
-    identity: (u64, u64),
-}
-
-impl Stamp {
-    fn read(path: &Path) -> Option<Self> {
-        let metadata = path.metadata().ok()?;
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Some(Self {
-            modified: process::input_time(&metadata).ok()?,
-            size: metadata.len(),
-            #[cfg(unix)]
-            identity: (
-                generated::cache_device(path, metadata.dev()),
-                metadata.ino(),
-            ),
-        })
-    }
-}
 
 fn write(path: &Path, value: &impl Serialize) {
     if let Ok(contents) = generated::encode_cache(path, value) {

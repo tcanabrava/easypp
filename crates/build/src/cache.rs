@@ -9,7 +9,7 @@
 //! - which system library each header maps to, and each package's flags:
 //!   dropped together with the snapshot;
 //! - the `#include` list of every project file: reused while the file's
-//!   input time and size are unchanged.
+//!   stamp and preprocessing conditions are unchanged.
 //!
 //! The first build of a project pays for detection and for writing the
 //! database; later builds read it back in one pass. The cache is an
@@ -294,8 +294,42 @@ fn db_err(e: turso::Error) -> String {
     e.to_string()
 }
 
+// Read-only snapshot files can share a timestamp and size. Include the
+// selected file identity in lexical, macro and module scans alike.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct Stamp {
+    pub(crate) modified: SystemTime,
+    size: u64,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl Stamp {
+    // Module scans also track the parent directories of reported headers.
+    pub(crate) fn read(path: &Path) -> Option<Self> {
+        Self::from_metadata(path, &path.metadata().ok()?)
+    }
+
+    pub(crate) fn from_metadata(path: &Path, metadata: &fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(not(unix))]
+        let _ = path;
+        Some(Self {
+            modified: easypp_core::process::input_time(metadata).ok()?,
+            size: metadata.len(),
+            #[cfg(unix)]
+            identity: (
+                generated::cache_device(path, metadata.dev()),
+                metadata.ino(),
+            ),
+        })
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct SourceScan {
+    stamp: Stamp,
     known: Known,
     includes: Vec<String>,
     // A presence test affects freshness but does not introduce a dependency
@@ -306,7 +340,7 @@ struct SourceScan {
 /// `#include` lists of project files, keyed by canonical path.
 #[derive(Default)]
 pub struct IncludeIndex {
-    entries: HashMap<PathBuf, (i64, i64, SourceScan)>,
+    entries: HashMap<PathBuf, SourceScan>,
     changed: HashSet<PathBuf>,
     seen: HashSet<PathBuf>,
 }
@@ -356,9 +390,7 @@ fn is_form(path: &Path) -> bool {
 
 impl IncludeIndex {
     pub(crate) fn presence_tests(&self, path: &Path) -> &[String] {
-        self.entries
-            .get(path)
-            .map_or(&[], |(_, _, scan)| &scan.presence)
+        self.entries.get(path).map_or(&[], |scan| &scan.presence)
     }
 
     /// Depfiles already track included files, so watch their nested directories
@@ -370,7 +402,7 @@ impl IncludeIndex {
     ) -> HashMap<PathBuf, Vec<(PathBuf, bool)>> {
         let mut paths = HashMap::new();
         for key in &self.seen {
-            let Some((_, _, scan)) = self.entries.get(key) else {
+            let Some(scan) = self.entries.get(key) else {
                 continue;
             };
             let mut watched = Vec::new();
@@ -401,19 +433,13 @@ impl IncludeIndex {
     /// The includes of `path`, from the index if the file is unchanged.
     pub fn includes(&mut self, path: &Path, known: &Known) -> Vec<String> {
         let key = path.to_path_buf();
-        let Ok(meta) = fs::metadata(path) else {
+        let Some(stamp) = Stamp::read(path) else {
             return Vec::new();
         };
-        let mtime = easypp_core::process::input_time(&meta)
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos() as i64);
-        let size = meta.len() as i64;
         self.seen.insert(key.clone());
 
-        if let Some((m, s, scan)) = self.entries.get(&key)
-            && *m == mtime
-            && *s == size
+        if let Some(scan) = self.entries.get(&key)
+            && scan.stamp == stamp
             && scan.known == *known
         {
             return scan.includes.clone();
@@ -430,11 +456,12 @@ impl IncludeIndex {
         };
         let includes = easypp_core::source::include_tokens(&text, known);
         let scan = SourceScan {
+            stamp,
             known: known.clone(),
             includes: includes.clone(),
             presence: easypp_core::source::include_presence_tests(&text),
         };
-        self.entries.insert(key.clone(), (mtime, size, scan));
+        self.entries.insert(key.clone(), scan);
         self.changed.insert(key);
         includes
     }
@@ -569,7 +596,7 @@ impl Cache {
     #[cfg(unix)]
     fn load(&mut self) -> Result<(), String> {
         // Bump when the tables or the saved source-scan results change.
-        const SCHEMA_VERSION: &str = "26"; // Options in the source scans.
+        const SCHEMA_VERSION: &str = "27"; // File stamps in the source scans.
 
         self.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
         if self.meta("schema")?.as_deref() != Some(SCHEMA_VERSION) {
@@ -582,8 +609,7 @@ impl Cache {
                  DROP TABLE IF EXISTS headers;
                  DROP TABLE IF EXISTS pkg_flags;
                  DROP TABLE IF EXISTS sources;
-                 CREATE TABLE sources (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL,
-                     size INTEGER NOT NULL, includes TEXT NOT NULL);
+                 CREATE TABLE sources (path TEXT PRIMARY KEY, includes TEXT NOT NULL);
                  DELETE FROM meta WHERE key IN ('snapshot', 'answers');
                  INSERT OR REPLACE INTO meta VALUES ('schema', '{SCHEMA_VERSION}');
                  COMMIT;"
@@ -606,17 +632,14 @@ impl Cache {
         block_on(async {
             let mut rows = self
                 .conn
-                .query("SELECT path, mtime, size, includes FROM sources", ())
+                .query("SELECT path, includes FROM sources", ())
                 .await?;
             while let Some(row) = rows.next().await? {
                 let key: String = row.get(0)?;
-                let modified: i64 = row.get(1)?;
-                let size: i64 = row.get(2)?;
                 if let Some(path) = decode_path(&key)
-                    && let Some(includes) =
-                        generated::decode_cache((&key, modified, size), &row.get::<String>(3)?)
+                    && let Some(scan) = generated::decode_cache(&key, &row.get::<String>(1)?)
                 {
-                    self.index.entries.insert(path, (modified, size, includes));
+                    self.index.entries.insert(path, scan);
                 }
             }
             Ok(())
@@ -700,13 +723,12 @@ impl Cache {
                 tx.execute(SAVE_META, ["answers", &json]).await?;
             }
             let mut upsert = tx
-                .prepare("INSERT OR REPLACE INTO sources VALUES (?1, ?2, ?3, ?4)")
+                .prepare("INSERT OR REPLACE INTO sources VALUES (?1, ?2)")
                 .await?;
             for path in &index.changed {
-                let (mtime, size, includes) = &index.entries[path];
                 let key = encode_path(path);
-                let record = generated::encode_cache((&key, mtime, size), includes)?;
-                upsert.execute((key, *mtime, *size, record)).await?;
+                let record = generated::encode_cache(&key, &index.entries[path])?;
+                upsert.execute((key, record)).await?;
             }
             let mut delete = tx.prepare("DELETE FROM sources WHERE path = ?1").await?;
             for path in removed {
@@ -988,7 +1010,10 @@ mod tests {
             let cache = Cache::open(dir.path()).unwrap();
             cache
                 .exec(
-                    "UPDATE meta SET value = '5' WHERE key = 'schema';
+                    "UPDATE meta SET value = '26' WHERE key = 'schema';
+                     DROP TABLE sources;
+                     CREATE TABLE sources (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL,
+                         size INTEGER NOT NULL, includes TEXT NOT NULL);
                      INSERT INTO sources VALUES ('src/probe.cpp', 1, 1, 'mpi.h');",
                 )
                 .unwrap();
