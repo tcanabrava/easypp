@@ -271,6 +271,77 @@ else:
 }
 
 #[test]
+fn generated_c_implementation_keeps_its_flags_and_private_links_in_both_backends() {
+    if !["python3", "cmake", "ninja"].into_iter().all(have) {
+        return;
+    }
+    for linkage in ["static", "shared"] {
+        let p = Project::temporary("generated-implementation");
+        p.write(
+            "easypp.conf",
+            "[[compile]]\npath = 'src/libs/value/generated.c'\nflags = ['-DOFFSET=2']\n",
+        )
+        .write("data/generated.in", "40")
+        .write("src/libs/helper/helper.h", "int helper(void);\n")
+        .write("src/libs/helper/helper.c", "int helper(void) { return 0; }\n")
+        .write("src/libs/value/value.h", "int value(void);\n")
+        .write(
+            "src/bin/demo.c",
+            "#include <value/value.h>\n#include <stdio.h>\n#ifdef OFFSET\n#error leaked flag\n#endif\nint main(void) { printf(\"%d\\n\", value()); }\n",
+        )
+        .write(
+            "easypp/generate.py",
+            r##"from easypp import generate
+
+@generate("data/*.in", "{stem}.c", component="src/libs/value")
+def make_value(source, output):
+    output.write_text('#include <helper/helper.h>\n'
+                      'const char data[] = "' + 'x' * 5000 + '";\n'
+                      'int value(void) { return helper() + OFFSET + ' + source.read_text() + '; }\n')
+"##,
+        );
+        let run = || p.ok(&["run", "-r", "--linkage", linkage, "demo"]);
+        let info = p.ok(&["info"]);
+        assert!(!info.contains("apply to nothing"), "{info}");
+        let native = run();
+        assert!(native.lines().any(|line| line == "42"), "{native}");
+        p.ok(&["export-cmake", "-r", "--linkage", linkage]);
+        run_cmake(
+            &p,
+            &[
+                "-S",
+                ".",
+                "-B",
+                "out",
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+            ],
+        );
+        let build = || run_cmake(&p, &["--build", "out", "--target", "demo"]);
+        let exported = || {
+            let result = Command::new(p.dir.join("out/demo")).output().unwrap();
+            assert!(result.status.success(), "{}", text(&result));
+            result.stdout
+        };
+        build();
+        assert_eq!(exported(), b"42\n");
+        let library = fs::read_to_string(p.dir.join("src/libs/value/CMakeLists.txt")).unwrap();
+        assert!(
+            library.contains("target_link_libraries(value PRIVATE helper)"),
+            "{library}"
+        );
+        assert!(!native.contains("apply to nothing"), "{native}");
+        p.write("data/generated.in", "50");
+        let changed = run();
+        assert!(changed.lines().any(|line| line == "52"), "{changed}");
+        build();
+        assert_eq!(exported(), b"52\n");
+        assert!(!build().contains("generate.py"));
+    }
+}
+
+#[test]
 fn cmake_exports_project_generator_jobs_and_installs_generated_headers() {
     if !have("python3") || !have("cmake") || !have("ninja") {
         return;

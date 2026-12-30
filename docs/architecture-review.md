@@ -8,13 +8,13 @@ The [original checklist](#work-in-priority-order) is complete. Resume at
 
 ## Phase two. Structural simplification
 
-**Resume here — 4, CMake export.** Start with the [scoped compile rule
-fixture](../tests/cli/editor_tools.rs) and [project generators](../tests/cli/generators.rs).
-Compare the sources and flags in the [native plan](../crates/build/src/builder/plan.rs)
-with [`component_sources` and `rule_options`](../crates/packaging/src/export.rs).
-Check a library with a generated source and a private dependency. Compare
-native and exported compile commands and consumer link lines for static
-and shared builds, then change the generator input and rebuild.
+**Resume here — 5, CLI orchestration.** Trace [`run` and `run_action`](../src/main.rs)
+for `info`, `info --check`, `info --explain`, `options` and `test --list`.
+Start with the [test preview](../tests/cli/build_selection.rs) and
+[missing dependency checks](../tests/cli/doctor.rs). Invoke each from a
+subdirectory with a named environment, a generator and an uninstalled
+dependency. Compare environment selection, locks, generator planning,
+provisioning and files written. Record which side effects are intentional.
 
 The baseline at `13dafe2` has 40,175 production Rust lines, 5,999 embedded test
 lines and 52,769 physical lines under `src/` and `crates/`. Exclude the
@@ -176,7 +176,7 @@ integration suite and native Windows and macOS checks were not run.
 Production Rust grew by 47 lines to 40,283. Embedded tests grew by 43 to
 6,042 and physical lines in scope grew by 103 to 52,945.
 
-**2 · MEDIUM · Selective cleanup** (after `cb5a2a8`, closes item 2).
+**2 · MEDIUM · Selective cleanup** (`6a340a7`, closes item 2).
 [`BuildPlan::new`](../crates/build/src/builder/plan.rs) describes the
 discovered components. [`build_targets`](../crates/build/src/builder.rs)
 can schedule fewer libraries. In a two-program check, a named static run
@@ -212,7 +212,7 @@ The Boost.Multi beam profile and INQ hydrogen examples passed separately
 on CPU. Cluster, GPU and native Windows and macOS runs remain unverified
 for this change.
 
-**3 · HIGH · System dependencies** (after item 2, closes item 3).
+**3 · HIGH · System dependencies** (`d183eee`, closes item 3).
 In a two-provider Linux fixture, `info --explain`, the header, library
 search order and runtime result agreed. The automatic choice was version 2
 and an exact pin selected version 1. Removing the pinned package's `.pc`
@@ -246,6 +246,41 @@ Formatting, release Clippy, the beginner walkthrough, stable native host
 tests, installed student and Conan checks and both additional HPC examples
 on CPU passed. The optional tool and platform gaps listed for item 2 still
 apply. Cluster and GPU validation remain pending.
+
+**4 · HIGH · Generated C implementations** (after `d183eee`, closes item 4).
+A [library fixture](../tests/cli/generators.rs) embedded a 5,000-character
+string in a generated C file. The native build accepted it. The CMake
+build failed on the compiler's 4,095-character portability warning.
+[`component_sources`](../crates/packaging/src/export.rs) now applies the
+same [generated C flags](../crates/build/src/builder/compile.rs) before
+the user's source options. Both builds applied a scoped definition only to
+the generated source. [Compile rule diagnostics](../crates/build/src/project.rs)
+now recognize the path of a generated source under its component.
+
+Previously any project generator made every dependency of its library
+public. When a hook writes only implementation sources, discovery can use
+the same include origins as for handwritten code. A second fixture with a
+generated public header retained the conservative interface. In the first
+fixture both static consumers linked the helper archive. Both shared
+consumers linked only the public library, which linked the helper itself.
+Independent consumers of both CMake installations ran successfully.
+
+Changing the generator input changed the result from 42 to 52 under both
+linkages in both backends. Ninja reported no work on the next build.
+The native build used `-O2` and the CMake Release configuration used
+`-O3` on this host. CMake controls its own optimization level and writes
+its generated files in its own build directory.
+
+The regression failed before the fix and passed afterward. Re-enabling
+the long-string warning in the source rule made both builds reject the
+same input. On Linux the release workspace run including ignored tests
+reported 746 passes and zero failures (246 unit, 493 CLI and seven native
+host tests). Formatting, release Clippy, the beginner walkthrough, stable
+native host tests, installed student and Conan checks and the Boost.Multi
+and INQ CPU examples passed. The optional tool and platform gaps listed
+for item 2 still apply. Production Rust grew from 44,034 to 44,048 lines.
+Embedded tests stayed at 6,570 and physical lines in scope grew from
+57,829 to 57,847.
 
 ## Scope
 

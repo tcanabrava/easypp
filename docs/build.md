@@ -338,6 +338,8 @@ asks the compiler to preprocess it as a consumer. This catches dependencies
 on omitted headers while allowing an implementation-only include guarded by
 `#ifdef render_EXPORTS`. An implementation-only macro does not change the
 scope of unrelated dependencies. Vendored libraries keep their layout.
+If `easypp/generate.py` produces only implementation sources for a library,
+their dependencies follow the same visibility rules as handwritten sources.
 Generated interfaces and headers that cannot be probed independently can
 still require conservative propagation.
 
@@ -559,6 +561,8 @@ their targets from these files. It never runs CMake for this.
   are defined together in `src/bin` and `src/tests`, respectively. The export
   preserves link and include paths, warning flags, and CTest settings, and
   puts shared sanitizer logic in `cmake/EasyppSanitizers.cmake` when needed.
+  Both builds allow long string literals in generated C files, for example
+  when a generator embeds a data file. This exception is local to generated C.
   CMake requires distinct target names and reserves names such as `test` and
   `install`. When a name clashes, a test's target ends in `_test`, a program's in
   `_program` and a library's in `_lib`. CTest and the installed files keep the

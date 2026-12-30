@@ -119,11 +119,14 @@ impl Generated {
         rules: &'a [CompileRule],
         source: &Path,
     ) -> impl Iterator<Item = &'a String> + use<'a> {
-        let path = self.components.iter().find_map(|(component, part)| {
-            let path = source.strip_prefix(&part.directory).ok()?;
-            Some(component.join(path))
-        });
-        project_config::compile_options(rules, path.as_deref().unwrap_or(source))
+        project_config::compile_options(rules, component_source(source))
+    }
+
+    pub(crate) fn matches_path(&self, path: &Path) -> bool {
+        self.components
+            .values()
+            .flat_map(|part| &part.files)
+            .any(|file| component_source(file).starts_with(path))
     }
 
     /// The files of each component, unless the project has a generator that

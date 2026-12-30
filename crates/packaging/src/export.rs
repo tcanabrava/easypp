@@ -209,13 +209,15 @@ impl Host for CMake<'_> {
     }
 }
 
+fn generator_output<'a>(project: &Project, path: &'a Path) -> Option<&'a Path> {
+    path.strip_prefix(&project.root)
+        .unwrap_or(path)
+        .strip_prefix(&project.generator_export()?.root)
+        .ok()
+}
+
 fn build_source_body(project: &Project, path: &Path) -> String {
-    if let Some(relative) = project.generator_export().and_then(|generator| {
-        path.strip_prefix(&project.root)
-            .unwrap_or(path)
-            .strip_prefix(&generator.root)
-            .ok()
-    }) {
+    if let Some(relative) = generator_output(project, path) {
         generated_path(relative)
     } else {
         project_path_body(path)
@@ -1024,6 +1026,9 @@ fn component_sources(
     let inputs = &build.codegen;
     for src in &build.sources {
         let path = source_path(project, dir, src);
+        if generator_output(project, src).is_some() {
+            source_options(w, &path, cmake_arguments(builder::generated_c_flags(src)));
+        }
         source_options(w, &path, cmake_arguments(rule_options(project, src)));
         if build.cuda_sources.contains(src) && Lang::of(src) == Some(Lang::Cpp) {
             let _ = writeln!(w, "set_property(SOURCE {path} PROPERTY LANGUAGE CUDA)");

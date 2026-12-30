@@ -22,8 +22,8 @@ use crate::{
 };
 use easypp_core::{
     layout::{
-        BIN_DIR, ExecutableSelection, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, NameFilter, TESTS_DIR,
-        THIRDPARTY_DIR, sorted_entries,
+        BIN_DIR, ExecutableSelection, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, NameFilter, PROJECT_DIRS,
+        TESTS_DIR, THIRDPARTY_DIR, sorted_entries,
     },
     options::Options,
     project_config,
@@ -541,8 +541,19 @@ fn discover(
     // Libraries.
     let mut configuration =
         project_config::read_with_libraries(root, selection.userspace.is_some())?;
+    let components = generated.components(root)?;
     if !exports {
         for path in project_config::unmatched_paths(&configuration.compile, root) {
+            // Inspection skips the hook, and selective builds only have the
+            // generated files of the components they discovered.
+            let source = Path::new(path);
+            if generated.matches_path(source)
+                || ((components.is_none() || !selection.includes(root, opts, source))
+                    && PROJECT_DIRS.iter().any(|dir| source.starts_with(dir))
+                    && has_generator(root)?)
+            {
+                continue;
+            }
             ui::warn(&format!(
                 "easypp.conf: the [[compile]] flags for {path} apply to nothing, because it does not exist"
             ));
@@ -552,12 +563,8 @@ fn discover(
             .chain(project_config::joined_flags(&configuration.compile))
             .for_each(|advice| ui::warn(&advice));
     }
-    let skipped = configuration.apply_options(
-        root,
-        opts,
-        selection.userspace.as_ref(),
-        generated.components(root)?,
-    )?;
+    let skipped =
+        configuration.apply_options(root, opts, selection.userspace.as_ref(), components)?;
     if !exports {
         for off in opts.switched_off() {
             let path = off.pattern();
@@ -701,7 +708,10 @@ fn discover(
         lib.visibility.conservative |= lib.third_party
             || lib.build.sources.is_empty()
             || !lib.build.codegen.is_empty()
-            || !generated.files(&lib.dir).is_empty();
+            || generated
+                .files(&lib.dir)
+                .iter()
+                .any(|file| Lang::of(file).is_none() || modules.provides(file));
         let mut direct = BTreeSet::new();
         for (header, dep) in &lib.build.header_libraries {
             let Some(dep) = dep else { continue };
