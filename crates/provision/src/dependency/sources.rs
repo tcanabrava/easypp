@@ -505,6 +505,7 @@ pub fn prepare(
 pub fn records(root: &Path) -> Result<BTreeMap<String, Record>, String> {
     project_config::read_with_libraries(root, true)?
         .dependencies
+        .sources
         .into_keys()
         .map(|name| {
             let record = read_record(&root.join(MANAGED_SOURCES).join(&name))

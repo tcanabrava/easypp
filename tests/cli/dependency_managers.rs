@@ -369,7 +369,7 @@ cd "$PROJECT"
 tools/make-package "$prefix" "$prefix/lib"
 "#,
     );
-    p.write("easypp.conf", "pkg_config_prefix = 'local'\n[environment.lab.lmod]\nmodules = ['mpi/1']\n[environment.lab.packages]\nvcpkg = ['probe']\n")
+    p.write("easypp.conf", "pkg_config_prefix = 'local'\n[environment.lab.lmod]\nmodules = ['mpi/1']\n[environment.lab.dependencies]\nvcpkg = ['probe']\n")
         .write("src/bin/check.c", "#include <not_generated.h>\n")
         .write("local/lib/pkgconfig/local.pc", "Name: fixture\nDescription: fixture\nVersion: 1\n");
     let invoke = |extra: &[&str]| {
@@ -452,7 +452,7 @@ else
 fi
 "#,
     );
-    p.write("easypp.conf", "[environment.lab.lmod]\nmodules = ['compiler/1']\n[environment.lab.packages]\nvcpkg = ['probe']\n");
+    p.write("easypp.conf", "[environment.lab.lmod]\nmodules = ['compiler/1']\n[environment.lab.dependencies]\nvcpkg = ['probe']\n");
     let run = |extra: &[&str]| {
         command(&p, &["run", "--release", "--environment", "lab"])
             .args(extra)
@@ -483,7 +483,7 @@ fn vcpkg_switches_between_inherited_and_inline_packages_offline() {
     p.write("src/bin/check.c", "int main(void) { return 0; }\n")
         .write("vcpkg.json", r#"{"dependencies":["fmt"]}"#);
     let inherited = "[environment.lab]\n";
-    let inline = "[environment.lab.packages]\nvcpkg = ['zlib']\n";
+    let inline = "[environment.lab.dependencies]\nvcpkg = ['zlib']\n";
     for config in [inherited, inline] {
         p.write("easypp.conf", config);
         assert_ok(&p, &["deps", "install", "--environment", "lab"]);
@@ -1320,16 +1320,13 @@ fn inline_packages_merge_reachable_libraries_and_check_freshness_offline() {
         ),
     ] {
         let p = Project::temporary(provider);
-        let config = format!("[packages]\n{provider} = ['{first}']\n");
+        let config = format!("[dependencies]\n{provider} = ['{first}']\n");
         p.write("src/bin/main.c", "int main(void) { return 0; }\n")
-            .write(
-                "easypp.conf",
-                &format!("{config}[dependencies]\nlib={{path='../lib'}}\n"),
-            )
+            .write("easypp.conf", &format!("{config}lib={{path='../lib'}}\n"))
             .write("../lib/include/empty.h", "")
             .write(
                 "../lib/easypp.conf",
-                &format!("[packages]\n{provider}=['{second}', '{first}']\n"),
+                &format!("[dependencies]\n{provider}=['{second}', '{first}']\n"),
             );
         fixture(&p, provider, script);
         p.remove("src/bin/check.c");
@@ -1369,7 +1366,7 @@ fn conan_option_cannot_replace_another_providers_manifest() {
     let p = Project::temporary("deps-provider-flag");
     let manifest = "build/deps/spack.yaml";
     p.write("src/bin/main.c", "int main() {}\n")
-        .write("easypp.conf", "[packages]\nspack = ['fmt']\n")
+        .write("easypp.conf", "[dependencies]\nspack = ['fmt']\n")
         .write(manifest, "previous environment");
     let error = p.fails(&["deps", "install", "--build-missing"]);
     assert!(
@@ -1389,7 +1386,7 @@ fn deps_add_preserves_project_settings_and_only_publishes_successful_edits() {
     let settings = "# keep this\nversion = '1.0'\n";
     p.write(
         "easypp.conf",
-        &format!("{settings}[packages]\nspack = ['zlib@1.2'] # compression\n"),
+        &format!("{settings}[dependencies]\nspack = ['zlib@1.2'] # compression\n"),
     );
     assert_ok(&p, &["deps", "add", "--spack", "zlib@1.3", "hdf5+mpi"]);
     let read = || fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
@@ -1421,15 +1418,84 @@ fn package_declarations_reject_conflicts_before_installation() {
         ("vcpkg=['fmt']\nspack=['zlib']", "one package provider"),
         ("conan=['bad']", "invalid Conan"),
         ("vcpkg=['--triplet=bad']", "invalid vcpkg"),
+        ("fmt=['11']", "fmt is not a package manager"),
+        ("none=['fmt']", "none is not a package manager"),
+        ("conan='fmt/11'", "such as conan = [\"fmt/11.0.2\"]"),
+        ("lib={path='../lib', tags='v1'}", "unknown field `tags`"),
     ] {
-        p.write("easypp.conf", &format!("[packages]\n{entry}"));
+        p.write("easypp.conf", &format!("[dependencies]\n{entry}"));
         let err = p.fails(&["deps", "install"]);
         assert!(err.contains(expected), "{err}");
     }
-    p.write("easypp.conf", "[packages]\nconan=['fmt/11']")
+    p.write("easypp.conf", "[dependencies]\nconan=['fmt/11']")
         .write("conanfile.txt", "[requires]\nfmt/10\n");
     assert!(p.fails(&["build"]).contains("use either conanfile.txt"));
     assert!(!p.exists("build/deps"));
+}
+
+#[test]
+fn package_lists_under_the_old_name_are_rejected() {
+    let p = Project::temporary("moved-packages");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n");
+    let moved = "Package lists belong in `dependencies`";
+    let tables = [
+        "[packages]\nconan=['fmt/11']\n",
+        "[environment.lab.packages]\nconan=['fmt/11']\n",
+        "[target.\"x86_64-w64-mingw32.static\".packages]\nmxe=['zlib']\n",
+    ];
+    for table in tables {
+        p.write("easypp.conf", table);
+        let error = p.fails(&["build"]);
+        assert_eq!(error.matches(moved).count(), 1, "{table}\n{error}");
+    }
+    // A library must not lose its requirements silently either.
+    p.write("easypp.conf", "[dependencies]\nlib={path='../lib'}\n")
+        .write("../lib/include/lib.h", "");
+    for table in tables {
+        p.write("../lib/easypp.conf", table);
+        let error = p.fails(&["build"]);
+        assert_eq!(error.matches(moved).count(), 1, "{table}\n{error}");
+    }
+}
+
+#[test]
+fn environments_and_targets_only_take_package_lists() {
+    let p = Project::temporary("scoped-sources");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n");
+    for scope in ["environment.lab", "target.aarch64-linux-gnu"] {
+        let config = format!("[{scope}.dependencies]\nlib={{path='../lib'}}\n");
+        p.write("easypp.conf", &config);
+        let error = p.fails(&["build"]);
+        let expected = "Declare lib in the main [dependencies]";
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn deps_add_shares_the_table_with_source_libraries() {
+    let p = Project::temporary("shared-table");
+    fixture(&p, "spack", "#!/bin/sh\nmkdir -p .spack-env/view\n");
+    p.write("../lib/include/lib.h", "");
+    let read = || fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
+    for sources in [
+        "[dependencies]\nlib = { path = '../lib' } # local\n",
+        "[dependencies.lib]\npath = '../lib' # local\n",
+    ] {
+        p.write("easypp.conf", sources);
+        assert_ok(&p, &["deps", "add", "--spack", "zlib"]);
+        let edited = read();
+        assert!(edited.contains("spack = [\"zlib\"]"), "{edited}");
+        assert!(edited.contains("'../lib'") && edited.contains("# local"));
+        assert_ok(&p, &["deps", "install"]);
+    }
+    let named = "[dependencies]\nspack = { path = '../lib' }\n";
+    p.write("easypp.conf", named);
+    let error = p.fails(&["deps", "add", "--spack", "zlib"]);
+    assert!(
+        error.contains("declares a source library named spack"),
+        "{error}"
+    );
+    assert_eq!(read(), named);
 }
 
 #[test]
@@ -1441,7 +1507,9 @@ fn mxe_uses_qualified_recipes_and_target_tools_without_host_packages() {
     let p = Project::temporary("mxe");
     let triple = "x86_64-w64-mingw32.static";
     let config = |spec: &str| {
-        format!("[packages]\nconan=['native/1']\n[target.\"{triple}\".packages]\nmxe=['{spec}']\n")
+        format!(
+            "[dependencies]\nconan=['native/1']\n[target.\"{triple}\".dependencies]\nmxe=['{spec}']\n"
+        )
     };
     let run = |args: &[&str]| {
         command(&p, args)
@@ -1477,12 +1545,13 @@ esac"#,
         p.write(&path, &format!("#!/bin/sh\n{body}\n"));
         fs::set_permissions(p.dir.join(path), fs::Permissions::from_mode(0o755)).unwrap();
     }
-    p.write("easypp.conf", "[packages]\nconan=['native/1']\n");
+    p.write("easypp.conf", "[dependencies]\nconan=['native/1']\n");
     let add = run(&["deps", "add", "--mxe", "sample"]);
     assert!(add.status.success(), "{}", text(&add));
     let edited = fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
     assert!(
-        edited.contains("native/1") && edited.contains(&format!("[target.\"{triple}\".packages]")),
+        edited.contains("native/1")
+            && edited.contains(&format!("[target.\"{triple}\".dependencies]")),
         "{edited}"
     );
     let out = run(&["build", "-v", "--report"]);
@@ -1568,19 +1637,18 @@ fn profiles_choose_one_provider_and_keep_installations_and_reports_separate() {
         .write(
             "easypp.conf",
             r#"
-[packages]
+[dependencies]
 vcpkg = ["fmt"]
-[environment.hpc.packages]
+helper = {path="../helper"}
+[environment.hpc.dependencies]
 spack = ["zlib"]
 [environment.lab]
-[dependencies]
-helper = {path="../helper"}
 "#,
         )
         .write("../helper/include/helper.h", "")
         .write(
             "../helper/easypp.conf",
-            "[packages]\nvcpkg=['libpng']\n[environment.hpc.packages]\nspack=['hdf5+mpi']\n",
+            "[dependencies]\nvcpkg=['libpng']\n[environment.hpc.dependencies]\nspack=['hdf5+mpi']\n",
         );
     let run = |args: &[&str]| {
         let mut cmd = command(&p, args);

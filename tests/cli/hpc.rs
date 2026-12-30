@@ -684,7 +684,7 @@ esac
     // module is no longer available on the cluster.
     p.write(
         "easypp.conf",
-        "[environment.hpc.packages]\nvcpkg = ['transform3']\n",
+        "[environment.hpc.dependencies]\nvcpkg = ['transform3']\n",
     );
     let missing = invoke(&["build", "--release", "--no-provision"]);
     let diagnostic = text(&missing);

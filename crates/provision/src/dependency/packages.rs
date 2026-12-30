@@ -15,7 +15,7 @@ pub(super) fn select(
             };
             &group.packages
         }
-        None => &config.packages,
+        None => &config.dependencies.packages,
     };
     let Some((&kind, specs)) = packages.first_key_value() else {
         return Ok(None);
@@ -95,12 +95,15 @@ pub(super) fn check_manifest(
         .dependency_manager
         .is_some_and(|selected| selected != kind)
     {
-        return Err("dependency_manager conflicts with [packages] in easypp.conf".into());
+        return Err(
+            "dependency_manager conflicts with the package list in [dependencies] of easypp.conf"
+                .into(),
+        );
     }
     for (provider, file) in MANIFESTS {
         if root.join(file).is_file() && (provider == kind || config.dependency_manager.is_none()) {
             return Err(format!(
-                "use either {file} or [packages] in easypp.conf for this build"
+                "use either {file} or the package list in [dependencies] of easypp.conf for this build"
             ));
         }
     }
@@ -162,26 +165,33 @@ impl Edit {
                         .packages
                         .get_or_insert_default()
                 }
-                None => &mut config.packages,
+                None => &mut config.dependencies.packages,
             },
         };
-        scope.push("packages");
+        scope.push("dependencies");
         for key in scope {
             table = table
                 .entry(key)
                 .or_insert_with(|| {
                     let mut child = Table::new();
-                    child.set_implicit(key != "packages");
+                    child.set_implicit(key != "dependencies");
                     Item::Table(child)
                 })
                 .as_table_mut()
                 .ok_or_else(|| format!("use a table for {key} in easypp.conf"))?;
         }
+        let key = name(kind).to_ascii_lowercase();
         let array = table
-            .entry(&name(kind).to_ascii_lowercase())
+            .entry(&key)
             .or_insert_with(|| value(Array::new()))
             .as_array_mut()
-            .ok_or("expected an array of packages")?;
+            .ok_or_else(|| {
+                format!(
+                    "easypp.conf declares a source library named {key}. \
+                     Rename it to list {} packages",
+                    name(kind)
+                )
+            })?;
         let list = packages.entry(kind).or_default();
         if !array
             .iter()

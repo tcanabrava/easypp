@@ -393,7 +393,7 @@ mod tests {
         fs::write(root.join("spack.yaml"), "spack: {specs: [zlib]}").unwrap();
         assert_ne!(inputs(), inherited);
 
-        fs::write(&path, "[environment.lab.packages]\nvcpkg = ['fmt']\n").unwrap();
+        fs::write(&path, "[environment.lab.dependencies]\nvcpkg = ['fmt']\n").unwrap();
         let overridden = inputs();
         fs::remove_file(root.join("spack.yaml")).unwrap();
         assert_eq!(inputs(), overridden);
@@ -401,7 +401,7 @@ mod tests {
         fs::create_dir_all(&library).unwrap();
         fs::write(
             library.join("easypp.conf"),
-            "[environment.lab.packages]\nvcpkg = ['zlib']\n",
+            "[environment.lab.dependencies]\nvcpkg = ['zlib']\n",
         )
         .unwrap();
         assert_ne!(inputs(), overridden);

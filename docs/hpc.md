@@ -722,7 +722,7 @@ name and, for EasyBuild, the exact version and toolchain.
 - For an EasyBuild recipe, easypp loads modules like `easypp build` does. It
   adds the CMake and pkgconf packages that match the loaded compiler.
 - For a Spack recipe, the libraries must come from Spack. List them under
-  [`[packages]`](build.md#dependency-managers) in
+  [`[dependencies]`](build.md#dependency-managers) in
   `easypp.conf`. The recipe keeps the versions and variants you ask for there.
 - A library from anywhere else, such as `/usr`, becomes a comment in the
   recipe and a warning in the terminal. Add its package before you install.

@@ -90,7 +90,7 @@ pub fn save(root: &Path, opts: &mut Options, name: &str, value: &str) -> Result<
 fn show_dependencies(root: &Path, opts: &mut Options) -> Result<(), String> {
     let copies = root.join(project_config::MANAGED_SOURCES);
     let configuration = project_config::read_with_libraries(root, true)?;
-    let mut missing = (configuration.dependencies.keys())
+    let mut missing = (configuration.dependencies.sources.keys())
         .filter(|name| !copies.join(name).is_dir())
         .peekable();
     if missing.peek().is_some() {

@@ -1,21 +1,17 @@
 //! Resolve only reachable manifests. The same walk drives installation,
 //! discovery, batch snapshots and reports, including offline verification.
 use super::{
-    CompileRule, Configuration, FILE, MANAGED_SOURCES, OptionRequest, SourceDependency, excluded,
-    read, read_file, validate_sources,
+    CompileRule, Configuration, Dependencies, FILE, MANAGED_SOURCES, OptionRequest,
+    SourceDependencies, SourceDependency, excluded, read, read_file, validate_sources,
 };
 use crate::layout;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-type Dependencies = BTreeMap<String, SourceDependency>;
-
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Library {
-    #[serde(default)]
-    packages: super::Packages,
     #[serde(default)]
     environment: BTreeMap<String, super::Environment>,
     #[serde(default)]
@@ -34,7 +30,7 @@ pub struct Sources<'a> {
     root: &'a Path,
     config: Configuration,
     environment: Option<String>,
-    libraries: Vec<(PathBuf, Dependencies)>,
+    libraries: Vec<(PathBuf, SourceDependencies)>,
 }
 
 pub fn read_with_libraries(root: &Path, userspace: bool) -> Result<Configuration, String> {
@@ -89,10 +85,14 @@ impl<'a> Sources<'a> {
         Ok(sources)
     }
 
-    fn library(&mut self, dir: &Path, staged: Option<PathBuf>) -> Result<Dependencies, String> {
+    fn library(
+        &mut self,
+        dir: &Path,
+        staged: Option<PathBuf>,
+    ) -> Result<SourceDependencies, String> {
         let path = staged.unwrap_or_else(|| self.root.join(dir)).join(FILE);
         let mut library: Library = read_file(&path)?;
-        validate_sources(&path, &library.dependencies)?;
+        validate_sources(&path, &library.dependencies.sources)?;
         if !library.options.is_empty() {
             if dir.starts_with(layout::LIBS_DIR) {
                 return Err(format!(
@@ -107,10 +107,11 @@ impl<'a> Sources<'a> {
             && let Some(profile) = library.environment.remove(name)
             && let Some(packages) = profile.packages
         {
-            library.packages = packages;
+            library.dependencies.packages = packages;
         }
-        for (kind, specs) in library.packages {
-            self.config.packages.entry(kind).or_default().extend(specs);
+        for (kind, specs) in library.dependencies.packages {
+            let packages = &mut self.config.dependencies.packages;
+            packages.entry(kind).or_default().extend(specs);
         }
         for (target, group) in library.target {
             let packages = &mut self.config.target.entry(target).or_default().packages;
@@ -122,11 +123,11 @@ impl<'a> Sources<'a> {
             rule.scope = dir.to_owned();
         }
         self.config.compile.extend(library.compile);
-        Ok(library.dependencies)
+        Ok(library.dependencies.sources)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.config.dependencies.is_empty() && self.libraries.is_empty()
+        self.config.dependencies.sources.is_empty() && self.libraries.is_empty()
     }
 
     /// The callback may supply a staged manifest directory. Compile rules
@@ -135,7 +136,7 @@ impl<'a> Sources<'a> {
         mut self,
         mut prepare: impl FnMut(&str, &SourceDependency) -> Result<Option<PathBuf>, String>,
     ) -> Result<Configuration, String> {
-        let direct = std::mem::take(&mut self.config.dependencies);
+        let direct = std::mem::take(&mut self.config.dependencies.sources);
         let mut walk = Walk {
             direct: &direct,
             prepare: &mut prepare,
@@ -160,7 +161,7 @@ impl<'a> Sources<'a> {
 type Prepare<'a> = dyn FnMut(&str, &SourceDependency) -> Result<Option<PathBuf>, String> + 'a;
 
 struct Walk<'a> {
-    direct: &'a Dependencies,
+    direct: &'a SourceDependencies,
     prepare: &'a mut Prepare<'a>,
     chain: Vec<String>,
     origins: BTreeMap<String, String>,
@@ -203,7 +204,7 @@ impl Walk<'_> {
                 .resolve_relative_to(parent)
                 .map_err(|e| format!("{chain}: {e}"))?;
         }
-        if let Some(previous) = sources.config.dependencies.get(name) {
+        if let Some(previous) = sources.config.dependencies.sources.get(name) {
             if previous != &source {
                 return Err(format!(
                     "conflicting source dependency '{name}': {} and {chain}",
@@ -220,7 +221,8 @@ impl Walk<'_> {
                 self.visit(sources, &child, spec, Some(&source))?;
             }
             self.origins.insert(name.to_owned(), chain);
-            sources.config.dependencies.insert(name.to_owned(), source);
+            let resolved = &mut sources.config.dependencies.sources;
+            resolved.insert(name.to_owned(), source);
         }
         self.chain.pop();
         Ok(())

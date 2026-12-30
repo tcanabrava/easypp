@@ -41,10 +41,10 @@ fn visit_tree(
         if let Some(config) = submission
             && (name == ".git"
                 || (relative.as_os_str().is_empty() && excluded(name))
-                || (cache && !config.dependencies.contains_key(name))
+                || (cache && !config.dependencies.sources.contains_key(name))
                 || (name == ".easypp"
                     && path == Path::new(MANAGED_SOURCES)
-                    && config.dependencies.is_empty()))
+                    && config.dependencies.sources.is_empty()))
         {
             continue;
         }

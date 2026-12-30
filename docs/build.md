@@ -1361,7 +1361,7 @@ runtime.
 ## Git and local source dependencies
 
 Declare source libraries in the project's `easypp.conf`. They work on their
-own or alongside Conan, vcpkg or Spack. No system installation is needed for
+own or alongside [packages](#dependency-managers) from Conan, vcpkg or Spack. No system installation is needed for
 these libraries.
 
 ```toml
@@ -1501,10 +1501,10 @@ when a laptop and a cluster need different providers for the same source.
 This example builds against zlib from Conan locally and Spack on a cluster.
 
 ```toml
-[packages]
+[dependencies]
 conan = ["zlib/1.3.1"]
 
-[environment.hpc.packages]
+[environment.hpc.dependencies]
 spack = ["zlib"]
 
 [environment.hpc.slurm]
@@ -1536,9 +1536,10 @@ where a program runs. For a local run inside an allocation, specify both
 `--environment local` and `--backend local`.
 
 An environment inherits common sources, compile rules and project settings.
-Its optional `packages` table replaces the default native package list.
-An empty table requests no project packages. A library may supply its own
-matching package table. Easypp combines the selected library requirements
+Its optional `dependencies` table replaces the default native package list.
+An empty table requests no project packages. This table only takes package
+lists. Declare Git and local sources in the main `[dependencies]`, which every
+environment shares. A library may supply its own matching table. Easypp combines the selected library requirements
 with the project's list and checks for conflicts. Each build uses one native
 package manager. [Lmod and EasyBuild](hpc.md#hpc-module-environments) can
 prepare its compiler and modules before installation.
@@ -1556,19 +1557,28 @@ An unqualified `easypp clean` removes all of them.
 
 ## Dependency managers
 
-For a simple native build, choose one provider in `easypp.conf`.
+For a simple native build, list the packages of one provider in the
+`[dependencies]` of `easypp.conf`. The same table can declare
+[Git and local sources](#git-and-local-source-dependencies).
 
 ```toml
-[packages]
+[dependencies]
 conan = ["fmt/11.0.2", "zlib/1.3.1"]
 # Alternatively, replace the conan line with one of these
 # vcpkg = ["fmt", "zlib"]
 # spack = ["hdf5+mpi", "zlib"]
+solver = { path = "../solver" }
 ```
+
+A list names packages for `conan`, `vcpkg`, `spack` or `mxe`. A table in
+braces describes one source library. Files written before December 30, 2026
+may have the lists in `[packages]`, which Easypp now rejects. Rename that
+table, or move its lists if the file already has `[dependencies]`. Do the
+same for `[environment.NAME.packages]` and `[target."NAME".packages]`.
 
 Easypp combines these lists with those in reachable source libraries.
 Repeated specifications install once. Conflicting versions or providers
-stop the build. Git and local sources still belong in `[dependencies]`.
+stop the build.
 Use `easypp deps install` to prepare packages explicitly or let the first
 build install them. Use `easypp build --no-provision` to require an existing
 installation. Both `deps add` and `deps install` can install packages, so
@@ -1686,7 +1696,7 @@ you want to pin the resolved packages. Easypp uses the environment’s default
 view, `.spack-env/view`. Set `view: true` in the manifest to enable it.
 Spack supplies the same view to Debug and Release builds and to all project
 environments that inherit this manifest. For separate views and lockfiles,
-declare Spack packages in each environment's `packages` table.
+list Spack packages in each environment's `dependencies` table.
 
 For projects with a hand-written `vcpkg.json` or `spack.yaml`, edit that
 manifest directly to add or change a dependency.

@@ -275,7 +275,7 @@ with its build prerequisites installed. Choose recipes for the exact target
 in `easypp.conf`. Quote the target name so the dot stays part of the name.
 
 ```toml
-[target."x86_64-w64-mingw32.static".packages]
+[target."x86_64-w64-mingw32.static".dependencies]
 mxe = ["zlib"]
 ```
 

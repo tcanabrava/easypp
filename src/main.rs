@@ -496,6 +496,7 @@ fn run_action(
         let config = project_config::read_with_libraries(&root, true)?;
         if config
             .dependencies
+            .sources
             .keys()
             .all(|name| copies.join(name).is_dir())
         {

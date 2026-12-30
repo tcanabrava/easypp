@@ -440,7 +440,9 @@ fn install_manager(
     };
     if let Some((path, contents)) = &manifest {
         if !packages.is_empty() {
-            return Err("Edit [packages] in easypp.conf to add packages".into());
+            return Err(
+                "Edit the package list in [dependencies] of easypp.conf to add packages".into(),
+            );
         }
         generated::write_if_changed(path, contents)
             .map_err(|e| format!("cannot prepare {}: {e}", path.display()))?;

@@ -10,10 +10,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
+mod dependencies;
 mod options;
 mod sources;
 mod unused;
 mod usage;
+use dependencies::packages_only;
+pub use dependencies::{Dependencies, Packages, SourceDependencies};
 pub(crate) use options::select_dependencies;
 pub use options::{
     DependencyOptions, Description, HeaderPin, Origin, SAVED_FILE, Selected, Setting, Variant,
@@ -34,11 +37,9 @@ pub struct Configuration {
     #[serde(default)]
     pub environment: BTreeMap<String, Environment>,
     #[serde(default)]
-    pub packages: Packages,
-    #[serde(default)]
     pub target: BTreeMap<String, TargetPackages>,
     #[serde(default)]
-    pub dependencies: BTreeMap<String, SourceDependency>,
+    pub dependencies: Dependencies,
     #[serde(default)]
     pub soap: Vec<SoapBinding>,
     #[serde(default)]
@@ -63,10 +64,7 @@ struct OptionRequest {
 }
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
-#[serde(
-    deny_unknown_fields,
-    expecting = "a table such as { path = \"../name\" } or { git = \"https://...\", tag = \"v1.0\" }"
-)]
+#[serde(deny_unknown_fields)]
 pub struct SourceDependency {
     pub git: Option<String>,
     pub tag: Option<String>,
@@ -98,6 +96,7 @@ impl Configuration {
         let mut dirs = layout::sorted_entries(&root.join(layout::THIRDPARTY_DIR));
         dirs.extend(
             self.dependencies
+                .sources
                 .keys()
                 .map(|name| root.join(MANAGED_SOURCES).join(name)),
         );
@@ -186,10 +185,15 @@ pub enum TestRunner {
     Reframe,
 }
 
-/// A missing package list inherits the native defaults. An explicit table replaces them.
+/// Without `dependencies`, an environment inherits the native package lists.
+/// An explicit table replaces them and keeps the source libraries.
 #[derive(Default, Deserialize)]
 pub struct Environment {
+    #[serde(default, rename = "dependencies", deserialize_with = "packages_only")]
     pub packages: Option<Packages>,
+    // The flattened settings below would accept the old name.
+    #[serde(default, rename = "packages", deserialize_with = "dependencies::moved")]
+    _packages: Option<Packages>,
     pub test_runner: Option<TestRunner>,
     // The Linux HPC crate owns the detailed schemas and validation of these tables.
     #[serde(flatten)]
@@ -232,7 +236,7 @@ impl Configuration {
                 .get_mut(name)
                 .ok_or_else(|| format!("unknown environment {name:?} in easypp.conf"))?;
             if let Some(packages) = &mut profile.packages {
-                self.packages = std::mem::take(packages);
+                self.dependencies.packages = std::mem::take(packages);
                 self.dependency_manager = None;
             }
         }
@@ -240,11 +244,10 @@ impl Configuration {
     }
 }
 
-pub type Packages = BTreeMap<DependencyManagerKind, Vec<String>>;
-
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TargetPackages {
+    #[serde(rename = "dependencies", deserialize_with = "packages_only")]
     pub packages: Packages,
 }
 
@@ -427,6 +430,8 @@ fn read_file<T: Default + DeserializeOwned>(path: &Path) -> Result<T, String> {
             "\nWrite the name in double brackets, such as [[compile]]. Repeat it for each entry."
         } else if message.contains("expected a sequence") {
             "\nWrite a list in square brackets, such as [\"first\", \"second\"]."
+        } else if message.contains("unknown field `packages`") {
+            dependencies::MOVED
         } else {
             ""
         };
@@ -434,10 +439,7 @@ fn read_file<T: Default + DeserializeOwned>(path: &Path) -> Result<T, String> {
     })
 }
 
-fn validate_sources(
-    path: &Path,
-    dependencies: &BTreeMap<String, SourceDependency>,
-) -> Result<(), String> {
+fn validate_sources(path: &Path, dependencies: &SourceDependencies) -> Result<(), String> {
     for (name, source) in dependencies {
         validate_source(name, source)
             .map_err(|e| format!("{}: dependencies.{name}: {e}", path.display()))?;
@@ -464,7 +466,7 @@ pub fn read(root: &Path) -> Result<Configuration, String> {
         std::env::join_paths([root.join(prefix)])
             .map_err(|e| format!("{}: invalid pkg_config_prefix: {e}", path.display()))?;
     }
-    validate_sources(&path, &configuration.dependencies)?;
+    validate_sources(&path, &configuration.dependencies.sources)?;
     options::validate(&configuration.options).map_err(|e| format!("{}: {e}", path.display()))?;
     for (name, profile) in &configuration.environment {
         if !is_source_name(name) || name == "local" {

@@ -14,6 +14,11 @@ the results so a passing rehearsal can be traced to the binary tested.
 [Project options](build.md#project-options) are an exception to the freeze, because
 almost every program has choices. The [plan](../CHOICES_PLAN.md) explains the design.
 
+Package lists moved from `[packages]` to `[dependencies]` during the freeze, so that
+1.0 has [one table](build.md#dependency-managers) for everything a project needs.
+Easypp rejects the old name with instructions. Test records below keep the names
+that they were run with.
+
 Windows MSVC cross-compilation was added during the freeze and is covered
 by the Windows MSVC CI job.
 
