@@ -232,6 +232,101 @@ fn pins_an_exact_header_provider_across_cached_builds() {
 }
 
 #[test]
+fn pinned_provider_requires_usable_metadata_and_recovers_when_restored() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("provider-requires");
+    let base = "Name: support\nDescription: fixture\nVersion: 1\n";
+    p.write("src/bin/main.c", "#include <fixture.h>\nint main(void) { return 0; }\n")
+        .write("sdk/fixture.h", "")
+        .write("pc/support.pc", base)
+        .write("pc/fixture.pc", "Name: fixture\nDescription: fixture\nVersion: 1\nCflags: -I${pcfiledir}/../sdk\nRequires: support\n");
+    let invoke = |args: &[&str]| {
+        Command::new(easypp())
+            .current_dir(&p.dir)
+            .env("PKG_CONFIG_LIBDIR", p.dir.join("pc"))
+            .env_remove("PKG_CONFIG_PATH")
+            .env("EASYPP_HEADER_PROVIDERS", r#"{"fixture.h":"fixture"}"#)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let run = ["run", "--release"];
+    let output = invoke(&run);
+    assert!(output.status.success(), "{}", text(&output));
+    p.remove("pc/support.pc");
+    for args in [
+        &run[..],
+        &["run", "--release", "--no-cache"],
+        &["info", "--explain"],
+    ] {
+        let output = invoke(args);
+        let message = text(&output);
+        assert!(!output.status.success(), "{message}");
+        assert!(
+            message.contains("pinned for <fixture.h>") && message.contains("support"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("Compiling") && !message.contains("Running"),
+            "{message}"
+        );
+    }
+    p.write("pc/support.pc", base);
+    let output = invoke(&run);
+    assert!(output.status.success(), "{}", text(&output));
+    p.remove("pc/fixture.pc");
+    for args in [&run[..], &["run", "--release", "--no-cache"]] {
+        let output = invoke(args);
+        assert!(!output.status.success(), "{}", text(&output));
+        assert!(
+            text(&output).contains("by EASYPP_HEADER_PROVIDERS is unavailable"),
+            "{}",
+            text(&output)
+        );
+    }
+}
+
+#[test]
+fn system_include_paths_select_the_same_provider_for_builds_and_explanations() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("system-include-provider");
+    p.write(
+        "src/bin/main.c",
+        "#include <sdk_fixture.h>\nint main(void) { return VALUE != 42; }\n",
+    )
+    .write("sdk/sdk_fixture.h", "#define VALUE 42\n")
+    .write("include/sdk_fixture.h", "#error relative package directory leaked into the build\n")
+    .write(
+        "pc/owner.pc",
+        "Name: owner\nDescription: fixture\nVersion: 1\nCflags: -isystem include -isystem ${pcfiledir}/../sdk\n",
+    );
+    for selection in ["", r#"{"sdk_fixture.h":"owner"}"#] {
+        for args in [["run", "--release"], ["info", "--explain"]] {
+            let output = Command::new(easypp())
+                .current_dir(&p.dir)
+                .env("PKG_CONFIG_LIBDIR", p.dir.join("pc"))
+                .env_remove("PKG_CONFIG_PATH")
+                .env("EASYPP_HEADER_PROVIDERS", selection)
+                .args(args)
+                .output()
+                .unwrap();
+            let message = text(&output);
+            assert!(output.status.success(), "{message}");
+            if args[0] == "info" {
+                assert!(
+                    message.contains("Provider owner") && message.contains("/sdk/sdk_fixture.h"),
+                    "{message}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn doctor_reports_missing_cuda_and_conan_without_installing_or_building() {
     let project = Project::new("doctor-missing");
     project.write("src/bin/kernel.cu", "int main() { return 0; }\n");

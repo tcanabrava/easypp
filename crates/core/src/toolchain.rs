@@ -294,6 +294,7 @@ impl CompilerIncludes {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Flag {
     Include,
+    System,
     Search,
     Framework,
     Header,
@@ -306,7 +307,10 @@ pub enum Flag {
 
 impl Flag {
     pub fn is_directory(self) -> bool {
-        matches!(self, Self::Include | Self::Search | Self::Framework)
+        matches!(
+            self,
+            Self::Include | Self::System | Self::Search | Self::Framework
+        )
     }
 
     pub fn is_forced(self) -> bool {
@@ -336,7 +340,7 @@ impl Flag {
         }
         [
             ("-I", Self::Include),
-            ("-isystem", Self::Search),
+            ("-isystem", Self::System),
             ("-iquote", Self::Search),
             ("-idirafter", Self::Search),
             ("-F", Self::Framework),

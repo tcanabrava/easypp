@@ -81,7 +81,7 @@ impl System {
             .find(|name| {
                 // Symbolic links and relative prefixes give a folder several names.
                 self.try_flags_for(name).is_ok_and(|(flags, _)| {
-                    super::flag_dirs(&flags, "-I")
+                    super::package_include_dirs(&flags)
                         .any(|other| other == dir || fs::canonicalize(other).ok() == canonical)
                 })
             })
@@ -193,7 +193,7 @@ impl System {
         let exports: Vec<_> = libraries
             .iter()
             .filter_map(|library| {
-                super::flag_dirs(flags, "-L")
+                super::library_search_dirs(flags)
                     .chain(self.snapshot.lib_dirs.iter().map(PathBuf::as_path))
                     .find_map(|dir| super::library_file(dir, library))
             })

@@ -456,7 +456,9 @@ their target's search paths.
 
   Header-only libraries (`<nlohmann/json.hpp>`) link nothing. The flags come
   from `pkg-config`, which also follows `Requires:`. Without `pkg-config` they
-  are read from the `.pc` file. Package `-I` flags become `-isystem`. Each
+  are read from the `.pc` file. Easypp finds package headers through both
+  `-I` and `-isystem`, whether the path follows a space or is part of the
+  same argument. Package `-I` flags become `-isystem` when compiling. Each
   library or executable inherits compile flags through the
   [public dependencies](#dependency-visibility) of the libraries it uses. System libraries are linked with
   `-Wl,--as-needed`, so an unnecessary guess is dropped by the linker.
@@ -518,8 +520,11 @@ their target's search paths.
   flags, or the header must be in a folder the compiler already searches, such
   as `/usr/include`. This also helps when Easypp finds no library for a header
   installed there. Easypp reports an error if a used pin names a missing package or
-  header. Use the same variable with `easypp info --explain` to see the
-  choice and with `--frozen` to reproduce a recorded build.
+  header. If `pkg-config` is installed and cannot resolve the pinned package's
+  flags, for example because a dependency in `Requires` is missing, Easypp
+  stops before compiling or running the program. Use the same variable with
+  `easypp info --explain` to see the choice and with `--frozen` to reproduce
+  a recorded build.
 
 #### Libraries that only ship a CMake package
 

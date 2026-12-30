@@ -784,7 +784,7 @@ pub fn moc_flags(compile_flags: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for (kind, value) in compile_args(compile_flags) {
         match kind {
-            Flag::Include | Flag::Search => out.push(format!("-I{value}")),
+            Flag::Include | Flag::System | Flag::Search => out.push(format!("-I{value}")),
             Flag::Framework => out.push(format!("-F{value}")),
             Flag::Define => out.push(format!("-D{value}")),
             Flag::Undefine => out.push(format!("-U{value}")),

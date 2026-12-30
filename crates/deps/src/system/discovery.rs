@@ -1,6 +1,6 @@
 //! Compiler search paths, pkg-config metadata, and the discovery cache snapshot.
 
-use super::{Flags, LinkInput, declared_library_names, flag_dirs, linker_arguments};
+use super::{Flags, declared_library_names, library_search_dirs, package_include_dirs};
 use crate::{cmake, dependency::pc_paths};
 use easypp_core::{cond::Platform, cross, generated, process, source::Lang, toolchain};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 29; // Discover CMake targets in the native project prefix.
+const RULES_VERSION: u32 = 30; // Match package headers in split and system include paths.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -131,12 +131,7 @@ impl Snapshot {
         // -print-search-dirs can omit -L arguments. The linker searches them
         // before its default paths, including for SDKs installed outside /usr.
         let flags = toolchain::link_flags();
-        let mut libs: Vec<_> = linker_arguments(flags)
-            .filter_map(|arg| match arg {
-                LinkInput::Search(path) => Some(path.to_owned()),
-                _ => None,
-            })
-            .collect();
+        let mut libs: Vec<_> = library_search_dirs(flags).map(Path::to_owned).collect();
         libs.extend(compiler_lib_dirs(toolchain::host(Lang::Cpp), flags));
         let mut snapshot = Self::compiler_paths(includes, libs, |dir| {
             resource.as_ref().is_some_and(|root| dir.starts_with(root))
@@ -221,7 +216,7 @@ impl Snapshot {
             else {
                 continue;
             };
-            let include_dirs = flag_dirs(&cflags, "-I")
+            let include_dirs = package_include_dirs(&cflags)
                 .map(Path::to_owned)
                 .filter(|path| !self.include_dirs.contains(path))
                 .collect();
@@ -398,24 +393,39 @@ pub(super) fn qt_private_dir(module: &Path, version: &OsStr) -> Option<PathBuf> 
 /// name a folder of whatever project is being built, so it says nothing about
 /// the package. A relative search path gives real folders that start with it.
 fn package_flags(s: &str) -> Vec<String> {
+    use toolchain::Flag;
+
     let searched: Vec<PathBuf> = ["PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR"]
         .iter()
         .filter_map(std::env::var_os)
         .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
         .filter(|path| !path.as_os_str().is_empty() && !path.has_root())
         .collect();
-    let mut flags = split_flags(s);
-    flags.retain(|flag| {
-        flag.strip_prefix("-I")
-            .or_else(|| flag.strip_prefix("-L"))
-            .is_none_or(|dir| {
-                let path = Path::new(dir);
-                dir.is_empty()
-                    || dir.starts_with('=')
-                    || path.has_root()
-                    || searched.iter().any(|search| path.starts_with(search))
-            })
-    });
+    let mut words = split_flags(s).into_iter();
+    let mut flags = Vec::with_capacity(words.len());
+    while let Some(flag) = words.next() {
+        let (directory, joined) = match Flag::parse(&flag) {
+            Some((kind, value)) => (matches!(kind, Flag::Include | Flag::System), value),
+            None if flag == "-L" => (true, None),
+            None if flag.starts_with("-L") => (true, flag.get(2..)),
+            None => {
+                flags.push(flag);
+                continue;
+            }
+        };
+        let operand = if joined.is_none() { words.next() } else { None };
+        if directory && let Some(dir) = joined.or(operand.as_deref()) {
+            let path = Path::new(dir);
+            if !dir.starts_with('=')
+                && !path.has_root()
+                && !searched.iter().any(|search| path.starts_with(search))
+            {
+                continue;
+            }
+        }
+        flags.push(flag);
+        flags.extend(operand);
+    }
     flags
 }
 
@@ -721,7 +731,7 @@ fn parse_pc(path: &Path) -> Option<(Package, String)> {
     }
 
     let cflags = package_flags(&cflags);
-    let include_dirs = existing(flag_dirs(&cflags, "-I").map(Path::to_owned));
+    let include_dirs = existing(package_include_dirs(&cflags).map(Path::to_owned));
     let libs = package_flags(&libs);
     Some((
         Package {

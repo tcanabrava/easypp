@@ -267,15 +267,15 @@ fn archive_symbols(path: &Path) -> Option<Vec<u8>> {
     index.get(names..).map(<[u8]>::to_vec)
 }
 
-fn flag_dirs<'a>(flags: &'a [String], prefix: &'a str) -> impl Iterator<Item = &'a Path> {
-    flags
-        .iter()
-        .filter_map(move |arg| arg.strip_prefix(prefix))
-        .map(Path::new)
+fn package_include_dirs(flags: &[String]) -> impl Iterator<Item = &Path> {
+    use toolchain::Flag;
+    toolchain::compile_args(flags)
+        .filter(|(kind, dir)| matches!(kind, Flag::Include | Flag::System) && !dir.is_empty())
+        .map(|(_, dir)| Path::new(dir))
 }
 
 fn header_in_flags(flags: &[String], include: &str) -> Option<PathBuf> {
-    flag_dirs(flags, "-I")
+    package_include_dirs(flags)
         .map(|dir| dir.join(include))
         .find(|path| path.is_file())
 }
@@ -518,13 +518,8 @@ impl System {
 
     /// Check whether the current compiler and dependency resolver can use a header.
     pub fn has_header(&self, include: &str) -> bool {
-        if let Some(name) = self.pinned_provider(include) {
-            // A pin can expose headers through Requires, which the raw .pc
-            // reader cannot see. Use the same expanded flags as the build.
-            return self
-                .named_provider(name)
-                .and_then(|dep| self.provider_flags(&dep).ok())
-                .is_some_and(|(flags, _)| self.pin_exposes(&flags, include));
+        if self.pinned_provider(include).is_some() {
+            return self.check_header_provider(include).is_ok();
         }
         let compiler_header = self.compiler_header_dir(include).is_some();
         match self.resolve(include) {
@@ -693,7 +688,7 @@ impl System {
     fn links_startup_code(&self, name: &str) -> bool {
         let flags = &self.snapshot.packages[self.by_exact_name[name]].libs;
         let archive = |library: &str| {
-            let dir = flag_dirs(flags, "-L").find(|dir| has_library(dir, library))?;
+            let dir = library_search_dirs(flags).find(|dir| has_library(dir, library))?;
             let shared = dir.join(format!("lib{library}.so")).exists();
             (!shared).then(|| dir.join(format!("lib{library}.a")))
         };
@@ -1231,7 +1226,7 @@ impl System {
                 if self.by_exact_name.contains_key(*name) {
                     return Some(SysDep::Pkg((*name).to_owned()));
                 }
-                let dir = flag_dirs(flags, "-L")
+                let dir = library_search_dirs(flags)
                     .chain(self.snapshot.lib_dirs.iter().map(PathBuf::as_path))
                     .find(|dir| has_library(dir, name))?;
                 let default = self.snapshot.default_lib_dirs.iter().any(|d| d == dir);
@@ -1561,11 +1556,6 @@ impl System {
         )
     }
 
-    /// pkg-config leaves out the folders that the compiler already searches.
-    fn pin_exposes(&self, flags: &[String], include: &str) -> bool {
-        header_in_flags(flags, include).is_some() || self.is_system_header(include)
-    }
-
     pub fn check_header_provider(&self, include: &str) -> Result<(), String> {
         let Some(name) = self.pinned_provider(include) else {
             return Ok(());
@@ -1579,14 +1569,18 @@ impl System {
             Some(pin) => format!("option {}", pin.option),
             None => toolchain::HEADER_PROVIDERS.into(),
         };
-        let Some(dep) = self.named_provider(name) else {
+        let pin = format!("{kind} {name:?} pinned for <{include}> by {origin}");
+        let dep = self
+            .named_provider(name)
+            .ok_or_else(|| format!("{pin} is unavailable"))?;
+        // A raw .pc file can expose the header even when Requires is broken.
+        let (flags, _) = self
+            .provider_flags(&dep)
+            .map_err(|error| format!("{pin} is unusable: {error}"))?;
+        // pkg-config omits folders that the compiler already searches.
+        if header_in_flags(&flags, include).is_none() && !self.is_system_header(include) {
             return Err(format!(
-                "{kind} {name:?} pinned for <{include}> by {origin} is unavailable"
-            ));
-        };
-        if !self.pin_exposes(&self.flags_of(&dep).0, include) {
-            return Err(format!(
-                "{kind} {name:?} pinned for <{include}> by {origin} does not expose that header through its include flags"
+                "{pin} does not expose that header through its include flags"
             ));
         }
         Ok(())
@@ -1617,7 +1611,7 @@ impl System {
                         } else {
                             "-Wl,-rpath"
                         };
-                        for dir in flag_dirs(&flags, "-L").filter(|dir| dir.is_absolute()) {
+                        for dir in library_search_dirs(&flags).filter(|dir| dir.is_absolute()) {
                             all.push(format!("{option},{}", dir.display()));
                         }
                     } else {
@@ -1673,7 +1667,7 @@ impl System {
             };
             self.snapshot.default_lib_dirs.iter().any(same)
         };
-        flag_dirs(flags, "-L").filter(move |dir| {
+        library_search_dirs(flags).filter(move |dir| {
             !cfg!(windows)
                 // Cross snapshots leave this false. Their folders are not on the target.
                 && self.snapshot.pkg_config
@@ -1729,7 +1723,7 @@ impl System {
                     && expanded
                         .iter()
                         .all(|arg| arg == &flag || libs.contains(arg))
-                    && flag_dirs(libs, "-L")
+                    && library_search_dirs(libs)
                         .chain(self.snapshot.lib_dirs.iter().map(PathBuf::as_path))
                         .any(|dir| has_library(dir, library))
                 {
@@ -1776,7 +1770,7 @@ impl System {
         let flags = if let Some(module) = crate::qt::private_module(name) {
             let (mut cflags, libs) = self.flags_for(&format!("Qt6{module}"));
             let version = package.include_dirs[0].file_name().unwrap();
-            let private_includes: Vec<_> = flag_dirs(&cflags, "-I")
+            let private_includes: Vec<_> = package_include_dirs(&cflags)
                 .filter_map(|dir| discovery::qt_private_dir(dir, version))
                 .flat_map(|dir| {
                     let module = dir.parent().unwrap().file_name().unwrap();

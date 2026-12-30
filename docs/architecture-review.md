@@ -8,12 +8,13 @@ The [original checklist](#work-in-priority-order) is complete. Resume at
 
 ## Phase two. Structural simplification
 
-**Resume here — 3, system dependencies.** Start with the [two-provider
-fixture](../tests/cli/doctor.rs) in `pins_an_exact_header_provider_across_cached_builds`.
-Trace [`System::resolve`, `check_header_provider` and flag generation](../crates/deps/src/system.rs).
-Compare `info --explain`, the compile and link commands and the program's
-result with and without a pin. Remove the pinned provider's metadata and
-compare the cached and clean diagnostics.
+**Resume here — 4, CMake export.** Start with the [scoped compile rule
+fixture](../tests/cli/editor_tools.rs) and [project generators](../tests/cli/generators.rs).
+Compare the sources and flags in the [native plan](../crates/build/src/builder/plan.rs)
+with [`component_sources` and `rule_options`](../crates/packaging/src/export.rs).
+Check a library with a generated source and a private dependency. Compare
+native and exported compile commands and consumer link lines for static
+and shared builds, then change the generator input and rebuild.
 
 The baseline at `13dafe2` has 40,175 production Rust lines, 5,999 embedded test
 lines and 52,769 physical lines under `src/` and `crates/`. Exclude the
@@ -210,6 +211,41 @@ the MSVC example or Windows SDK, ReFrame, SOAP tools, MXE, Spack or vcpkg.
 The Boost.Multi beam profile and INQ hydrogen examples passed separately
 on CPU. Cluster, GPU and native Windows and macOS runs remain unverified
 for this change.
+
+**3 · HIGH · System dependencies** (after item 2, closes item 3).
+In a two-provider Linux fixture, `info --explain`, the header, library
+search order and runtime result agreed. The automatic choice was version 2
+and an exact pin selected version 1. Removing the pinned package's `.pc`
+file already failed consistently with and without caching.
+
+Removing a dependency listed in `Requires` exposed a different failure.
+The [HPC probe](../crates/hpc/src/discovery.rs) rejected the package while
+builds fell back to the incomplete flags and could run an old executable.
+[`check_header_provider`](../crates/deps/src/system.rs) now validates the
+expanded flags for both paths. Explicit pins report the package, header,
+pin origin and query error. Automatic selection keeps its existing fallback.
+
+Separately, a package that used `-isystem` could compile but discovery
+overlooked its header. [Package discovery](../crates/deps/src/system/discovery.rs),
+pin validation and header ownership checks now use the compiler argument
+parser. Library searches reuse the linker argument parser. The discovery
+fingerprint invalidates answers from the previous rules.
+
+Both [regressions](../tests/cli/doctor.rs) failed before the changes.
+They cover a missing package, a missing requirement, recovery, relative
+paths and inferred and pinned system includes. All 16 combinations of
+joined and split `-I` and `-isystem` paths, automatic and pinned selection,
+and presence or absence of `pkg-config` passed a separate compile, link and
+run check. An environment pin overrode a broken option pin as expected.
+Production Rust grew from 44,025 to 44,034 lines. Embedded tests stayed at
+6,570 and physical lines in scope grew from 57,821 to 57,829.
+
+On Linux, the full release workspace run including ignored tests reported
+745 passes and zero failures (246 unit, 492 CLI and seven native host tests).
+Formatting, release Clippy, the beginner walkthrough, stable native host
+tests, installed student and Conan checks and both additional HPC examples
+on CPU passed. The optional tool and platform gaps listed for item 2 still
+apply. Cluster and GPU validation remain pending.
 
 ## Scope
 
