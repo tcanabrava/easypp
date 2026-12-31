@@ -1152,15 +1152,17 @@ impl Discovery<'_> {
             &self.inventory[entry],
             scan.moc,
             &mut scan.external,
-            &self.config.soap,
             self.opts.known(),
         )?;
         build.codegen.scripted = scripted::discover(
             &self.scripts,
-            entry,
-            &self.inventory[entry],
+            &scripted::Component {
+                base: entry,
+                files: &self.inventory[entry],
+                installed: &|header| self.system.has_header(header),
+                soap: &self.config.soap,
+            },
             &mut scan.external,
-            &|header| self.system.has_header(header),
         )?;
         // Say this before asking for the packages of a Qt that cannot be there.
         if let Some(target) = &self.opts.cross {

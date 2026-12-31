@@ -1,10 +1,10 @@
 //! The code-generation inputs of one library or program.
 
-use super::{Generator, Host, Input, Need, Plan, Role, Step, Tool, Tools};
+use super::{Generator, Host, Input, Need, Package, Plan, Role, Step, Tool, Tools};
 use crate::qt::{self, QtFiles, dbus, shaders, translations};
+use crate::scripted;
 use crate::system::{SysDep, System};
-use crate::{kde, scripted, soap};
-use easypp_core::{cond::Known, project_config::SoapBinding};
+use easypp_core::cond::Known;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -12,11 +12,9 @@ use std::path::{Path, PathBuf};
 pub struct Inputs {
     /// moc, uic, rcc and QML inputs.
     pub qt: QtFiles,
-    pub kconfig: Vec<kde::Config>,
     pub dbus: Vec<dbus::Input>,
     pub translations: Vec<translations::Input>,
     pub shaders: Vec<shaders::Input>,
-    pub soap: Vec<soap::Input>,
     /// Files for Flex, Bison, GLib and the generators of installed libraries.
     pub scripted: Vec<scripted::Input>,
     /// Project folders with headers that generated files name without a folder.
@@ -74,18 +72,15 @@ impl Inputs {
         files: &[PathBuf],
         moc: Vec<PathBuf>,
         unresolved: &mut BTreeSet<String>,
-        soap_bindings: &[SoapBinding],
         known: &Known,
     ) -> Result<Self, String> {
         Ok(Self {
             quote_dirs: BTreeSet::new(),
             angle_dirs: BTreeSet::new(),
-            kconfig: kde::discover(files)?,
             qt: QtFiles::from_files(base, files, moc, unresolved, known)?,
             dbus: dbus::discover(base, files, known)?,
             translations: translations::discover(base, files)?,
             shaders: shaders::discover(base, files),
-            soap: soap::discover(base, files, unresolved, soap_bindings)?,
             scripted: Vec::new(),
         })
     }
@@ -98,8 +93,6 @@ impl Inputs {
             &self.translations,
             &self.shaders,
             &self.scripted,
-            &self.kconfig,
-            &self.soap,
         ])
     }
 
@@ -140,16 +133,16 @@ impl Inputs {
     pub fn packages(&self, system: &System) -> Result<Vec<SysDep>, String> {
         let mut seen = BTreeSet::new();
         let mut packages = Vec::new();
-        // Qt programs link the libraries of their protocols before all others.
-        let protocols = self.scripted.iter().filter(|i| i.counted().is_some());
-        let protocols = protocols.flat_map(|i| Input::packages(i).map(|p| (p, i.path())));
-        for (package, path) in protocols.chain(self.generators().flat_map(Generator::packages)) {
+        // Libraries that are only known by a header come last.
+        let all = self.scripted(true);
+        let all = all.flat_map(|i| Input::packages(i).map(|p| (p, i.path())));
+        let (headers, names): (Vec<_>, Vec<_>) = all
+            .chain(self.generators().flat_map(Generator::packages))
+            .partition(|(package, _)| matches!(package, Package::OfHeader(_)));
+        for (package, path) in names.into_iter().chain(headers) {
             if seen.insert(package) {
-                packages.push(package.resolve(system, path)?);
+                packages.extend(package.resolve(system, path)?);
             }
-        }
-        if !self.kconfig.is_empty() {
-            packages.extend(system.resolve("KConfigSkeleton"));
         }
         Ok(packages)
     }
@@ -157,11 +150,16 @@ impl Inputs {
     /// Include flags for the generated headers of a component, for itself and
     /// for everything that uses it.
     pub fn public_include_flags(&self, gen_dir: &Path) -> Vec<String> {
-        let mut dirs = scripted::include_dirs(&self.scripted, gen_dir);
+        // The component's own folder comes before the bindings of schemas.
+        let schemas = [scripted::PROTOBUF_DIR, scripted::SOAP_DIR];
+        let (bindings, mut dirs): (Vec<_>, Vec<_>) =
+            scripted::include_dirs(&self.scripted, gen_dir)
+                .into_iter()
+                .partition(|dir| schemas.iter().any(|name| *dir == gen_dir.join(name)));
         if self.uses_qt() || self.scripted.iter().any(scripted::Input::is_resource) {
             dirs.push(gen_dir.to_owned());
         }
-        dirs.extend(self.binding_dirs().map(|dir| gen_dir.join(dir)));
+        dirs.extend(bindings.into_iter().rev());
         let mut flags: Vec<_> = dirs.iter().map(include_flag).collect();
         for dir in &self.quote_dirs {
             flags.extend(["-iquote".into(), dir.display().to_string()]);
@@ -169,19 +167,12 @@ impl Inputs {
         flags
     }
 
-    pub fn binding_dirs(&self) -> impl Iterator<Item = &'static str> {
-        self.generators().rev().filter_map(Generator::public_dir)
-    }
-
     /// Generated headers to publish, paired with their path inside the library's include directory.
     pub fn install_headers(&self) -> impl Iterator<Item = (&str, PathBuf)> {
-        self.generators()
-            .filter_map(|generator| Some((generator.public_dir()?, generator)))
-            .flat_map(|(dir, generator)| generator.headers().map(move |header| (dir, header)))
-            .chain(self.scripted.iter().flat_map(|input| {
-                let headers = input.public_headers().cloned();
-                headers.map(|header| (input.directory(), header))
-            }))
+        self.scripted.iter().flat_map(|input| {
+            let headers = input.public_headers().cloned();
+            headers.map(|header| (input.directory(), header))
+        })
     }
 
     /// Include flags the component's own sources compile with.
@@ -200,9 +191,7 @@ impl Inputs {
 
     pub fn plan(&self, ctx: &Context) -> Plan {
         let mut plan = Plan::default();
-        for config in &self.kconfig {
-            config.plan(&mut plan, ctx);
-        }
+        self.plan_scripted(&mut plan, true, ctx);
         for input in &self.dbus {
             input.plan(&mut plan, &ctx.gen_dir.join("dbus"), ctx);
         }
@@ -210,30 +199,36 @@ impl Inputs {
         if !self.shaders.is_empty() {
             shaders::plan(&mut plan, self, ctx);
         }
+        self.plan_scripted(&mut plan, false, ctx);
+        plan
+    }
+
+    /// The inputs of scripts that belong to the generators of Qt, or the others.
+    fn scripted(&self, qt: bool) -> impl Iterator<Item = &scripted::Input> {
+        self.scripted
+            .iter()
+            .filter(move |input| input.is_qt() == qt)
+    }
+
+    fn plan_scripted(&self, plan: &mut Plan, qt: bool, ctx: &Context) {
         let component = ctx.gen_dir.to_string_lossy();
-        for input in &self.scripted {
+        for input in self.scripted(qt) {
             // Joining an empty folder would add a separator.
             let dir = match input.directory() {
                 "" => ctx.gen_dir.to_owned(),
                 name => ctx.gen_dir.join(name),
             };
-            plan.push(input.step(&dir, ctx, &component));
-        }
-        self.plan_bindings(&mut plan, |name| ctx.gen_dir.join(name), ctx);
-        plan
-    }
-
-    /// Both backends compile these sources with warnings suppressed.
-    pub fn plan_bindings(&self, plan: &mut Plan, dir: impl Fn(&str) -> PathBuf, host: &dyn Host) {
-        for input in &self.soap {
-            input.plan(plan, &dir(soap::OUTPUT_DIR), host);
+            input.plan(plan, &dir, ctx, &component);
         }
     }
 
     /// One line per generator, for `easypp info`.
     pub fn summary(&self) -> Vec<String> {
-        let mut qt: Vec<_> = used([&self.qt, &self.kconfig, &self.dbus, &self.translations])
+        let listed = |input: &&scripted::Input| input.counted().is_none() && !input.follows();
+        let mut qt: Vec<_> = used([&self.qt])
             .flat_map(Generator::summary)
+            .chain(self.scripted(true).filter(listed).map(Input::label))
+            .chain(used([&self.dbus, &self.translations]).flat_map(Generator::summary))
             .collect();
         let mut counted = BTreeMap::<_, BTreeSet<_>>::new();
         for input in &self.scripted {
@@ -244,17 +239,11 @@ impl Inputs {
         for ((program, inputs), paths) in counted {
             qt.push(format!("{program}: {} {inputs}", paths.len()));
         }
-        let scripted = self
-            .scripted
-            .iter()
-            .filter(|input| input.counted().is_none());
-        let scripted = scripted.map(Input::label);
         (!qt.is_empty())
             .then(|| format!("qt: {}", qt.join("; ")))
             .into_iter()
             .chain(used([&self.shaders]).flat_map(Generator::summary))
-            .chain(scripted)
-            .chain(used([&self.soap]).flat_map(Generator::summary))
+            .chain(self.scripted(false).filter(listed).map(Input::label))
             .collect()
     }
 }
@@ -272,10 +261,13 @@ mod tests {
             Inputs {
                 scripted: scripted::discover(
                     &scripts,
-                    Path::new("app"),
-                    &files,
+                    &scripted::Component {
+                        base: Path::new("app"),
+                        files: &files,
+                        installed: &|_| false,
+                        soap: &[],
+                    },
                     &mut includes,
-                    &|_| false,
                 )
                 .unwrap(),
                 ..Inputs::default()

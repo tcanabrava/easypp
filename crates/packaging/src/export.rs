@@ -16,7 +16,7 @@ use easypp_core::{
     toolchain,
 };
 use easypp_deps::codegen::{DepfileFormat, Host, Input, Step, Tool};
-use easypp_deps::{codegen, dependency, glib, gsettings, qt, scripted, soap, system::SysDep};
+use easypp_deps::{codegen, dependency, glib, gsettings, qt, scripted, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt::Write;
@@ -213,11 +213,8 @@ impl Host for CMake<'_> {
         format!("${{{}}}", found_variable(package, name))
     }
 
-    fn gsoap_support(&self, _wsdl2h: &Path) -> soap::GsoapSupport {
-        soap::GsoapSupport {
-            typemap: Some("${EASYPP_GSOAP_TYPEMAP}".into()),
-            imports: Some("${EASYPP_GSOAP_IMPORTS}".into()),
-        }
+    fn share(&self, program: &str, _: &OsStr, name: &str, _: &str) -> Option<PathBuf> {
+        Some(format!("${{{}}}", share_variable(program, name)).into())
     }
 }
 
@@ -1064,15 +1061,21 @@ fn component_sources(
         }
     }
     script_sources(w, project, inputs, target, &mut sources, names);
-    binding_sources(w, project, inputs, target, &mut sources);
+    dbus_sources(w, project, inputs, target, &mut sources);
     let files = &mut sources.files;
-    if !inputs.kconfig.is_empty() {
-        let var = format!("EASYPP_KCONFIG_{target}");
-        let paths = inputs.kconfig.iter().map(|config| &config.path);
-        let configs = list(paths.map(|p| source_path(project, dir, p)));
+    let mut functions = BTreeMap::<_, Vec<_>>::new();
+    for input in &inputs.scripted {
+        if let Some(function) = input.cmake_function() {
+            let path = source_path(project, dir, input.path());
+            functions.entry(function).or_default().push(path);
+        }
+    }
+    for ((package, function), paths) in functions {
+        let var = format!("EASYPP_{}_{target}", package.to_ascii_uppercase());
+        let paths = list(paths);
         let _ = writeln!(
             w,
-            "find_package(KF6Config REQUIRED)\nkconfig_add_kcfg_files({var} {configs})"
+            "find_package({package} REQUIRED)\n{function}({var} {paths})"
         );
         files.push(format!("${{{var}}}"));
     }
@@ -1147,14 +1150,14 @@ fn find_generators(w: &mut String, tools: &codegen::Tools) {
             let _ = writeln!(w, "find_program({variable} NAMES {names} REQUIRED)");
         }
     }
-    if tools.find(Tool::Wsdl2h).is_some() {
-        let _ = writeln!(
-            w,
-            "get_filename_component(_easypp_gsoap_prefix \"${{EASYPP_WSDL2H}}/../..\" ABSOLUTE)\n\
-             find_file(EASYPP_GSOAP_TYPEMAP typemap.dat HINTS \"${{_easypp_gsoap_prefix}}/share/gsoap/WS\" \"/usr/share/gsoap/WS\" REQUIRED)\n\
-             find_path(EASYPP_GSOAP_IMPORTS stlvector.h HINTS \"${{_easypp_gsoap_prefix}}/share/gsoap/import\" \"/usr/share/gsoap/import\" REQUIRED)"
-        );
-    }
+}
+
+fn share_variable(program: &str, name: &str) -> String {
+    format!(
+        "{}_{}",
+        program_variable(program),
+        name.to_ascii_uppercase()
+    )
 }
 
 // Names of packages and variables may contain dots and plus signs.
@@ -1172,6 +1175,20 @@ fn find_scripted_generators(w: &mut String, project: &Project) {
     for name in programs {
         let variable = program_variable(name);
         let _ = writeln!(w, "find_program({variable} NAMES \"{name}\" REQUIRED)");
+    }
+    let share: BTreeSet<_> = inputs().flat_map(|input| input.share()).collect();
+    for (program, name, path) in share {
+        let (program, variable) = (program_variable(program), share_variable(program, name));
+        let path = path.trim_end_matches('/');
+        let _ = writeln!(
+            w,
+            "get_filename_component(_easypp_prefix \"${{{program}}}/../..\" ABSOLUTE)\n\
+             foreach(_easypp_dir \"${{_easypp_prefix}}\" /usr/local /usr)\n  \
+             if(NOT {variable} AND EXISTS \"${{_easypp_dir}}/share/{path}\")\n    \
+             set({variable} \"${{_easypp_dir}}/share/{path}\")\n  \
+             endif()\nendforeach()\n\
+             if(NOT {variable})\n  message(FATAL_ERROR \"${{{program}}} has no share/{path}\")\nendif()"
+        );
     }
     let variables: BTreeSet<_> = inputs().flat_map(|input| input.variables()).collect();
     if !variables.is_empty() {
@@ -1228,7 +1245,7 @@ fn emit_command(w: &mut String, step: &codegen::Step) {
     let _ = writeln!(w, "  DEPENDS {depends}\n  VERBATIM)");
 }
 
-fn emit_plan(w: &mut String, plan: &codegen::Plan) {
+fn emit_files(w: &mut String, plan: &codegen::Plan) {
     for file in &plan.files {
         let _ = writeln!(
             w,
@@ -1237,6 +1254,10 @@ fn emit_plan(w: &mut String, plan: &codegen::Plan) {
             file.contents
         );
     }
+}
+
+fn emit_plan(w: &mut String, plan: &codegen::Plan) {
+    emit_files(w, plan);
     for step in &plan.steps {
         emit_command(w, step);
     }
@@ -1290,43 +1311,27 @@ fn qt_resource_sources(
     sources.extend(plan.resources().map(|p| format!("\"{}\"", p.display())));
 }
 
-fn binding_sources(
+fn dbus_sources(
     w: &mut String,
     project: &Project,
     inputs: &codegen::Inputs,
     target: &str,
     sources: &mut Sources,
 ) {
-    let directory = |name: &str| binding_directory(name, target);
-    let dirs = &mut sources.include_dirs;
-    dirs.extend(inputs.binding_dirs().map(directory));
-    let files = &mut sources.files;
+    if inputs.dbus.is_empty() {
+        return;
+    }
+    let dir = binding_directory("qt-dbus", target);
     let mut plan = codegen::Plan::default();
-    let host = CMake(project);
-    inputs.plan_bindings(&mut plan, |name| directory(name).into(), &host);
-    // The classes of KD SOAP need moc.
-    let kdsoap = |step: &&Step| step.tool == Some(Tool::KdWsdl2Cpp);
-    let headers = plan.steps.iter().filter(kdsoap);
-    files.extend(
-        headers
-            .flat_map(|step| &step.additional_outputs)
-            .map(|p| format!("\"{}\"", p.display())),
-    );
+    for input in &inputs.dbus {
+        input.plan(&mut plan, &Path::new(&dir).join("dbus"), &CMake(project));
+    }
     emit_plan(w, &plan);
-    for source in plan.sources() {
-        generated_options(w, source, &["-w"]);
-        files.push(format!("\"{}\"", source.display()));
-    }
-    if !inputs.dbus.is_empty() {
-        let dir = directory("qt-dbus");
-        let mut plan = codegen::Plan::default();
-        for input in &inputs.dbus {
-            input.plan(&mut plan, &Path::new(&dir).join("dbus"), &host);
-        }
-        emit_plan(w, &plan);
-        files.extend(plan.written_files().map(|p| format!("\"{}\"", p.display())));
-        dirs.push(dir);
-    }
+    let written = plan.written_files();
+    sources
+        .files
+        .extend(written.map(|p| format!("\"{}\"", p.display())));
+    sources.include_dirs.push(dir);
 }
 
 /// Everything that Lua scripts describe, except resources.
@@ -1339,7 +1344,10 @@ fn script_sources(
     names: &TargetNames<'_>,
 ) {
     let bison_prefix = &names.bison_prefix;
-    let own = inputs.scripted.iter().filter(|input| !input.is_resource());
+    let own = inputs
+        .scripted
+        .iter()
+        .filter(|input| !input.is_resource() && input.cmake_function().is_none());
     let mut found = None;
     for (index, input) in own.enumerate() {
         let dir = binding_directory(input.cmake_directory(), target);
@@ -1355,7 +1363,10 @@ fn script_sources(
             );
             found = Some(path);
         }
-        let step = input.step(Path::new(&dir), &CMake(project), target);
+        let mut plan = codegen::Plan::default();
+        input.plan(&mut plan, Path::new(&dir), &CMake(project), target);
+        emit_files(w, &plan);
+        let step = &plan.steps[0];
         let input_path = step.input.display();
         let outputs = || step.outputs().map(|path| format!("\"{}\"", path.display()));
         if step.track_auxiliary {
@@ -1373,7 +1384,7 @@ fn script_sources(
             );
             sources.include_dirs.push(output_dir);
         } else {
-            emit_command(w, &step);
+            emit_command(w, step);
         }
         let mut flags: Vec<_> = input.flags().iter().map(String::as_str).collect();
         let checked = flags.is_empty() && input.directory().is_empty();

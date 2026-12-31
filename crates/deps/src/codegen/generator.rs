@@ -1,7 +1,6 @@
 //! What a code generator tells the build, and where its commands run.
 
 use super::{Need, Role, Step, Tool, arg};
-use crate::soap::GsoapSupport;
 use crate::system::{SysDep, System};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -13,16 +12,21 @@ pub enum Package<'a> {
     Normalized(&'a str),
     Exact(&'a str),
     ExactOrCMake(&'a str),
+    /// The library of this header, if it needs one.
+    OfHeader(&'a str),
 }
 
 impl Package<'_> {
-    pub(super) fn resolve(self, system: &System, path: &Path) -> Result<SysDep, String> {
+    pub(super) fn resolve(self, system: &System, path: &Path) -> Result<Option<SysDep>, String> {
         let (name, found) = match self {
             Self::Normalized(name) => (name, system.package(name)),
             Self::Exact(name) => (name, system.exact_package(name)),
             Self::ExactOrCMake(name) => (name, system.named_provider(name)),
+            Self::OfHeader(name) => return Ok(system.resolve(name)),
         };
-        found.ok_or_else(|| format!("{} needs the {name} development package", path.display()))
+        found
+            .map(Some)
+            .ok_or_else(|| format!("{} needs the {name} development package", path.display()))
     }
 }
 
@@ -37,8 +41,6 @@ pub trait Input {
     const ROLE: Role = Role::Source;
     /// What `easypp info` counts. Without it, every file has its own line.
     const COUNTED: Option<&str> = None;
-    /// The output folder with the headers that a library publishes.
-    const PUBLIC_DIR: Option<&str> = None;
 
     fn path(&self) -> &Path;
 
@@ -59,11 +61,6 @@ pub trait Input {
         Self::PACKAGES.iter().copied()
     }
 
-    /// Published headers inside [`Input::PUBLIC_DIR`].
-    fn headers(&self) -> impl Iterator<Item = PathBuf> {
-        std::iter::empty()
-    }
-
     fn label(&self) -> String {
         let tool = self.tools().next().expect("generator tool");
         format!("{} {}", tool.name(), self.path().display())
@@ -79,14 +76,6 @@ pub trait Generator {
     fn packages(&self) -> Box<dyn Iterator<Item = (Package<'_>, &Path)> + '_>;
     fn produces(&self, role: Role) -> bool;
     fn summary(&self) -> Vec<String>;
-
-    fn public_dir(&self) -> Option<&'static str> {
-        None
-    }
-
-    fn headers(&self) -> Box<dyn Iterator<Item = PathBuf> + '_> {
-        Box::new(std::iter::empty())
-    }
 }
 
 impl<T: Input> Generator for Vec<T> {
@@ -124,14 +113,6 @@ impl<T: Input> Generator for Vec<T> {
             (Some(unit), [tool, ..]) => vec![format!("{}: {} {unit}", tool.name(), self.len())],
             _ => self.iter().map(Input::label).collect(),
         }
-    }
-
-    fn public_dir(&self) -> Option<&'static str> {
-        T::PUBLIC_DIR
-    }
-
-    fn headers(&self) -> Box<dyn Iterator<Item = PathBuf> + '_> {
-        Box::new(self.iter().flat_map(Input::headers))
     }
 }
 
@@ -172,8 +153,21 @@ pub trait Host {
         value.to_owned()
     }
 
-    fn gsoap_support(&self, wsdl2h: &Path) -> GsoapSupport {
-        GsoapSupport::installed(wsdl2h)
+    /// The file or folder `path` in the `share` folder that belongs to a
+    /// program. Scripts call it `name`.
+    fn share(
+        &self,
+        _program: &str,
+        executable: &OsStr,
+        _name: &str,
+        path: &str,
+    ) -> Option<PathBuf> {
+        let prefix = Path::new(executable).parent().and_then(Path::parent);
+        let prefixes = prefix.into_iter();
+        let mut found = prefixes
+            .chain(["/usr/local", "/usr"].map(Path::new))
+            .map(|prefix| prefix.join("share").join(path.trim_end_matches('/')));
+        found.find(|path| path.exists())
     }
 
     /// Run `tool` on `input` to write `output`.
@@ -201,8 +195,7 @@ mod tests {
     struct Schema(PathBuf, PathBuf);
 
     impl Input for Schema {
-        const TOOLS: &[Tool] = &[Tool::Wsdl2h];
-        const PUBLIC_DIR: Option<&str> = Some("protobuf");
+        const TOOLS: &[Tool] = &[Tool::KdWsdl2Cpp];
 
         fn path(&self) -> &Path {
             &self.0
@@ -210,10 +203,6 @@ mod tests {
 
         fn imports(&self) -> impl Iterator<Item = &Path> {
             std::iter::once(self.1.as_path())
-        }
-
-        fn headers(&self) -> impl Iterator<Item = PathBuf> {
-            std::iter::once(self.0.with_extension("pb.h"))
         }
     }
 
@@ -231,7 +220,6 @@ mod tests {
         );
         assert!(shaders.produces(Role::Resource) && !shaders.produces(Role::Source));
         assert_eq!(shaders.summary(), ["qsb: 2 shaders"]);
-        assert_eq!(shaders.public_dir(), None);
 
         let schemas = vec![Schema("m.proto".into(), "other.proto".into())];
         assert_eq!(
@@ -239,8 +227,6 @@ mod tests {
             [Path::new("m.proto"), Path::new("other.proto")]
         );
         assert!(schemas.produces(Role::Source));
-        assert_eq!(schemas.summary(), ["wsdl2h m.proto"]);
-        assert_eq!(schemas.public_dir(), Some("protobuf"));
-        assert_eq!(schemas.headers().collect::<Vec<_>>(), [Path::new("m.pb.h")]);
+        assert_eq!(schemas.summary(), ["kdwsdl2cpp m.proto"]);
     }
 }

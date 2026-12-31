@@ -181,7 +181,7 @@ for stable behavior. Track architecture findings and measurements in the
   for three libraries. [Component discovery](crates/deps/src/codegen/inputs.rs)
   now resolves each name and lookup rule once, in first-use order.
   The [regression](crates/deps/src/system.rs) failed before the change
-  and passed afterward. A [mixed Qt and KD SOAP test](crates/deps/src/soap.rs)
+  and passed afterward. A [mixed Qt and KD SOAP test](crates/deps/src/system.rs)
   checks that the two generators can still require different lookups for
   `Qt6Core`.
 - [x] **HIGH · Stale generated resources in native builds.** At `51e66f5`,

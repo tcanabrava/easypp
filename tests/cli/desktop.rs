@@ -2212,6 +2212,25 @@ fn qt_qml_named_module_registers_and_lints_cpp_types() {
     assert!(diagnostics.contains("QML_IMPORT_PATH"), "{diagnostics}");
 }
 
+#[test]
+fn kconfig_errors_name_the_configuration_and_the_schema() {
+    let p = Project::temporary("kconfig-errors");
+    p.write("src/bin/demo/main.cpp", "int main() {}\n")
+        .write("src/bin/demo/options.kcfgc", "ClassName=Options\n");
+    let fails = |expected: &str| {
+        let error = p.fails(&["build"]);
+        assert!(error.contains(expected), "{error}");
+    };
+    fails("src/bin/demo/options.kcfgc: missing File= schema");
+    p.write(
+        "src/bin/demo/options.kcfgc",
+        "ClassName=Options\n File = schemas/options.kcfg \n",
+    );
+    fails(
+        "src/bin/demo/options.kcfgc: KConfig schema src/bin/demo/schemas/options.kcfg does not exist",
+    );
+}
+
 /// Exercises real KConfig output, including its generated Q_OBJECT class,
 /// transitive library headers, schema edits and recovery of either output.
 

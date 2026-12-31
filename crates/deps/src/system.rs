@@ -67,6 +67,13 @@ pub fn validate_header_providers() -> Result<(), String> {
     HEADER_PROVIDERS.as_ref().map(|_| ()).map_err(Clone::clone)
 }
 
+/// The runtime library of generated C code for SOAP.
+pub const GSOAP_C: &str = "gsoap";
+/// Its header needs `locale_t`, and generated C headers contain empty structs.
+pub const GSOAP_C_FLAGS: [&str; 2] = ["-D_GNU_SOURCE", "-Wno-pedantic"];
+/// How CMake finds the package with the targets of KD SOAP.
+pub const KDSOAP_CMAKE_PACKAGE: &str = "KDSoap CONFIG NAMES KDSoap-qt6 KDSoap-Qt6 KDSoap";
+
 /// The pins of the user, which win over the choices of a project.
 fn environment_pins() -> Option<&'static BTreeMap<String, String>> {
     HEADER_PROVIDERS.as_ref().ok()
@@ -1561,9 +1568,9 @@ impl System {
         }
         if deps
             .iter()
-            .any(|dep| matches!(dep, SysDep::Pkg(name) if name == crate::soap::GSOAP_C))
+            .any(|dep| matches!(dep, SysDep::Pkg(name) if name == GSOAP_C))
         {
-            for flag in crate::soap::GSOAP_C_FLAGS {
+            for flag in GSOAP_C_FLAGS {
                 push_unique(&mut out, flag.into());
             }
         }
@@ -2390,7 +2397,13 @@ mod tests {
     fn scripted(files: &[&str], includes: &mut BTreeSet<String>) -> Vec<crate::scripted::Input> {
         let files: Vec<_> = files.iter().map(PathBuf::from).collect();
         let scripts = [crate::scripted::Script::built_in()];
-        crate::scripted::discover(&scripts, Path::new("app"), &files, includes, &|_| false).unwrap()
+        let component = crate::scripted::Component {
+            base: Path::new("app"),
+            files: &files,
+            installed: &|_| false,
+            soap: &[],
+        };
+        crate::scripted::discover(&scripts, &component, includes).unwrap()
     }
 
     #[test]
@@ -2425,6 +2438,38 @@ mod tests {
         assert_eq!(
             inputs.packages(&system).unwrap(),
             ["gio-2.0", "grpc++", "protobuf"].map(|name| SysDep::Pkg(name.into()))
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn qt_resource_alias_does_not_satisfy_kdsoap_package_lookup() {
+        let snapshot = Snapshot {
+            packages: ["qt6-core", "KDSoap::kdsoap"]
+                .map(|name| Package {
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        let system = System::new(snapshot, Default::default(), Default::default());
+        let mut inputs = crate::codegen::Inputs::default();
+        inputs.qt.qrc.push("app.qrc".into());
+        assert_eq!(
+            inputs.packages(&system).unwrap(),
+            [SysDep::Pkg("qt6-core".into())]
+        );
+        // Schemas must be inside the project, which is the current directory.
+        let project = tempfile::tempdir_in(".").unwrap();
+        let wsdl = project.path().join("service.wsdl");
+        fs::write(&wsdl, "<definitions/>").unwrap();
+        let mut includes = BTreeSet::from(["wsdl_service.h".into()]);
+        inputs.scripted = scripted(&[wsdl.to_str().unwrap()], &mut includes);
+        assert!(includes.is_empty());
+        assert_eq!(
+            inputs.packages(&system).unwrap_err(),
+            format!("{} needs the Qt6Core development package", wsdl.display())
         );
     }
 

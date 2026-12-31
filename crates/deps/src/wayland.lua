@@ -3,26 +3,11 @@
 
 local tools = "the Wayland development tools"
 
-local function by_stem(files)
-  local stems = {}
-  for _, file in ipairs(files) do
-    stems[file.stem] = stems[file.stem] or {}
-    table.insert(stems[file.stem], file)
-  end
-  return stems
-end
-
-local function sorted(set)
-  local list = {}
-  for name in pairs(set) do table.insert(list, name) end
-  table.sort(list)
-  return list
-end
-
 -- The name of a protocol, the interfaces it defines, and those it uses.
 local function read(file)
-  local elements = xml(file.path, "protocol", { protocol = "name", interface = "name", arg = "interface" })
-  if not elements then return nil end
+  local elements, problem = xml(file.path, { protocol = "name", interface = "name", arg = "interface" })
+  if not elements then error(file.path .. ": " .. problem, 0) end
+  if elements.root ~= "protocol" or not elements[1] or elements[1].tag ~= "protocol" then return nil end
   local protocol = { file = file, name = elements[1].value:gsub("_", "-"), defines = {}, uses = {} }
   if not protocol.name:match("^[%w-]+$") then
     error(file.path .. " has an invalid Wayland protocol name", 0)
@@ -66,6 +51,7 @@ generator {
   includes = "qwayland-*.h",
   together = true,
   packages = { "Qt6Core", "wayland-client" },
+  qt = true,
   counted = { "qtwaylandscanner", "protocols" },
   cmake_directory = "qt-wayland",
   describe = function(files, component)

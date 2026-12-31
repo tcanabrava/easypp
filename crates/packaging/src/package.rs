@@ -6,7 +6,7 @@ use easypp_core::{
     macro_names::{MacroNames, Words},
     source::has_header_extension,
 };
-use easypp_deps::{soap, system::SysDep};
+use easypp_deps::system::{self, SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::fs;
@@ -348,7 +348,7 @@ impl<'a> CMakePackages<'a> {
                     check_name(package)?;
                     packages.needs_qt_core |= qt;
                     packages.native.insert(if target.starts_with("KDSoap::") {
-                        soap::KD_CMAKE_PACKAGE
+                        system::KDSOAP_CMAKE_PACKAGE
                     } else {
                         package
                     });
@@ -415,11 +415,11 @@ impl<'a> CMakePackages<'a> {
                     .join(";");
                 let _ = writeln!(w, r#"_easypp_check_abi({name} {var} "{expected}")"#);
                 let _ = writeln!(w, "_easypp_join_linker_options(PkgConfig::{var})");
-                if !installed && name == soap::GSOAP_C {
+                if !installed && name == system::GSOAP_C {
                     let _ = writeln!(
                         w,
                         "target_compile_options(PkgConfig::{var} INTERFACE {})",
-                        soap::GSOAP_C_FLAGS.join(" ")
+                        system::GSOAP_C_FLAGS.join(" ")
                     );
                 }
             }

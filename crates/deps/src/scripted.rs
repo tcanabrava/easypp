@@ -1,12 +1,13 @@
 //! Code generators that a Lua script describes: easypp's own for Flex, Bison,
-//! GLib, gettext, Protocol Buffers and Wayland, and those that installed
-//! libraries ship. A script names the files it recognizes and the commands for
-//! them. Easypp plans and runs these like its other generators.
+//! GLib, gettext, Protocol Buffers, Wayland, KConfig and SOAP, and those that
+//! installed libraries ship. A script names the files it recognizes and the
+//! commands for them. Easypp plans and runs these like its other generators.
 
-use crate::codegen::{self, DepfileFormat, Host, Package, Role, Stage, Step, Tool};
+use crate::codegen::{self, DepfileFormat, Host, Package, Plan, Role, Stage, Step, Tool};
 use crate::system::System;
 use easypp_core::{
     layout, process,
+    project_config::{SoapBackend, SoapBinding},
     source::{Lang, has_header_extension},
 };
 use glob::Pattern;
@@ -16,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 
 /// The output folder for the generators of installed libraries.
 pub const LIBRARY_DIR: &str = "library-generators";
@@ -27,6 +28,8 @@ pub const VARIABLE: &str = "easypp_generator";
 pub const GDBUS_DIR: &str = "gdbus";
 /// The output folder with sources that `protoc` writes.
 pub const PROTOBUF_DIR: &str = "protobuf";
+/// The output folder with SOAP bindings.
+pub const SOAP_DIR: &str = "soap";
 
 /// The fields of a `generator { ... }` declaration in any script.
 const LIBRARY_FIELDS: [&str; 9] = [
@@ -34,9 +37,12 @@ const LIBRARY_FIELDS: [&str; 9] = [
 ];
 
 /// Those that easypp's own scripts can also use.
-const OWN_FIELDS: [&str; 18] = [
+const OWN_FIELDS: [&str; 28] = [
     // The output folder in CMake builds, if it has another name there.
     "cmake_directory",
+    // A CMake package and its function that adds the generated sources to a
+    // variable. CMake builds then use it instead of the command.
+    "cmake_function",
     // For `easypp info`: a program and what to call its inputs. It then prints
     // their number instead of a line for each.
     "counted",
@@ -44,24 +50,38 @@ const OWN_FIELDS: [&str; 18] = [
     "depfile_format",
     // The output folder of the component. Without it, the component's own.
     "directory",
-    // Find `packages` only by their exact names.
+    // Find `packages` only by their exact names. "cmake" also finds the targets
+    // of CMake packages.
     "exact",
     // Project folders to search instead of a component's. `/**` includes the
     // folders inside. The outputs are data files, relative to `share`.
     "folders",
+    // An output of an earlier command that this one reads instead of `input`.
+    "from",
+    // Other project files that the command reads, as `{import1}` and so on.
+    "imports",
     // Describe `files` together, even without any, if the component includes a
     // header with such a name.
     "includes",
+    // The generated source includes the output of moc itself.
+    "includes_moc",
     // Set by `describe` for `together`: the file or folder that the command reads.
     "input",
     // What to install when the program is missing.
     "install",
+    // What moc writes for the generated header.
+    "moc",
     // A second program that the first one runs, and what to install for it.
     "plugin",
     // A folder of its own, for a program that also writes undeclared files.
     "private",
+    // Headers of `packages` that need no other library.
+    "provides",
     // Install the generated headers with a library.
     "public",
+    // The generated code belongs to Qt's. It is made and linked before that of
+    // the other scripts.
+    "qt",
     // Run the program by its full path.
     "resolve",
     // The output registers itself when a program starts, so programs link it
@@ -70,6 +90,12 @@ const OWN_FIELDS: [&str; 18] = [
     // The folder that inputs name each other from. Outputs can then use the
     // path from there, as `{relative}`, and are included by that path.
     "root",
+    // The table in easypp.conf with settings for `component.settings`.
+    "settings",
+    // Files that the program's installation has in `share`, as placeholders. A
+    // name that ends in a slash is a folder. A list inside `command` is left
+    // out if one of its files is missing.
+    "share",
     // The program writes the output to its standard output.
     "stdout",
     // What easypp calls the inputs.
@@ -77,6 +103,8 @@ const OWN_FIELDS: [&str; 18] = [
     // `describe` gets a list of all files, and what the component includes. It
     // returns one command or a list of them.
     "together",
+    // Other files to write, with their contents.
+    "writes",
 ];
 
 /// The loaded script of one library, or one of easypp's own.
@@ -101,6 +129,7 @@ struct Rule {
     flags: Vec<String>,
     folders: Vec<String>,
     includes: Vec<Pattern>,
+    settings: bool,
     together: bool,
     resource: bool,
     table: Table,
@@ -124,6 +153,17 @@ enum Piece {
     Index,
     Plugin,
     Root,
+    Import(usize),
+    /// A file from the program's `share` folder.
+    Share(String),
+}
+
+/// An argument of a command.
+#[derive(Clone, Debug)]
+struct Word {
+    pieces: Vec<Piece>,
+    /// The files from `share` that it needs. Without them it is left out.
+    share: Vec<String>,
 }
 
 /// A program that has to be on PATH.
@@ -150,6 +190,21 @@ pub struct Input {
     tool: Option<Tool>,
     counted: Option<(String, String)>,
     cmake_directory: Option<String>,
+    cmake_function: Option<(String, String)>,
+    /// Whether it belongs to the generators of Qt.
+    qt: bool,
+    /// Other project files that the command reads.
+    imports: Vec<PathBuf>,
+    /// The output of an earlier command that it reads instead of `path`.
+    from: Option<PathBuf>,
+    /// Whether another command reads its output.
+    intermediate: bool,
+    moc: Option<PathBuf>,
+    includes_moc: bool,
+    provides: Vec<String>,
+    /// Files in the `share` folder of the program's installation.
+    share: BTreeMap<String, String>,
+    writes: Vec<(PathBuf, String)>,
     stdout: bool,
     package: Option<String>,
     /// The folder for its outputs. Empty for that of the component.
@@ -160,7 +215,7 @@ pub struct Input {
     resource: Option<usize>,
     language: Option<Lang>,
     flags: Vec<String>,
-    command: Vec<Vec<Piece>>,
+    command: Vec<Word>,
     /// Relative to the output folder.
     outputs: Vec<PathBuf>,
     depfile: Option<PathBuf>,
@@ -169,9 +224,41 @@ pub struct Input {
     plugin: Option<Program>,
     root: Option<PathBuf>,
     depfile_format: DepfileFormat,
-    exact: bool,
-    /// pkg-config packages that the generated code uses.
+    exact: Exact,
+    /// pkg-config packages that the generated code uses, or a header of one in
+    /// angle brackets.
     packages: Vec<String>,
+}
+
+/// How to find a package by its name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Exact {
+    No,
+    Yes,
+    /// Also the targets of CMake packages.
+    CMake,
+}
+
+/// What the scripts can learn about a component.
+pub struct Component<'a> {
+    pub base: &'a Path,
+    /// The files it owns.
+    pub files: &'a [PathBuf],
+    /// Whether a library has a header.
+    pub installed: &'a dyn Fn(&str) -> bool,
+    pub soap: &'a [SoapBinding],
+}
+
+impl Component<'_> {
+    /// The `[[soap]]` entries for this component.
+    fn settings(&self) -> impl Iterator<Item = &SoapBinding> {
+        self.soap
+            .iter()
+            .filter(|entry| match entry.component.as_deref() {
+                Some(component) => component == self.base,
+                None => self.files.contains(&entry.wsdl),
+            })
+    }
 }
 
 impl Script {
@@ -179,11 +266,14 @@ impl Script {
     pub fn built_in() -> Self {
         // Their commands run, and their objects are linked, in this order.
         let chunks = [
+            ("common.lua", include_str!("common.lua")),
             ("wayland.lua", include_str!("wayland.lua")),
+            ("kconfig.lua", include_str!("kconfig.lua")),
             ("gettext.lua", include_str!("gettext.lua")),
-            ("glib.lua", include_str!("glib.lua")),
             ("grammar.lua", include_str!("grammar.lua")),
+            ("glib.lua", include_str!("glib.lua")),
             ("protobuf.lua", include_str!("protobuf.lua")),
+            ("soap.lua", include_str!("soap.lua")),
         ];
         let fields = [&LIBRARY_FIELDS[..], &OWN_FIELDS].concat();
         let (lua, rules) = run(&chunks, fields.clone()).expect("valid built-in scripts");
@@ -239,10 +329,7 @@ impl Script {
     }
 
     fn rules_for(&self, path: &Path) -> impl Iterator<Item = &Rule> {
-        let name = Path::new(path.file_name().unwrap_or_default());
-        self.rules
-            .iter()
-            .filter(move |rule| rule.folders.is_empty() && !rule.together && rule.matches(name))
+        self.rules.iter().filter(|rule| rule.recognizes(path))
     }
 
     /// The command for a file, unless the script skips it. `index` counts
@@ -260,23 +347,51 @@ impl Script {
 
     /// What `describe` learns about a component: its folder, and the headers it
     /// includes that the project does not have. Of those that the rule asks for,
-    /// `installed` has the ones of a library.
+    /// `installed` has the ones of a library. `files()` lists its files, and
+    /// `settings` those from easypp.conf.
     fn component(
         &self,
         rule: &Rule,
-        base: &Path,
+        of: &Component,
         unresolved: &BTreeSet<String>,
-        installed: &dyn Fn(&str) -> bool,
     ) -> mlua::Result<Table> {
         let component = self.lua.create_table()?;
-        component.set("folder", base.to_str().map(|base| base.replace('\\', "/")))?;
+        let folder = of.base.to_str().map(|base| base.replace('\\', "/"));
+        component.set("folder", folder)?;
         let includes = unresolved.iter().map(|name| (name.as_str(), true));
         component.set("includes", self.lua.create_table_from(includes)?)?;
         let installed = unresolved
             .iter()
-            .filter(|name| rule.includes(name) && installed(name))
+            .filter(|name| rule.includes(name) && (of.installed)(name))
             .map(|name| (name.as_str(), true));
         component.set("installed", self.lua.create_table_from(installed)?)?;
+        if rule.settings {
+            let settings = of.settings().map(|setting| {
+                let table = file_table(&self.lua, &setting.wsdl)?;
+                let backend = match setting.backend {
+                    SoapBackend::Kdsoap => "kdsoap",
+                    SoapBackend::Gsoap => "gsoap",
+                };
+                table.set("backend", backend)?;
+                table.set("header", setting.header.as_deref())?;
+                Ok(table)
+            });
+            component.set("settings", settings.collect::<mlua::Result<Vec<_>>>()?)?;
+            let files = of.files.to_vec();
+            let files = self.lua.create_function(move |lua, ()| {
+                let files = files.iter().filter_map(|path| {
+                    let name = path.file_name()?.to_str()?;
+                    let language = match Lang::of(path) {
+                        Some(Lang::C) => Some("c"),
+                        Some(Lang::Cpp) => Some("c++"),
+                        _ => None,
+                    };
+                    Some(lua.create_table_from([("name", Some(name)), ("language", language)]))
+                });
+                files.collect::<mlua::Result<Vec<_>>>()
+            })?;
+            component.set("files", files)?;
+        }
         Ok(component)
     }
 
@@ -306,9 +421,14 @@ impl Script {
             described.sequence_values().collect::<mlua::Result<_>>()?
         };
         let commands = commands.into_iter();
-        commands
+        let mut commands = commands
             .map(|table| self.input(rule, Some(table), files, 0))
-            .collect()
+            .collect::<mlua::Result<Vec<_>>>()?;
+        let read: BTreeSet<_> = commands.iter().filter_map(|c| c.from.clone()).collect();
+        for command in &mut commands {
+            command.intermediate = command.outputs.iter().any(|path| read.contains(path));
+        }
+        Ok(commands)
     }
 
     fn input(
@@ -367,9 +487,16 @@ impl Script {
             }),
             _ => None,
         };
+        let imports: Vec<_> = list("imports")?.into_iter().map(PathBuf::from).collect();
+        let table = |field: &str| -> mlua::Result<BTreeMap<String, String>> {
+            Ok(Option::from_lua(get(field)?, &self.lua)?.unwrap_or_default())
+        };
+        let share = table("share")?;
         let templates = Templates {
             script: self,
             fixed,
+            imports: imports.len(),
+            share: share.keys().cloned().collect(),
             has_plugin: plugin.is_some(),
             has_root: root.is_some(),
             index: rule.resource.then_some(index),
@@ -387,11 +514,28 @@ impl Script {
             path.map(|path| templates.output(&path)).transpose()
         };
         let depfile = output("depfile")?;
-        let command = list("command")?
-            .iter()
-            .map(|word| templates.word(word, outputs.len(), depfile.is_some()))
-            .collect::<mlua::Result<Vec<_>>>()?;
-        let mut executable = executable(command.first())?;
+        let mut command = Vec::new();
+        for words in self.words(get("command")?)? {
+            let group = matches!(words, Words::Group(_));
+            let words = match words {
+                Words::One(word) => vec![word],
+                Words::Group(words) => words,
+            };
+            let words = words
+                .iter()
+                .map(|word| templates.word(word, outputs.len(), depfile.is_some()))
+                .collect::<mlua::Result<Vec<_>>>()?;
+            let share = words.iter().flatten().filter_map(|piece| match piece {
+                Piece::Share(name) if group => Some(name.clone()),
+                _ => None,
+            });
+            let share: Vec<_> = share.collect();
+            command.extend(words.into_iter().map(|pieces| Word {
+                pieces,
+                share: share.clone(),
+            }));
+        }
+        let mut executable = executable(command.first().map(|word| &word.pieces))?;
         let tool = match self.package {
             Some(_) => None,
             None => executable.to_str().and_then(Tool::named),
@@ -401,6 +545,18 @@ impl Script {
         {
             executable = path.into();
         }
+        let pair = |field: &str| -> mlua::Result<Option<(String, String)>> {
+            Ok(match list(field)?.as_slice() {
+                [first, second] => Some((first.clone(), second.clone())),
+                _ => None,
+            })
+        };
+        let exact = match (&self.package, get("exact")?) {
+            (Some(_), _) => Exact::Yes,
+            (None, Value::String(_)) => Exact::CMake,
+            (None, Value::Boolean(true)) => Exact::Yes,
+            _ => Exact::No,
+        };
         let name = optional("name")?.or_else(|| self.package.clone());
         let directory = match self.package {
             Some(_) => Some(LIBRARY_DIR.to_owned()),
@@ -418,11 +574,21 @@ impl Script {
             title: optional("title")?,
             install: optional("install")?,
             tool,
-            counted: match list("counted")?.as_slice() {
-                [program, inputs] => Some((program.clone(), inputs.clone())),
-                _ => None,
-            },
+            counted: pair("counted")?,
             cmake_directory: optional("cmake_directory")?,
+            cmake_function: pair("cmake_function")?,
+            qt: flag("qt")?,
+            imports,
+            from: output("from")?,
+            intermediate: false,
+            moc: output("moc")?,
+            includes_moc: flag("includes_moc")?,
+            provides: list("provides")?,
+            share,
+            writes: table("writes")?
+                .into_iter()
+                .map(|(path, text)| Ok((templates.output(&path)?, text)))
+                .collect::<mlua::Result<_>>()?,
             stdout: flag("stdout")?,
             package: self.package.clone(),
             directory: directory.unwrap_or_default(),
@@ -443,9 +609,34 @@ impl Script {
                 Some("protoc") => DepfileFormat::Protoc,
                 _ => DepfileFormat::Make,
             },
-            exact: self.package.is_some() || flag("exact")?,
+            exact,
         })
     }
+
+    /// The words of a command. Easypp's own scripts can group some in a list.
+    fn words(&self, command: Value) -> mlua::Result<Vec<Words>> {
+        match command {
+            Value::Table(list) if self.package.is_none() => list
+                .sequence_values()
+                .map(|word| match word? {
+                    Value::Table(words) => {
+                        strings("command", Value::Table(words)).map(Words::Group)
+                    }
+                    word => string("command", word).map(Words::One),
+                })
+                .collect(),
+            Value::Nil => Ok(Vec::new()),
+            command => Ok(strings("command", command)?
+                .into_iter()
+                .map(Words::One)
+                .collect()),
+        }
+    }
+}
+
+enum Words {
+    One(String),
+    Group(Vec<String>),
 }
 
 impl Rule {
@@ -455,6 +646,11 @@ impl Rule {
 
     fn matches_path(&self, path: &Path) -> bool {
         self.matches(Path::new(path.file_name().unwrap_or_default()))
+    }
+
+    /// Whether it describes this file of a component on its own.
+    fn recognizes(&self, path: &Path) -> bool {
+        self.folders.is_empty() && !self.together && self.matches_path(path)
     }
 
     fn includes(&self, header: &str) -> bool {
@@ -559,6 +755,7 @@ fn run(chunks: &[(&str, &str)], fields: Vec<&'static str>) -> mlua::Result<(Lua,
                 language,
                 flags: list("flags")?,
                 folders: list("folders")?,
+                settings: table.contains_key("settings")?,
                 together: table.get("together")?,
                 resource: table.get("resource")?,
                 table,
@@ -573,22 +770,52 @@ fn run(chunks: &[(&str, &str)], fields: Vec<&'static str>) -> mlua::Result<(Lua,
 
 /// Functions for easypp's own scripts.
 fn add_helpers(lua: &Lua) -> mlua::Result<()> {
-    // xml(path, root, { tag = attribute, ... }) lists the elements with these
-    // attributes, starting with the root. nil if the root is another one.
-    let xml = lua.create_function(
-        |lua, (path, root, wanted): (String, String, BTreeMap<String, String>)| {
-            let Some(found) = xml_elements(Path::new(&path), &root, &wanted)
-                .map_err(|error| Error::runtime(format!("{path}: {error}")))?
-            else {
-                return Ok(None);
-            };
-            let elements = found
-                .into_iter()
-                .map(|(tag, value)| lua.create_table_from([("tag", tag), ("value", value)]));
-            elements.collect::<mlua::Result<Vec<_>>>().map(Some)
-        },
-    )?;
+    // xml(path, { tag = attributes, ... }) lists the elements with these
+    // attributes. `root` is the tag of the first element. Without a list, nil,
+    // the reason and whether the file is readable.
+    let xml = lua.create_function(|lua, (path, wanted): (String, Table)| {
+        let mut tags = BTreeMap::new();
+        for pair in wanted.pairs::<String, Value>() {
+            let (tag, attributes) = pair?;
+            tags.insert(tag, strings("xml", attributes)?);
+        }
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => return Ok((None, Some(error.to_string()), false)),
+        };
+        let (root, found) = match xml_elements(&text, &tags) {
+            Ok(found) => found,
+            Err(error) => return Ok((None, Some(error.to_string()), true)),
+        };
+        let elements = lua.create_table()?;
+        elements.set("root", root)?;
+        for (tag, value) in found {
+            elements.push(lua.create_table_from([("tag", tag), ("value", value)])?)?;
+        }
+        Ok((Some(elements), None, true))
+    })?;
     lua.globals().set("xml", xml)?;
+    // project_file(folder, name) is the file that others in `folder` call
+    // `name`, and its path. `real` is where it is in the project, unless it is
+    // outside. Without a file, nil, the path and the reason.
+    let project_file = lua.create_function(|lua, (folder, name): (String, String)| {
+        let path = Path::new(&folder).join(name);
+        let shown = path.to_string_lossy().into_owned();
+        let real = match path.canonicalize() {
+            Ok(real) if real.is_file() => real,
+            Ok(_) => return Ok((None, shown, Some("it is not a file".to_owned()))),
+            Err(error) => return Ok((None, shown, Some(error.to_string()))),
+        };
+        let file = file_table(lua, &path)?;
+        let root = env::current_dir().and_then(|root| root.canonicalize());
+        let root = root.map_err(Error::external)?;
+        if let Ok(inside) = real.strip_prefix(root) {
+            let inside = inside.to_str().map(|path| path.replace('\\', "/"));
+            file.set("real", inside)?;
+        }
+        Ok((Some(file), shown, None))
+    })?;
+    lua.globals().set("project_file", project_file)?;
     // data_files(packages, folders, pattern) lists installed data files, first
     // those in the `pkgdatadir` of the pkg-config packages, then those in the
     // folders with these names in XDG_DATA_DIRS.
@@ -612,41 +839,37 @@ fn add_helpers(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set("data_files", data_files)
 }
 
-/// The tag and the value of the wanted attribute, in document order.
+/// The tag of the first element, and the tags and values of the wanted
+/// attributes in document order. Namespaces of tags are ignored.
+#[expect(clippy::type_complexity, reason = "pairs of tags and values")]
 fn xml_elements(
-    path: &Path,
-    root: &str,
-    wanted: &BTreeMap<String, String>,
-) -> Result<Option<Vec<(String, String)>>, quick_xml::Error> {
-    let mut reader = Reader::from_file(path)?;
-    let mut buffer = Vec::new();
+    text: &str,
+    wanted: &BTreeMap<String, Vec<String>>,
+) -> Result<(Option<String>, Vec<(String, String)>), quick_xml::Error> {
+    let mut reader = Reader::from_str(text);
+    let mut root = None;
     let mut found = Vec::new();
     loop {
-        match reader.read_event_into(&mut buffer)? {
+        match reader.read_event()? {
             Event::Start(node) | Event::Empty(node) => {
-                let tag = node.name();
+                let tag = node.local_name();
                 let tag: &str = tag.as_ref();
-                let first = found.is_empty();
-                if first && tag != root {
-                    return Ok(None);
-                }
-                let value = match wanted.get(tag) {
-                    Some(name) => node.try_get_attribute(name.as_str())?,
-                    None => None,
+                root.get_or_insert_with(|| tag.to_owned());
+                let Some(names) = wanted.get(tag) else {
+                    continue;
                 };
-                match value {
-                    Some(value) => {
-                        let value = value.normalized_value(XmlVersion::Implicit1_0)?;
+                for attribute in node.attributes() {
+                    let attribute = attribute?;
+                    let name: &str = attribute.key.as_ref();
+                    if names.iter().any(|wanted| wanted == name) {
+                        let value = attribute.normalized_value(XmlVersion::Implicit1_0)?;
                         found.push((tag.to_owned(), value.into_owned()));
                     }
-                    None if first => return Ok(None),
-                    None => {}
                 }
             }
-            Event::Eof => return Ok((!found.is_empty()).then_some(found)),
+            Event::Eof => return Ok((root, found)),
             _ => {}
         }
-        buffer.clear();
     }
 }
 
@@ -731,6 +954,8 @@ fn message(error: &Error) -> String {
 struct Templates<'a> {
     script: &'a Script,
     fixed: Vec<(&'static str, &'a str)>,
+    imports: usize,
+    share: Vec<String>,
     has_plugin: bool,
     has_root: bool,
     /// The number of a resource in its component.
@@ -797,7 +1022,7 @@ impl Templates<'_> {
         let path = PathBuf::from(pieces.into_iter().map(text_of).collect::<String>());
         let inside = path
             .components()
-            .all(|part| matches!(part, Component::Normal(_)));
+            .all(|part| matches!(part, path::Component::Normal(_)));
         if path.as_os_str().is_empty() || !inside {
             return Err(Error::runtime(format!(
                 "\"{text}\" must be a path inside the output folder"
@@ -821,6 +1046,14 @@ impl Templates<'_> {
                     return (1..=outputs)
                         .contains(&index)
                         .then_some(Piece::Output(index - 1));
+                }
+                if let Some(index) = name.strip_prefix("import").and_then(|n| n.parse().ok()) {
+                    return (1..=self.imports)
+                        .contains(&index)
+                        .then_some(Piece::Import(index - 1));
+                }
+                if self.share.iter().any(|file| file == name) {
+                    return Some(Piece::Share(name.to_owned()));
                 }
                 let value = self.script.variables.get(name)?;
                 Some(Piece::Variable {
@@ -864,20 +1097,18 @@ pub fn language(scripts: &[Script], path: &Path) -> Option<Lang> {
         .find_map(|rule| rule.language)
 }
 
-/// The files that the scripts recognize among those of the component in
-/// `base`. Headers they generate are removed from `unresolved`. `installed`
-/// tells whether a library has a header.
+/// The files that the scripts recognize among those of a component. Headers
+/// they generate are removed from `unresolved`.
 pub fn discover(
     scripts: &[Script],
-    base: &Path,
-    files: &[PathBuf],
+    component: &Component,
     unresolved: &mut BTreeSet<String>,
-    installed: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Input>, String> {
+    let files = component.files;
     let mut inputs = Vec::new();
     let mut names = BTreeSet::new();
     let mut add = |input: &Input, unresolved: &mut BTreeSet<String>| {
-        for output in &input.outputs {
+        for output in input.written() {
             if !names.insert((input.directory.clone(), output.clone())) {
                 return Err(format!(
                     "{} would generate a duplicate {} source for '{}'",
@@ -888,11 +1119,19 @@ pub fn discover(
             }
             unresolved.remove(&output.to_string_lossy().replace('\\', "/"));
         }
+        for header in &input.provides {
+            unresolved.remove(header);
+        }
         Ok(())
     };
-    for script in scripts {
+    // Rules apply in the order of the script, those for single files together.
+    let groups = scripts.iter().flat_map(|script| {
+        let groups = script.rules.chunk_by(|a, b| !a.together && !b.together);
+        groups.map(move |rules| (script, rules))
+    });
+    for (script, rules) in groups {
         for path in files {
-            for rule in script.rules_for(path) {
+            for rule in rules.iter().filter(|rule| rule.recognizes(path)) {
                 let index = inputs.iter().filter(|input: &&Input| input.is_resource());
                 let index = index.count();
                 let input = script.describe(rule, path, index).map_err(|error| {
@@ -910,14 +1149,14 @@ pub fn discover(
             }
         }
         let together = |rule: &&Rule| rule.together && rule.folders.is_empty();
-        for rule in script.rules.iter().filter(together) {
+        for rule in rules.iter().filter(together) {
             let files: Vec<_> = files
                 .iter()
                 .filter(|path| rule.matches_path(path))
                 .cloned()
                 .collect();
             let wanted = if rule.includes.is_empty() {
-                !files.is_empty()
+                !files.is_empty() || rule.settings && component.settings().next().is_some()
             } else {
                 unresolved.iter().any(|name| rule.includes(name))
             };
@@ -925,7 +1164,7 @@ pub fn discover(
                 continue;
             }
             let described = script
-                .component(rule, base, unresolved, installed)
+                .component(rule, component, unresolved)
                 .and_then(|component| script.describe_together(rule, &files, Some(component)));
             for input in described.map_err(|error| message(&error))? {
                 add(&input, unresolved)?;
@@ -977,14 +1216,14 @@ pub(crate) fn include_dirs(inputs: &[Input], gen_dir: &Path) -> Vec<PathBuf> {
 impl Input {
     /// The name of a program that has to be found on PATH.
     pub fn program(&self) -> Option<&str> {
-        bare_name(self.command.first()?)
+        bare_name(&self.command.first()?.pieces)
     }
 
     /// The pkg-config package of the generator and the variables it uses.
     pub fn variables(&self) -> impl Iterator<Item = (&str, &str)> {
         self.command
             .iter()
-            .flatten()
+            .flat_map(|word| &word.pieces)
             .filter_map(|piece| match piece {
                 Piece::Variable { name, .. } => Some((self.package()?, name.as_str())),
                 _ => None,
@@ -1091,6 +1330,35 @@ impl Input {
         self.counted.as_ref()
     }
 
+    /// Whether it belongs to the generators of Qt.
+    pub fn is_qt(&self) -> bool {
+        self.qt
+    }
+
+    /// Whether it continues what another command of the same input started.
+    pub fn follows(&self) -> bool {
+        self.from.is_some()
+    }
+
+    /// The CMake package and function that CMake builds use instead.
+    pub fn cmake_function(&self) -> Option<&(String, String)> {
+        self.cmake_function.as_ref()
+    }
+
+    /// The program that has these files in its `share` folder, their names and
+    /// their paths there.
+    pub fn share(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        let program = self.program();
+        let files = self.share.iter();
+        files.filter_map(move |(name, path)| Some((program?, name.as_str(), path.as_str())))
+    }
+
+    /// The outputs of the command, and the files that easypp writes itself.
+    fn written(&self) -> impl Iterator<Item = &PathBuf> {
+        let writes = self.writes.iter().map(|(path, _)| path);
+        self.outputs.iter().chain(writes)
+    }
+
     /// Whether programs link the output even from a static library.
     pub fn is_resource(&self) -> bool {
         self.resource.is_some()
@@ -1133,13 +1401,33 @@ impl Input {
 
     /// Generated headers that are installed with a library.
     pub fn public_headers(&self) -> impl Iterator<Item = &PathBuf> {
-        self.outputs
-            .iter()
-            .filter(|path| self.public && has_header_extension(path))
+        // Easypp's own scripts also generate headers with other extensions.
+        let own = self.package.is_none();
+        self.written().filter(move |path| {
+            self.public && (has_header_extension(path) || own && Lang::of(path).is_none())
+        })
     }
 
     pub fn script(&self) -> &Path {
         &self.script
+    }
+
+    /// The command and everything that goes with it, with outputs in `dir`.
+    pub fn plan(&self, plan: &mut Plan, dir: &Path, host: &dyn Host, component: &str) {
+        let step = self.step(dir, host, component);
+        let header = step.outputs().find(|path| has_header_extension(path));
+        let moc = header.zip(self.moc.as_ref()).and_then(|(header, moc)| {
+            let role = match self.includes_moc {
+                true => Role::Other,
+                false => Role::Source,
+            };
+            Some(host.moc(header, dir.join(moc))?.role(role))
+        });
+        plan.push(step);
+        plan.steps.extend(moc);
+        for (path, text) in &self.writes {
+            plan.write(dir.join(path), text.clone(), Role::Other);
+        }
     }
 
     /// The command, with outputs in `dir`.
@@ -1150,13 +1438,27 @@ impl Input {
             .map(|path| dir.join(host.literal(&path.to_string_lossy())));
         let dir = private.as_deref().unwrap_or(dir);
         let place = |path: &PathBuf| dir.join(host.literal(&path.to_string_lossy()));
-        let input = host.input(&self.path);
+        let input = match &self.from {
+            Some(from) => place(from),
+            None => host.input(&self.path),
+        };
         let outputs: Vec<_> = self.outputs.iter().map(place).collect();
         let depfile = self.depfile.as_ref().map(place);
         let root = self.root.as_ref().map(|root| host.source(root));
         let plugin = self.plugin.as_ref();
         let plugin = plugin.map(|plugin| host.program(&plugin.name, &plugin.path));
-        let expand = |pieces: &Vec<Piece>| {
+        let program = self.program().unwrap_or_default();
+        let share: BTreeMap<_, _> = self
+            .share
+            .iter()
+            .filter_map(|(name, path)| {
+                let found = host.share(program, &self.executable, name, path)?;
+                Some((name, (found, path.ends_with('/'))))
+            })
+            .collect();
+        let imports: Vec<_> = self.imports.iter().map(|path| host.source(path)).collect();
+        let expand = |word: &Word| {
+            let pieces = &word.pieces;
             let mut word = OsString::new();
             for piece in pieces {
                 match piece {
@@ -1173,6 +1475,10 @@ impl Input {
                     }
                     Piece::Plugin => word.extend(plugin.iter().map(|path| path.as_os_str())),
                     Piece::Root => word.extend(root.iter().map(|path| path.as_os_str())),
+                    Piece::Import(index) => word.push(&imports[*index]),
+                    Piece::Share(name) => {
+                        word.extend(share.get(name).iter().map(|(path, _)| path.as_os_str()));
+                    }
                     Piece::Index => word.push(self.resource.unwrap_or_default().to_string()),
                     Piece::Output(index) => word.push(&outputs[*index]),
                     Piece::OutputDir => word.push(dir),
@@ -1197,7 +1503,16 @@ impl Input {
             } else {
                 Role::Other
             })
-            .args(self.command[1..].iter().map(expand));
+            .args(
+                self.command[1..]
+                    .iter()
+                    .filter(|word| word.share.iter().all(|name| share.contains_key(name)))
+                    .map(expand),
+            );
+        let share = share.values().filter(|(_, folder)| !folder);
+        for path in share.map(|(path, _)| path).chain(&imports) {
+            step = step.depends_on(path);
+        }
         for output in others {
             step = if compiled(output) {
                 step.also_compiles(output.clone())
@@ -1215,6 +1530,8 @@ impl Input {
         }
         if self.is_resource() {
             step = step.stage(Stage::Generate);
+        } else if self.intermediate {
+            step = step.stage(Stage::Input);
         }
         if !self.files.is_empty() {
             // The folder itself changes when a file is added or removed.
@@ -1230,14 +1547,24 @@ impl codegen::Input for Input {
         &self.path
     }
 
+    fn imports(&self) -> impl Iterator<Item = &Path> {
+        self.imports.iter().map(PathBuf::as_path)
+    }
+
     fn tools(&self) -> impl Iterator<Item = Tool> {
-        self.tool.into_iter()
+        let moc = self.moc.as_ref().map(|_| Tool::Moc);
+        self.tool.into_iter().chain(moc)
     }
 
     fn packages(&self) -> impl Iterator<Item = Package<'_>> {
-        self.packages.iter().map(|name| match self.exact {
-            true => Package::Exact(name),
-            false => Package::Normalized(name),
+        self.packages.iter().map(|name| {
+            let header = name.strip_prefix('<').and_then(|n| n.strip_suffix('>'));
+            match (header, self.exact) {
+                (Some(header), _) => Package::OfHeader(header),
+                (None, Exact::CMake) => Package::ExactOrCMake(name),
+                (None, Exact::Yes) => Package::Exact(name),
+                (None, Exact::No) => Package::Normalized(name),
+            }
         })
     }
 
@@ -1253,6 +1580,10 @@ impl codegen::Input for Input {
 
     fn label(&self) -> String {
         let title = self.title.as_ref().unwrap_or(&self.name);
-        format!("{title} {}", self.path.display())
+        let path = match self.path.file_name() {
+            Some(name) if self.qt => Path::new(name),
+            _ => &self.path,
+        };
+        format!("{title} {}", path.display())
     }
 }

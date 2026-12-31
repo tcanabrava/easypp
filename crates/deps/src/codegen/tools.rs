@@ -17,8 +17,6 @@ enum Lookup {
     Qt,
     /// KDE Frameworks 6 tools in their private library directories or PATH.
     Kf6,
-    /// Plugins and binding generators need a resolved executable.
-    Executable,
     KdSoap,
 }
 
@@ -58,8 +56,6 @@ tools! {
     QtWaylandScanner: "qtwaylandscanner", Qt, "the Qt 6 Wayland development tools";
     KConfigCompiler: "kconfig_compiler_kf6", Kf6, "the KF6 Config development tools";
     KdWsdl2Cpp: "kdwsdl2cpp", KdSoap, "the Qt 6 KD SOAP development tools";
-    Wsdl2h: "wsdl2h", Executable, "the gSOAP development tools";
-    SoapCpp2: "soapcpp2", Executable, "the gSOAP development tools";
 }
 
 impl Tool {
@@ -72,7 +68,6 @@ impl Tool {
         match self.lookup() {
             Lookup::Qt | Lookup::Kf6 => Vec::new(),
             Lookup::KdSoap => vec!["kdwsdl2cpp-qt6", self.name()],
-            Lookup::Executable => vec![self.name()],
         }
     }
 }
@@ -220,7 +215,7 @@ fn locate(
 ) -> Result<Option<PathBuf>, String> {
     let name = tool.name();
     Ok(match tool.lookup() {
-        Lookup::KdSoap | Lookup::Executable => tool
+        Lookup::KdSoap => tool
             .path_names()
             .into_iter()
             .find_map(process::executable_in_path),
