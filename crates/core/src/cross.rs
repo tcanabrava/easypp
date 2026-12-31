@@ -304,6 +304,17 @@ impl Target {
         abi(&self.triple) == "msvc"
     }
 
+    /// Whether MXE supplies the target's libraries as DLLs.
+    pub fn uses_mxe_dlls(&self) -> bool {
+        self.mxe.is_some() && self.triple.ends_with(".shared")
+    }
+
+    /// The folder where MXE installs Qt 6, which has its own `bin` and `lib`.
+    pub fn mxe_qt(&self) -> Option<PathBuf> {
+        self.mxe.as_ref()?;
+        Some(self.sysroot.as_ref()?.join("qt6"))
+    }
+
     /// The architecture component of the triple, such as `aarch64`.
     pub fn arch(&self) -> &str {
         self.triple.split('-').next().unwrap_or_default()
@@ -398,10 +409,17 @@ impl Target {
         let Some(root) = &self.sysroot else {
             return Vec::new();
         };
-        self.lib_dirs()
+        let sdk = self
+            .lib_dirs()
             .into_iter()
             .chain(["usr/share", "share"].map(PathBuf::from))
-            .map(|dir| root.join(dir).join("pkgconfig"))
+            .map(|dir| root.join(dir));
+        // MXE's own pkg-config searches its Qt folder first too.
+        self.mxe_qt()
+            .map(|qt| qt.join("lib"))
+            .into_iter()
+            .chain(sdk)
+            .map(|dir| dir.join("pkgconfig"))
             .collect()
     }
 
@@ -594,6 +612,25 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("is not a Windows SDK"), "{error}");
         assert!(error.contains("xwin splat"), "{error}");
+    }
+
+    #[test]
+    fn mxe_qt_metadata_comes_before_other_packages() {
+        let sdk = tempfile::tempdir().unwrap();
+        let mxe = |triple: &str| {
+            let root = sdk.path().join(triple);
+            fs::create_dir(&root).unwrap();
+            let target = Target::new(triple.into(), Some(root), false).unwrap();
+            assert_eq!(
+                target.pkg_config_dirs()[0],
+                target.sysroot.as_ref().unwrap().join("qt6/lib/pkgconfig")
+            );
+            target
+        };
+        assert!(mxe("x86_64-w64-mingw32.shared").uses_mxe_dlls());
+        assert!(!mxe("x86_64-w64-mingw32.static").uses_mxe_dlls());
+        let gnu = target("x86_64-w64-mingw32");
+        assert!(gnu.mxe_qt().is_none() && !gnu.uses_mxe_dlls());
     }
 
     #[test]

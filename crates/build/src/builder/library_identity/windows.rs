@@ -229,6 +229,18 @@ pub(super) fn reference(
     identity(&unique_file(files)?, Format::Pe)
 }
 
+/// MinGW-w64 names its import libraries for Windows DLLs `libkernel32.a`.
+/// Those of other packages end in `.dll.a`, and a static library names no DLL.
+pub(super) fn has_system_import_library(libs: &Path, dll: &str) -> bool {
+    let Some(stem) = dll.strip_suffix(".dll") else {
+        return false;
+    };
+    generated::open_regular(&libs.join(format!("lib{stem}.a")))
+        .ok()
+        .and_then(|file| import_name(file).ok()?)
+        .is_some_and(|name| name == dll)
+}
+
 fn import_name(file: File) -> object::Result<Option<String>> {
     let data = ReadCache::new(file);
     let mut name = None;

@@ -431,7 +431,12 @@ impl IncludeIndex {
     }
 
     /// The includes of `path`, from the index if the file is unchanged.
-    pub fn includes(&mut self, path: &Path, known: &Known) -> Vec<String> {
+    pub fn includes(
+        &mut self,
+        path: &Path,
+        known: &Known,
+        cross: Option<&cross::Target>,
+    ) -> Vec<String> {
         let key = path.to_path_buf();
         let Some(stamp) = Stamp::read(path) else {
             return Vec::new();
@@ -445,7 +450,7 @@ impl IncludeIndex {
             return scan.includes.clone();
         }
         let text = if is_form(path) {
-            easypp_deps::qt::form_header(path)
+            easypp_deps::qt::form_header(path, cross)
         } else {
             fs::read(path)
                 .ok()
@@ -887,7 +892,7 @@ mod tests {
         let source = dir.path().join("main.c");
         fs::write(&source, "#include <demo.h>").unwrap();
         let mut index = IncludeIndex::default();
-        index.includes(&source, &easypp_core::cond::Platform::Linux.into());
+        index.includes(&source, &easypp_core::cond::Platform::Linux.into(), None);
         let snapshot = Snapshot {
             packages: vec![Package {
                 name: "demo".into(),

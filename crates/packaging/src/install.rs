@@ -12,6 +12,8 @@ use std::fmt::Write;
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(any(windows, target_os = "linux"))]
+mod dlls;
 #[cfg(any(not(target_os = "linux"), test))]
 mod folder;
 #[cfg(target_os = "linux")]
@@ -132,7 +134,9 @@ pub fn run(
     #[cfg(target_os = "linux")]
     let _relocated = linux::prepare(&built.plan, &mut files)?;
     #[cfg(windows)]
-    folder::runtime_dlls(&built.plan, &mut files)?;
+    dlls::add_native(&built.plan, &mut files)?;
+    #[cfg(target_os = "linux")]
+    dlls::add_mxe(&built.plan, &mut files)?;
     #[cfg(target_os = "macos")]
     let _relocated = {
         let mut search = BTreeMap::new();

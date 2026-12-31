@@ -477,35 +477,6 @@ fn publish(
     Ok(())
 }
 
-#[cfg(windows)]
-pub(super) fn runtime_dlls(
-    plan: &easypp_build::builder::BuildPlan<'_>,
-    files: &mut BTreeMap<PathBuf, PathBuf>,
-) -> Result<(), String> {
-    use easypp_build::builder;
-    use easypp_core::{process, source::Lang, toolchain};
-    let mut compilers = Vec::new();
-    for lang in [Lang::C, Lang::Cpp] {
-        let driver = toolchain::host(lang);
-        if let Some(path) = process::program_path(driver.program().as_ref())
-            && let Some(bin) = path.parent()
-        {
-            compilers.push(bin.to_owned());
-        }
-    }
-    let mut binaries = Vec::new();
-    super::for_each_binary(plan, |path, flags| {
-        let mut search = easypp_deps::system::dll_search_dirs(toolchain::link_flags());
-        search.extend(easypp_deps::system::dll_search_dirs(flags));
-        search.extend_from_slice(&compilers);
-        binaries.push((path, search));
-    });
-    for dll in builder::runtime_dlls(&binaries)? {
-        super::add_file(files, Path::new("bin").join(dll.file_name().unwrap()), dll)?;
-    }
-    Ok(())
-}
-
 #[cfg(all(test, not(miri)))]
 mod tests {
     use super::*;

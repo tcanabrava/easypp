@@ -128,10 +128,87 @@ fn identity(path: &Path, format: Format) -> Option<String> {
     unique(names.into_iter())
 }
 
+/// The DLLs that programs need beside them.
+#[derive(Default)]
+pub struct RuntimeDlls {
+    pub files: Vec<PathBuf>,
+    /// Imports that neither Windows nor the SDK provides.
+    pub warnings: Vec<String>,
+}
+
 /// Follow PE imports using each binary's ordered SDK and compiler directories.
 /// Project DLLs are already installed. Leave Windows system DLLs to the OS.
 pub fn runtime_dlls(binaries: &[(PathBuf, Vec<PathBuf>)]) -> Result<Vec<PathBuf>, String> {
     let system = std::env::var_os("SystemRoot").map(|dir| PathBuf::from(dir).join("System32"));
+    let dlls = follow_imports(binaries, |name| {
+        system.as_ref().is_some_and(|dir| dir.join(name).is_file())
+    })?;
+    for warning in &dlls.warnings {
+        easypp_core::ui::warn(warning);
+    }
+    Ok(dlls.files)
+}
+
+/// The same for programs built on another system. There is no Windows to ask
+/// for its DLLs, but MinGW-w64 has an import library for each of them.
+pub fn cross_runtime_dlls(
+    binaries: &[(PathBuf, Vec<PathBuf>)],
+    sdk_libs: &Path,
+) -> Result<RuntimeDlls, String> {
+    let mut known = HashMap::new();
+    follow_imports(binaries, |name| {
+        *known
+            .entry(name.to_owned())
+            .or_insert_with(|| windows::has_system_import_library(sdk_libs, name))
+    })
+}
+
+/// The names of the DLLs that a PE file imports, in lower case.
+pub fn dll_imports(path: &Path) -> Result<Vec<String>, String> {
+    let image = windows::Image::read(path)
+        .map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
+    Ok(image.imports.into_iter().map(|dep| dep.name).collect())
+}
+
+/// Windows ignores the case of file names. SDKs on other systems keep names
+/// such as Qt6Core.dll in folders that do not.
+#[derive(Default)]
+struct DllFolders(HashMap<PathBuf, HashMap<String, PathBuf>>);
+
+impl DllFolders {
+    fn find(&mut self, dir: &Path, name: &str) -> Option<PathBuf> {
+        let exact = dir.join(name);
+        if exact.is_file() {
+            return Some(exact);
+        }
+        if cfg!(windows) {
+            return None;
+        }
+        let files = self.0.entry(dir.to_owned()).or_insert_with(|| {
+            let mut paths: Vec<_> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .collect();
+            // Choose the same file every time if two names differ only in case.
+            paths.sort_unstable_by(|a, b| b.cmp(a));
+            paths
+                .into_iter()
+                .filter_map(|path| {
+                    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+                    Some((name, path))
+                })
+                .collect()
+        });
+        files.get(name).filter(|path| path.is_file()).cloned()
+    }
+}
+
+fn follow_imports(
+    binaries: &[(PathBuf, Vec<PathBuf>)],
+    mut is_system: impl FnMut(&str) -> bool,
+) -> Result<RuntimeDlls, String> {
     let mut project = HashMap::new();
     let mut pending = Vec::new();
     for (path, search) in binaries {
@@ -152,7 +229,8 @@ pub fn runtime_dlls(binaries: &[(PathBuf, Vec<PathBuf>)]) -> Result<Vec<PathBuf>
     let mut warned = HashSet::new();
     let mut visited = HashSet::new();
     let mut selected = HashMap::new();
-    let mut result = Vec::new();
+    let mut folders = DllFolders::default();
+    let mut result = RuntimeDlls::default();
     while let Some((path, search, external)) = pending.pop() {
         let importer =
             load(&path).map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
@@ -162,7 +240,7 @@ pub fn runtime_dlls(binaries: &[(PathBuf, Vec<PathBuf>)]) -> Result<Vec<PathBuf>
                 || name.contains(['/', '\\', ':'])
                 || name.starts_with("api-ms-")
                 || name.starts_with("ext-ms-")
-                || system.as_ref().is_some_and(|dir| dir.join(name).is_file())
+                || is_system(name)
             {
                 continue;
             }
@@ -170,15 +248,17 @@ pub fn runtime_dlls(binaries: &[(PathBuf, Vec<PathBuf>)]) -> Result<Vec<PathBuf>
             // pick up stale files beside project outputs in the build tree.
             let key = OsStr::new(name);
             let local = project.get(key);
-            let sibling = external.then(|| path.with_file_name(name));
-            let candidates = sibling.into_iter().chain(local.cloned()).chain(
+            let sibling = external
+                .then(|| folders.find(path.parent()?, name))
+                .flatten();
+            let mut candidates = sibling.into_iter().chain(local.cloned()).chain(
                 search
                     .iter()
                     .filter(|_| local.is_none())
-                    .map(|dir| dir.join(name)),
+                    .filter_map(|dir| folders.find(dir, name)),
             );
             let mut rejected = Vec::new();
-            let dll = candidates.filter(|p| p.is_file()).find(|candidate| {
+            let dll = candidates.find(|candidate| {
                 match load(candidate).and_then(|image| image.check(&importer, dep)) {
                     Ok(()) => true,
                     Err(reason) => {
@@ -196,7 +276,7 @@ pub fn runtime_dlls(binaries: &[(PathBuf, Vec<PathBuf>)]) -> Result<Vec<PathBuf>
                     ));
                 }
                 if warned.insert((search, key.to_owned())) {
-                    easypp_core::ui::warn(&format!(
+                    result.warnings.push(format!(
                         "{} imports {name}, which was not found in the SDK or compiler directories",
                         path.display()
                     ));
@@ -222,7 +302,7 @@ pub fn runtime_dlls(binaries: &[(PathBuf, Vec<PathBuf>)]) -> Result<Vec<PathBuf>
                 }
             } else {
                 selected.insert(key.to_owned(), dll.clone());
-                result.push(dll.clone());
+                result.files.push(dll.clone());
             }
             pending.push((dll, search, true));
         }

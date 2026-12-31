@@ -266,7 +266,7 @@ impl Discovery<'_> {
     pub(super) fn file_includes(&self, canonical: &Path) -> Vec<String> {
         self.index
             .borrow_mut()
-            .includes(canonical, self.opts.known())
+            .includes(canonical, self.opts.known(), self.opts.cross.as_ref())
     }
 
     /// A path relative to the project root, for messages.

@@ -229,7 +229,7 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
     plan.write_compile_commands()?;
 
     let owned = own_files(&project.root, project.exclusions())?;
-    let files: Vec<_> = owned
+    let mut files: Vec<_> = owned
         .iter()
         .filter(|file| match Lang::of(file) {
             Some(Lang::C) => true,
@@ -240,6 +240,20 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
             _ => false,
         })
         .collect();
+    if opts
+        .cross
+        .as_ref()
+        .is_some_and(|target| target.mxe.is_some())
+    {
+        let found = files.len();
+        files.retain(|file| Lang::of(file) != Some(Lang::Cpp) || file.starts_with(FIRMWARE_DIR));
+        let skipped = found - files.len();
+        if skipped > 0 {
+            ui::warn(&format!(
+                "clang-tidy cannot find the C++ headers of MXE's GCC. Skipped {skipped} C++ file(s). Run lint without --target to check them."
+            ));
+        }
+    }
     #[cfg(target_os = "linux")]
     let kernel_headers = files
         .iter()

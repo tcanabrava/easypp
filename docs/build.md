@@ -586,6 +586,8 @@ their targets from these files. It never runs CMake for this.
   project headers. It skips HIP and CUDA sources, including C++ files selected
   by `cuda_sources`. Warnings in excluded headers are filtered out, but
   compiler errors in those headers still fail lint when a source includes them.
+  For MXE targets, lint checks only C sources and warns about the C++ sources
+  that it skips, because clang-tidy cannot find the C++ headers of MXE's GCC.
   Firmware uses the board's target and compiler flags. For kernel
   modules, lint checks C sources and uses native Linux kernel headers when
   available. It does not run Kbuild or reproduce all its compiler options.

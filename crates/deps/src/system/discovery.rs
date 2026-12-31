@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 31; // Include private dependencies of static plugin packages.
+const RULES_VERSION: u32 = 32; // Look for the Qt packages of MXE.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -221,7 +221,14 @@ impl Snapshot {
                 .map(Path::to_owned)
                 .filter(|path| !self.include_dirs.contains(path))
                 .collect();
-            let package = parse_pc(&path).map(|(package, _)| package);
+            let parsed = parse_pc(&path);
+            if let Some(private) = parsed
+                .as_ref()
+                .and_then(|(package, version)| qt_private_package(package, version))
+            {
+                self.packages.push(private);
+            }
+            let package = parsed.map(|(package, _)| package);
             self.packages.push(Package {
                 name,
                 include_dirs,

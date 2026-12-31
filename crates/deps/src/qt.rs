@@ -20,6 +20,7 @@ use crate::codegen::{
 use crate::system::SysDep;
 use easypp_core::{
     cond::Known,
+    cross,
     foreground::Foreground,
     layout,
     source::{Lang, has_header_extension, include_target, include_tokens},
@@ -444,12 +445,12 @@ fn is_qt_ui(path: &Path) -> bool {
 /// The header that uic generates for a Qt Designer form. Empty for other
 /// `.ui` files, such as GTK's. None if uic is missing or rejects the form,
 /// which the build reports when it runs uic itself.
-pub fn form_header(form: &Path) -> Option<String> {
+pub fn form_header(form: &Path, target: Option<&cross::Target>) -> Option<String> {
     static UIC: OnceLock<Option<PathBuf>> = OnceLock::new();
     if !is_qt_ui(form) {
         return Some(String::new());
     }
-    let uic = UIC.get_or_init(|| find_tool(Tool::Uic)).as_ref()?;
+    let uic = UIC.get_or_init(|| find_tool(Tool::Uic, target)).as_ref()?;
     let output = Command::new(uic).arg(form).output().ok()?;
     let header = String::from_utf8_lossy(&output.stdout).into_owned();
     output.status.success().then_some(header)

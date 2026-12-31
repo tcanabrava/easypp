@@ -27,6 +27,7 @@ mod incremental;
 mod install;
 mod libraries;
 mod modules;
+mod mxe_qt;
 mod options;
 mod package;
 mod platforms;

@@ -21,6 +21,7 @@ use crate::{
     cache::{Cache, IncludeIndex},
 };
 use easypp_core::{
+    cross,
     layout::{
         BIN_DIR, ExecutableSelection, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, NameFilter, PROJECT_DIRS,
         TESTS_DIR, THIRDPARTY_DIR, sorted_entries,
@@ -858,9 +859,6 @@ fn discover(
                 .chain(&tests)
                 .map(|t| (t.name.as_str(), &t.build)),
         );
-    if opts.cross.is_some() && components.clone().any(|(_, build)| build.codegen.uses_qt()) {
-        return Err("Qt and KDE code generation are not available for cross targets.".into());
-    }
     let mut dependencies = components.clone().flat_map(|(_, build)| &build.system);
     let package_abi = abi::package_flags(&system, dependencies.clone());
     let uses_hip = dependencies.clone().any(|dep| *dep == SysDep::HipRuntime);
@@ -875,6 +873,7 @@ fn discover(
             .chain(gettext::needs(&gettext).map(|need| ("po", need)))
             .chain(gsettings::needs(gsettings.as_ref()).map(|need| ("data", need))),
         uses_qt,
+        opts.cross.as_ref(),
     )?;
     let sdk_metatypes = tools
         .find(codegen::Tool::QmlTypeRegistrar)
@@ -1127,6 +1126,10 @@ impl Discovery<'_> {
             &self.config.soap,
             self.opts.known(),
         )?;
+        // Say this before asking for the packages of a Qt that cannot be there.
+        if let Some(target) = &self.opts.cross {
+            check_cross_generators(target, &build.codegen).map_err(|e| format!("{name}: {e}"))?;
+        }
         build.codegen.quote_dirs = scan.quote_dirs;
         build.codegen.angle_dirs = scan.angle_dirs;
         build.header_libraries = self.header_libraries(scan.external, name)?;
@@ -1297,6 +1300,35 @@ pub fn debug_target(
 
 pub fn test_names(root: &Path, opts: &Options, filter: &NameFilter) -> Result<Vec<String>, String> {
     preview_names(root, opts, Kind::Test, filter).map(|(names, _)| names)
+}
+
+/// MXE's shared SDKs are the only cross targets with a Qt that easypp can
+/// find, and with Qt tools of the same release.
+fn check_cross_generators(target: &cross::Target, inputs: &codegen::Inputs) -> Result<(), String> {
+    // These generators and their libraries come only from the build machine.
+    if inputs.uses(codegen::Tool::KConfigCompiler) || inputs.uses(codegen::Tool::KdWsdl2Cpp) {
+        return Err("KDE and KD SOAP code generation are not available for cross targets.".into());
+    }
+    if !inputs.uses_qt() {
+        return Ok(());
+    }
+    if target.mxe.is_none() {
+        return Err(format!(
+            "Qt code generation is not available for {}. Among the cross targets, only MXE's shared ones support it, such as x86_64-w64-mingw32.shared.",
+            target.triple
+        ));
+    }
+    if !target.uses_mxe_dlls() {
+        return Err(format!(
+            "Qt 6 has no pkg-config files in {}. Use {}.shared.",
+            target.triple,
+            target.triple.trim_end_matches(".static")
+        ));
+    }
+    if inputs.qt.qml_module().is_some() {
+        return Err("QML modules are not available for cross targets.".into());
+    }
+    Ok(())
 }
 
 /// A package can define the macro of an option, most likely because easypp

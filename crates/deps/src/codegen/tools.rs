@@ -1,10 +1,11 @@
 //! Every external code generator easypp runs, where to find it, and what to
 //! install when it is missing.
 
-use easypp_core::process;
+use easypp_core::{cross, process};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Where a tool is installed.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -108,9 +109,11 @@ pub struct Tools {
 impl Tools {
     /// Locate every needed tool. `owner` names the component for errors;
     /// `uses_qt` tells whether the project's includes resolved to Qt 6.
+    /// Qt tools for a cross `target` come from the Qt built for its SDK.
     pub fn resolve<'a>(
         needs: impl IntoIterator<Item = (&'a str, Need<'a>)>,
         uses_qt: bool,
+        target: Option<&cross::Target>,
     ) -> Result<Self, String> {
         let mut tools = Self::default();
         let mut qt_dirs = None;
@@ -125,15 +128,23 @@ impl Tools {
                      was found through its #includes and pkg-config"
                 ));
             }
-            let path = locate(tool, &mut qt_dirs).ok_or_else(|| {
+            let path = locate(tool, &mut qt_dirs, target)?.ok_or_else(|| {
                 let feature = need.feature.display();
-                format!("{feature} needs {}; {}", tool.name(), tool.install())
+                match target.filter(|_| tool.is_qt()) {
+                    Some(target) => format!(
+                        "{feature} needs {} from the Qt 6 packages of {}; \
+                         install MXE packages such as qt6-qtbase",
+                        tool.name(),
+                        target.triple
+                    ),
+                    None => format!("{feature} needs {}; {}", tool.name(), tool.install()),
+                }
             })?;
             tools.found.insert(tool, path);
         }
         // Linting is a separate command, so a missing linter is reported there.
         if tools.uses_qt()
-            && let Some(path) = locate(Tool::QmlLint, &mut qt_dirs)
+            && let Some(path) = locate(Tool::QmlLint, &mut qt_dirs, target)?
         {
             tools.found.insert(Tool::QmlLint, path);
         }
@@ -169,27 +180,38 @@ impl Tools {
 }
 
 /// A tool that discovery itself needs, before it knows all inputs.
-pub(crate) fn find_tool(tool: Tool) -> Option<PathBuf> {
-    locate(tool, &mut None)
+/// `Tools::resolve` reports why one could not be found.
+pub(crate) fn find_tool(tool: Tool, target: Option<&cross::Target>) -> Option<PathBuf> {
+    locate(tool, &mut None, target).ok().flatten()
 }
 
-fn locate(tool: Tool, qt_dirs: &mut Option<Vec<PathBuf>>) -> Option<PathBuf> {
+fn locate(
+    tool: Tool,
+    qt_dirs: &mut Option<Vec<PathBuf>>,
+    target: Option<&cross::Target>,
+) -> Result<Option<PathBuf>, String> {
     let name = tool.name();
-    match tool.lookup() {
+    Ok(match tool.lookup() {
         Lookup::KdSoap | Lookup::Executable => tool
             .path_names()
             .into_iter()
             .find_map(process::executable_in_path),
         Lookup::Path => process::in_path(name).then(|| PathBuf::from(name)),
-        Lookup::Qt => qt_dirs
-            .get_or_insert_with(qt_tool_dirs)
-            .iter()
-            .find_map(|dir| {
+        Lookup::Qt => {
+            let dirs = match qt_dirs {
+                Some(dirs) => dirs,
+                None => qt_dirs.insert(match target {
+                    Some(target) => cross_qt_tool_dirs(target)?,
+                    None => qt_tool_dirs(),
+                }),
+            };
+            dirs.iter().find_map(|dir| {
                 [name.to_owned(), format!("{name}-qt6")]
                     .iter()
                     .map(|name| dir.join(name))
                     .find(|path| path.is_file())
-            }),
+            })
+        }
         Lookup::Kf6 => {
             let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
                 .map(|paths| std::env::split_paths(&paths).collect())
@@ -203,7 +225,40 @@ fn locate(tool: Tool, qt_dirs: &mut Option<Vec<PathBuf>>) -> Option<PathBuf> {
                 .flat_map(|dir| [name, "kconfig_compiler6"].map(|n| dir.join(n)))
                 .find(|path| path.is_file())
         }
-    }
+    })
+}
+
+/// Generated code must match the target's Qt release, so never fall back to
+/// the tools of the build machine. The SDK's qmake names the folders of the
+/// Qt tools that were built together with it. Without a qmake there is no Qt.
+fn cross_qt_tool_dirs(target: &cross::Target) -> Result<Vec<PathBuf>, String> {
+    let Some(qmake) = target
+        .mxe_qt()
+        .map(|qt| qt.join("bin/qmake"))
+        .filter(|qmake| qmake.is_file())
+    else {
+        return Ok(Vec::new());
+    };
+    ["QT_HOST_LIBEXECS", "QT_HOST_BINS"]
+        .iter()
+        .map(|property| {
+            let query = format!("{} -query {property}", qmake.display());
+            let output = Command::new(&qmake)
+                .args(["-query", property])
+                .output()
+                .map_err(|e| format!("cannot run {query}: {e}"))?;
+            let dir = String::from_utf8_lossy(&output.stdout);
+            let dir = Path::new(dir.trim());
+            if !output.status.success() || !dir.is_absolute() {
+                // MXE writes absolute paths into this script.
+                return Err(format!(
+                    "{query} failed. Rebuild MXE's qt6-qtbase if its folder was moved.\n{}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+            Ok(dir.to_owned())
+        })
+        .collect()
 }
 
 fn qt_tool_dirs() -> Vec<PathBuf> {
