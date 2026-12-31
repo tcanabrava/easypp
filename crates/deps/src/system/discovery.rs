@@ -1,7 +1,7 @@
 //! Compiler search paths, pkg-config metadata, and the discovery cache snapshot.
 
 use super::{Flags, declared_library_names, host_cache, library_search_dirs, package_include_dirs};
-use crate::{cmake, dependency::pc_paths};
+use crate::{cmake, dependency::pc_paths, library_generator};
 use easypp_core::{cond::Platform, cross, generated, process, source::Lang, toolchain};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 32; // Look for the Qt packages of MXE.
+const RULES_VERSION: u32 = 33; // Record the generators of packages.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -40,6 +40,9 @@ pub struct Package {
     pub declared_libraries: Vec<String>,
     /// Packages named in Requires.
     pub requires: Vec<String>,
+    /// All variables of a package that ships a generator for easypp.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub generator: BTreeMap<String, String>,
 }
 
 /// Everything learned by asking clang and reading pkg-config files. This is
@@ -239,6 +242,8 @@ impl Snapshot {
                     .map(|package| package.declared_libraries.clone())
                     .unwrap_or_default(),
                 requires: package.map(|package| package.requires).unwrap_or_default(),
+                // A generator for the target cannot run on this machine.
+                generator: BTreeMap::new(),
             });
         }
     }
@@ -724,6 +729,11 @@ fn parse_pc(path: &Path) -> Option<(Package, String)> {
     let cflags = package_flags(&cflags);
     let include_dirs = existing(package_include_dirs(&cflags).map(Path::to_owned));
     let libs = package_flags(&libs);
+    let generator = if vars.contains_key(library_generator::VARIABLE) {
+        vars.into_iter().collect()
+    } else {
+        BTreeMap::new()
+    };
     Some((
         Package {
             name,
@@ -732,6 +742,7 @@ fn parse_pc(path: &Path) -> Option<(Package, String)> {
             declared_libraries: declared_library_names(&libs),
             libs,
             requires: required_packages(&requires),
+            generator,
         },
         version,
     ))

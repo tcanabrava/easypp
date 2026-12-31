@@ -6,7 +6,7 @@ use super::{
 };
 use crate::layout;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Default, Deserialize)]
@@ -16,6 +16,8 @@ struct Library {
     environment: BTreeMap<String, super::Environment>,
     #[serde(default)]
     target: BTreeMap<String, super::TargetPackages>,
+    #[serde(default)]
+    generators: BTreeSet<String>,
     #[serde(default)]
     compile: Vec<CompileRule>,
     #[serde(default)]
@@ -127,6 +129,7 @@ impl<'a> Sources<'a> {
                 rule.scope = dir.to_owned();
             }
             self.config.compile.extend(library.compile);
+            self.config.generators.extend(library.generators);
         }
         Ok(library.dependencies.sources)
     }

@@ -8,7 +8,7 @@ use super::jobs::{Job, JobRunner, auxiliary_outputs};
 use super::{object_path, path_str};
 use crate::project::{BuildInputs, Kind, Project, Target};
 use easypp_core::{
-    generated,
+    depfile, generated,
     layout::{BUILD_DIR, ExecutableSelection},
     options::Options,
     parallel::TaskGraph,
@@ -638,7 +638,8 @@ fn step_label(step: &CodegenStep) -> String {
 /// recording the command. Both must include the same declared inputs.
 pub(super) struct GeneratorInputs {
     pub(super) declared: Vec<PathBuf>,
-    pub(super) depfile: Option<(Tool, PathBuf)>,
+    /// The generator that wrote it, if it needs a parser of its own.
+    pub(super) depfile: Option<(Option<Tool>, PathBuf)>,
 }
 
 impl GeneratorInputs {
@@ -649,9 +650,13 @@ impl GeneratorInputs {
         let contents = generated::read_text(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let mut inputs = self.declared.clone();
-        inputs.extend(tool.depfile_paths(&contents).ok_or_else(|| {
-            format!("invalid {} dependency file {}", tool.name(), path.display())
-        })?);
+        let paths = match tool {
+            Some(tool) => tool.depfile_paths(&contents).ok_or_else(|| {
+                format!("invalid {} dependency file {}", tool.name(), path.display())
+            })?,
+            None => depfile::paths(&contents),
+        };
+        inputs.extend(paths);
         Ok(Cow::Owned(inputs))
     }
 }
@@ -663,7 +668,7 @@ fn generation_job(
 ) -> Option<Job> {
     let inputs = GeneratorInputs {
         declared: s.inputs.clone(),
-        depfile: s.tool.zip(s.depfile.clone()),
+        depfile: s.depfile.clone().map(|path| (s.tool, path)),
     };
     match inputs.paths() {
         Err(reason) => opts.explain_rebuild(&s.output, reason),

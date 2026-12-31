@@ -14,6 +14,7 @@ pub use inputs::{Context, Inputs};
 pub(crate) use tools::find_tool;
 pub use tools::{Need, Tool, Tools};
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -87,7 +88,7 @@ pub struct Step {
     /// An external generator, absent for compiler commands.
     pub tool: Option<Tool>,
     /// Label shown while generating, such as `moc` or `rcc (QML)`.
-    pub label: &'static str,
+    pub label: Cow<'static, str>,
     pub stage: Stage,
     pub role: Role,
     /// The input named in progress output.
@@ -145,7 +146,7 @@ impl Step {
     }
 
     pub fn command(
-        label: &'static str,
+        label: impl Into<Cow<'static, str>>,
         program: impl AsRef<OsStr>,
         input: impl Into<PathBuf>,
         output: impl Into<PathBuf>,
@@ -153,7 +154,7 @@ impl Step {
         let input = input.into();
         Self {
             tool: None,
-            label,
+            label: label.into(),
             stage: Stage::Prepare,
             role: Role::Other,
             inputs: vec![input.clone()],
@@ -174,7 +175,7 @@ impl Step {
 
     /// Show another name than the tool's while generating.
     pub fn label(mut self, label: &'static str) -> Self {
-        self.label = label;
+        self.label = label.into();
         self
     }
 

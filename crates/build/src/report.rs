@@ -549,6 +549,23 @@ pub fn snapshot(
         .into_iter()
         .map(|dep| dependency(dep, opts))
         .collect();
+    let mut generators = BTreeMap::<_, BTreeMap<_, _>>::new();
+    for input in project
+        .selected_inputs(targets.iter().copied())
+        .flat_map(|build| &build.codegen.library)
+    {
+        let programs = generators.entry(input.script()).or_default();
+        let name = input.executable().to_string_lossy();
+        programs
+            .entry(name)
+            .or_insert_with(|| process::program_identity(input.executable()));
+    }
+    for (script, programs) in generators {
+        let digest = generated::digest(script)
+            .map_err(|error| format!("cannot hash {}: {error}", script.display()))?;
+        report["library_generators"][script.to_string_lossy().as_ref()] =
+            json!({"sha256": digest, "programs": programs});
+    }
     if !project.gettext.is_empty() {
         report["gettext"] = json!({
             "msgfmt": process::program_identity("msgfmt"),

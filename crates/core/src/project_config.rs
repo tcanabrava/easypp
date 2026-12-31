@@ -43,6 +43,9 @@ pub struct Configuration {
     /// Explicit build plugins in dependency-first order.
     #[serde(skip)]
     pub plugin_order: Vec<String>,
+    /// pkg-config packages whose code generators the project uses.
+    #[serde(default)]
+    pub generators: BTreeSet<String>,
     #[serde(default)]
     pub soap: Vec<SoapBinding>,
     #[serde(default)]

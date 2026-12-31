@@ -3,7 +3,7 @@
 use super::{Generator, Host, Input, Need, Plan, Role, Step, Tool, Tools};
 use crate::qt::{self, QtFiles, dbus, shaders, translations, wayland};
 use crate::system::{SysDep, System};
-use crate::{glib, grammar, kde, protobuf, soap};
+use crate::{glib, grammar, kde, library_generator, protobuf, soap};
 use easypp_core::{cond::Known, project_config::SoapBinding};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -22,6 +22,8 @@ pub struct Inputs {
     pub grammar: Vec<grammar::Input>,
     pub protobuf: Vec<protobuf::Input>,
     pub soap: Vec<soap::Input>,
+    /// Files for the generators of installed libraries.
+    pub library: Vec<library_generator::Input>,
     /// Project folders with headers that generated files name without a folder.
     pub quote_dirs: BTreeSet<PathBuf>,
     /// Folders of the component with headers that its files include as <config.h>.
@@ -95,6 +97,7 @@ impl Inputs {
             grammar: grammar::discover(files)?,
             protobuf: protobuf::discover(base, files, unresolved),
             soap: soap::discover(base, files, unresolved, soap_bindings)?,
+            library: Vec::new(),
         })
     }
 
@@ -112,6 +115,7 @@ impl Inputs {
             &self.kconfig,
             &self.soap,
             &self.grammar,
+            &self.library,
         ])
     }
 
@@ -159,6 +163,15 @@ impl Inputs {
         }
         if !self.kconfig.is_empty() {
             packages.extend(system.resolve("KConfigSkeleton"));
+        }
+        for input in &self.library {
+            for name in &input.packages {
+                let package = system.exact_package(name).ok_or_else(|| {
+                    let path = input.path().display();
+                    format!("{path} needs the {name} development package")
+                })?;
+                packages.push(package);
+            }
         }
         Ok(packages)
     }
@@ -237,6 +250,9 @@ impl Inputs {
         for input in &self.soap {
             input.plan(plan, &dir(soap::OUTPUT_DIR), host);
         }
+        for input in &self.library {
+            input.plan(plan, &dir(library_generator::OUTPUT_DIR), host);
+        }
     }
 
     /// One line per generator, for `easypp info`.
@@ -257,6 +273,7 @@ impl Inputs {
             &self.gdbus,
             &self.protobuf,
             &self.soap,
+            &self.library,
         ]);
         (!qt.is_empty())
             .then(|| format!("qt: {}", qt.join("; ")))

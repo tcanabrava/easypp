@@ -9,6 +9,7 @@ pub mod glib;
 pub mod grammar;
 pub mod gsettings;
 pub mod kde;
+pub mod library_generator;
 pub mod protobuf;
 pub mod qt;
 pub mod requirements;

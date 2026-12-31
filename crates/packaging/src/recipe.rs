@@ -278,6 +278,13 @@ fn requirements(project: &Project) -> Vec<Requirement> {
             .entry(tool.name().to_owned())
             .or_insert_with(|| (Some(path.to_owned()), true));
     }
+    let generators = project.codegen_inputs().flat_map(|inputs| &inputs.library);
+    for name in generators.map(|input| input.package()) {
+        found.entry(name.to_owned()).or_insert_with(|| {
+            let metadata = system::package_metadata(name, None).1;
+            (metadata.map(PathBuf::from), true)
+        });
+    }
     if project.generator_export().is_some() {
         found.insert("python3".into(), (process::find_in_path("python3"), true));
     }

@@ -306,12 +306,13 @@ impl CompileClass {
 
     pub(crate) fn of(opts: &Options, src: &Path, generated_dir: &Path) -> Self {
         let lang = opts.language(src).expect("only sources are compiled");
-        use easypp_deps::{glib, protobuf, soap};
+        use easypp_deps::{glib, library_generator, protobuf, soap};
         let generated = src.strip_prefix(generated_dir).ok();
         let dirs = [
             soap::OUTPUT_DIR,
             protobuf::OUTPUT_DIR,
             glib::DBUS_OUTPUT_DIR,
+            library_generator::OUTPUT_DIR,
         ];
         let grammar = generated.and_then(Path::parent).is_some_and(|parent| {
             parent.ends_with("grammar")

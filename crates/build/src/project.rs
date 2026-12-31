@@ -32,7 +32,7 @@ use easypp_core::{
     toolchain, ui,
 };
 use easypp_deps::{
-    codegen, dependency, gettext, glib, grammar, gsettings, qt,
+    codegen, dependency, gettext, glib, grammar, gsettings, library_generator, qt,
     system::{Flags, SysDep, System},
 };
 use std::cell::{OnceCell, RefCell};
@@ -652,6 +652,14 @@ fn discover(
         None => System::detect(opts.cross.as_ref()),
     }
     .with_choices(opts);
+    if opts.cross.is_some() && !configuration.generators.is_empty() {
+        return Err(
+            "The generators of installed libraries are not available for cross targets.".into(),
+        );
+    }
+    let scripts = (configuration.generators.iter())
+        .map(|package| library_generator::Script::load(package, &system))
+        .collect::<Result<Vec<_>, _>>()?;
     let index = cache.as_mut().map(|c| c.take_index()).unwrap_or_default();
 
     let (mut bins, mut tests) = executable_inventory(
@@ -668,6 +676,7 @@ fn discover(
         system_includes: &system_includes,
         generated: &generated,
         config: &configuration,
+        scripts,
         generated_root,
         canonical_generated_root: generated_root.and_then(|path| path.canonicalize().ok()),
         library_dirs: libs
@@ -996,6 +1005,8 @@ struct Discovery<'a> {
     system_includes: &'a [PathBuf],
     generated: &'a Generated,
     config: &'a project_config::Configuration,
+    /// The generators of installed libraries.
+    scripts: Vec<library_generator::Script>,
     generated_root: Option<&'a Path>,
     canonical_generated_root: Option<PathBuf>,
     /// Library name to its relative and canonical directories.
@@ -1126,6 +1137,8 @@ impl Discovery<'_> {
             &self.config.soap,
             self.opts.known(),
         )?;
+        build.codegen.library =
+            library_generator::discover(&self.scripts, &self.inventory[entry], &mut scan.external)?;
         // Say this before asking for the packages of a Qt that cannot be there.
         if let Some(target) = &self.opts.cross {
             check_cross_generators(target, &build.codegen).map_err(|e| format!("{name}: {e}"))?;

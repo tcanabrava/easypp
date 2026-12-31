@@ -73,7 +73,7 @@ pub(crate) fn header_dir(lib: &Library) -> PathBuf {
 pub(crate) fn include_dirs(lib: &Library, base: &str) -> Vec<String> {
     if lib.third_party {
         vec![format!("{base}/easypp/thirdparty/{}", lib.name)]
-    } else if lib.build.codegen.protobuf.is_empty() {
+    } else if lib.build.codegen.protobuf.is_empty() && lib.build.codegen.library.is_empty() {
         vec![base.into()]
     } else {
         vec![base.into(), format!("{base}/{}", lib.name)]
@@ -263,7 +263,7 @@ pub(crate) fn quoted(value: &str) -> String {
 
 // check_name already restricts names to valid CMake target characters.
 // Punctuation and case distinguish packages in the same build.
-fn pkg_var(name: &str) -> String {
+pub(crate) fn pkg_var(name: &str) -> String {
     format!("EASYPP_PC_{name}")
 }
 

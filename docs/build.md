@@ -280,6 +280,94 @@ Python because the frozen report cannot verify custom generation.
 `easypp test --list` asks the hook for its plan so it can list generated tests
 without running generation jobs.
 
+### Generators from libraries
+
+An installed library can bring a generator for its own file types. Name its
+pkg-config package in `easypp.conf`, before the first `[section]`:
+
+```toml
+generators = ["mylang"]
+```
+
+Easypp then generates code from the matching files in your libraries, programs
+and tests. Sources can include the generated headers by name, and the headers of a
+library are installed with it. `easypp info` lists the files. A library of the project
+or a source dependency can have the same line in its own `easypp.conf`. A program
+still needs at least one C or C++ source of its own. Give the inputs of a
+component distinct names, because their outputs share a folder.
+
+Without this line easypp ignores the generator. Cross builds do not support these
+generators yet. CMake exports find the generator again through pkg-config.
+
+#### Shipping a generator with your library
+
+Set `easypp_generator` in the library's `.pc` file to the absolute path of a
+[Lua](https://www.lua.org/manual/5.4/) script. Easypp contains Lua, so your users
+do not need to install it.
+
+```text
+prefix=/usr
+bindir=${prefix}/bin
+easypp_generator=${prefix}/share/mylang/easypp.lua
+```
+
+The script describes the command for each file. Easypp runs the command later, and
+only when the output is out of date:
+
+```lua
+generator {
+  name = "mylangc",
+  files = "*.mylang",
+  outputs = { "{stem}.mylang.h", "{stem}.mylang.cpp" },
+  depfile = "{stem}.d",
+  packages = { "mylang" },
+  command = { "{bindir}/mylangc", "{input}", "-H", "{output1}", "-o", "{output2}", "-MF", "{depfile}" },
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `files` | One filename pattern or a list. Folders are not part of the pattern. |
+| `outputs` | Files the command writes. Easypp compiles C and C++ sources among them. |
+| `command` | The program and its arguments, without a shell. |
+| `name` | What easypp shows while generating. The default is the package name. |
+| `packages` | pkg-config packages that the generated code uses. |
+| `depfile` | A Make-style list of the other files that the command read. Without it, easypp only watches the input itself. |
+| `describe` | A function for commands that depend on the file. |
+
+`files`, `outputs` and `command` are required. `command` can use these placeholders:
+
+- `{input}`, `{output1}`, `{output2}` and so on, `{output_dir}` and `{depfile}`
+- `{name}` and `{stem}`, the filename with and without its last extension. `outputs`
+  and `depfile` accept these two as well.
+- every variable of the `.pc` file, such as `{bindir}`. Prefer them to fixed paths, so
+  that CMake exports work on other machines.
+
+Write `{{` and `}}` for plain braces. A program without a folder, such as `"flex"`, is
+looked up on `PATH`. Do not rely on the current folder, which differs in CMake exports.
+
+`describe` receives a table with `name`, `stem` and `read()`, which returns the contents
+of the file. The fields it returns replace those of the declaration. Return `nil` to
+skip the file:
+
+```lua
+generator {
+  files = "*.mylang",
+  packages = { "mylang" },
+  describe = function(file)
+    if file.read():match("^#fragment") then return nil end
+    return {
+      outputs = { file.stem .. ".cpp" },
+      command = { "{bindir}/mylangc", "{input}", "-o", "{output1}" },
+    }
+  end,
+}
+```
+
+A script can declare several generators. It has Lua's `string` and `table` libraries but
+cannot open other files or start programs. Build reports record the script and its
+programs, so `--frozen` detects when either changes.
+
 ### Gettext
 
 Put gettext catalogs in `po/<locale>/<domain>.po` and install the gettext

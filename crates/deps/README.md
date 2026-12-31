@@ -14,7 +14,8 @@ It focuses on
   `gsettings`, `gettext`, `grammar` (Flex and Bison), `protobuf` and `soap`
   each recognize their own inputs. The `Input` trait names the tools, packages
   and headers of one input. The `Host` trait lets a native build and a CMake
-  export share the same commands.
+  export share the same commands. `library_generator` reads the Lua scripts
+  that installed libraries ship for their own file types.
 - **Requirements.** `requirements` lists the headers and tools a project needs,
   for environments that supply them through modules.
 

@@ -41,6 +41,10 @@ pub trait Input {
 
     fn path(&self) -> &Path;
 
+    fn role(&self) -> Role {
+        Self::ROLE
+    }
+
     /// Other project files the generator reads.
     fn imports(&self) -> impl Iterator<Item = &Path> {
         std::iter::empty()
@@ -113,7 +117,7 @@ impl<T: Input> Generator for Vec<T> {
     }
 
     fn produces(&self, role: Role) -> bool {
-        T::ROLE == role
+        self.iter().any(|input| input.role() == role)
     }
 
     fn summary(&self) -> Vec<String> {
@@ -152,6 +156,16 @@ pub trait Host {
     /// Text without a special meaning, to combine with other paths.
     fn literal(&self, text: &str) -> String {
         text.to_owned()
+    }
+
+    /// A program that has to be on PATH.
+    fn program(&self, name: &str) -> PathBuf {
+        name.into()
+    }
+
+    /// A variable of an installed pkg-config package.
+    fn package_variable(&self, _package: &str, _name: &str, value: &str) -> String {
+        value.to_owned()
     }
 
     fn gsoap_support(&self, wsdl2h: &Path) -> GsoapSupport {

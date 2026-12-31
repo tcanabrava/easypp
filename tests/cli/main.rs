@@ -26,6 +26,7 @@ mod hpc;
 mod incremental;
 mod install;
 mod libraries;
+mod library_generators;
 mod modules;
 mod mxe_qt;
 mod options;

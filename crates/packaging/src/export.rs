@@ -202,6 +202,14 @@ impl Host for CMake<'_> {
         quoted_body(text)
     }
 
+    fn program(&self, name: &str) -> PathBuf {
+        format!("${{{}}}", found_program(name)).into()
+    }
+
+    fn package_variable(&self, package: &str, name: &str, _value: &str) -> String {
+        format!("${{{}}}", found_variable(package, name))
+    }
+
     fn gsoap_support(&self, _wsdl2h: &Path) -> soap::GsoapSupport {
         soap::GsoapSupport {
             typemap: Some("${EASYPP_GSOAP_TYPEMAP}".into()),
@@ -542,6 +550,7 @@ endif()
     }
     deps.write(w, false);
     find_generators(w, &project.tools);
+    find_library_generators(w, project);
     let mut files = Vec::new();
     // Each helper is shipped only when its associated generator is active.
     let helper = |path: &str, body: &str| {
@@ -1140,6 +1149,36 @@ fn find_generators(w: &mut String, tools: &codegen::Tools) {
             "get_filename_component(_easypp_gsoap_prefix \"${{EASYPP_WSDL2H}}/../..\" ABSOLUTE)\n\
              find_file(EASYPP_GSOAP_TYPEMAP typemap.dat HINTS \"${{_easypp_gsoap_prefix}}/share/gsoap/WS\" \"/usr/share/gsoap/WS\" REQUIRED)\n\
              find_path(EASYPP_GSOAP_IMPORTS stlvector.h HINTS \"${{_easypp_gsoap_prefix}}/share/gsoap/import\" \"/usr/share/gsoap/import\" REQUIRED)"
+        );
+    }
+}
+
+// Names of packages and variables may contain dots and plus signs.
+fn found_program(name: &str) -> String {
+    format!("EASYPP_PROGRAM_{name}")
+}
+
+fn found_variable(package: &str, name: &str) -> String {
+    format!("{}_{name}", package::pkg_var(package))
+}
+
+/// Ask for the programs and folders of generators that libraries ship.
+fn find_library_generators(w: &mut String, project: &Project) {
+    let inputs = || project.codegen_inputs().flat_map(|inputs| &inputs.library);
+    let programs: BTreeSet<_> = inputs().filter_map(|input| input.program()).collect();
+    for name in programs {
+        let variable = found_program(name);
+        let _ = writeln!(w, "find_program({variable} NAMES \"{name}\" REQUIRED)");
+    }
+    let variables: BTreeSet<_> = inputs().flat_map(|input| input.variables()).collect();
+    if !variables.is_empty() {
+        w.push_str("find_package(PkgConfig REQUIRED)\n");
+    }
+    for (package, name) in variables {
+        let variable = found_variable(package, name);
+        let _ = writeln!(
+            w,
+            "pkg_get_variable({variable} \"{package}\" \"{name}\")\nif(NOT {variable})\n  message(FATAL_ERROR \"pkg-config has no {name} for {package}\")\nendif()"
         );
     }
 }
