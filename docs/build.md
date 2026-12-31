@@ -68,8 +68,10 @@ own builds may make additional decisions that easypp cannot report.
   For example, including `<boost/multi/array.hpp>` uses the array library
   alone. A program that also includes `<boost/multi/adaptors/fftw.hpp>`
   picks up FFTW. Compiled third-party sources still contribute their own
-  dependencies. Project libraries under `src/libs` retain their full public
-  interfaces, including headers that no program in the project uses yet.
+  dependencies. If a header you use needs Qt's moc, Easypp generates and
+  compiles its meta-object code in the third-party library. Project libraries
+  under `src/libs` retain their full public interfaces, including headers
+  that no program in the project uses yet.
 
 ### Flex and Bison
 
@@ -1386,10 +1388,13 @@ easypp deps add --git gitlab.com/correaa/boost-multi --tag v0.91.0
   and asks you to choose.
 * It records the tag and its commit, so a moved tag cannot change your build.
 * The library gets the name of the repository, or the one in `--name`.
+  Use `--name` if a library in `src/libs` or `src/thirdparty` already has that name.
 * Run the command again to move to the newest release. It keeps `files`, `with`
   and your comments.
-* Easypp downloads the library first and changes `easypp.conf` only if that
-  works. The library always goes to the main `[dependencies]`, also with
+* Easypp stages the source files and installs any required packages before
+  updating `easypp.conf`. If package selection or installation fails, the
+  previous source copies and pins stay in place.
+  The library always goes to the main `[dependencies]`, also with
   `--environment`. A local path such as `../repo` starts at the project root.
 * Easypp does not search for repositories. Check that the address belongs to the
   project you want, because its code becomes part of your build.
@@ -1448,9 +1453,10 @@ run `easypp deps install`. Keep edits in the original working tree.
 Easypp stages the entire dependency update before replacing any cached
 copies. If the process stops during replacement, the next build or
 `easypp deps install` restores the previous copies before resolving the
-current declarations. Recovery also works with `--no-provision`. If you
-changed the manifest, restore its previous version to rebuild the old
-graph offline. `easypp info` (including `--check` and `--explain`) and
+current declarations. Once `deps add` has written the new `easypp.conf`,
+recovery keeps the matching new copies. Recovery also works with
+`--no-provision`. If you changed the manifest, restore its previous version
+to rebuild the old graph offline. `easypp info` (including `--check` and `--explain`) and
 `easypp options NAME` report pending recovery and leave the copies and the
 recovery journal untouched.
 
@@ -1822,7 +1828,9 @@ with `-lscore` for a compiled library. Easypp installs `.h`, `.hh`, `.hpp`,
 Each library has a pkg-config file in `lib/pkgconfig/`. All the libraries in
 a project share one CMake package config in `lib/cmake/<project>/`. The
 project directory supplies the CMake package name and namespace, with
-non-alphanumeric characters replaced by underscores. For a project named
+non-alphanumeric characters replaced by underscores. A project named `hip`
+that uses AMD HIP gets the CMake package name and namespace `hip_project`
+because ROCm supplies `hip` and its targets. For a project named
 `imagekit` with libraries `encode` and `decode`, use
 `pkg-config --cflags --libs encode decode` or link the targets in CMake:
 

@@ -1,7 +1,8 @@
 //! Turn the URL given to `deps add --git` into a pinned declaration.
 use super::sources;
+use easypp_core::layout::{LIBS_DIR, THIRDPARTY_DIR};
 use easypp_core::project_config::{
-    self, SourceDependencies, SourceDependency, validate_git_url, validate_source,
+    self, Configuration, SourceDependency, validate_git_url, validate_source,
 };
 use std::path::Path;
 
@@ -17,7 +18,7 @@ impl Request {
     pub(super) fn resolve(
         self,
         root: &Path,
-        declared: &SourceDependencies,
+        config: &Configuration,
     ) -> Result<(String, SourceDependency), String> {
         let url = full_url(&self.url);
         validate_git_url(&url).map_err(|e| format!("{}: {e}", self.url))?;
@@ -28,6 +29,15 @@ impl Request {
                 "{name:?} cannot be the name of a library. Choose one with --name"
             ));
         }
+        for base in [LIBS_DIR, THIRDPARTY_DIR] {
+            let dir = Path::new(base).join(&name);
+            if !project_config::excluded(&config.exclude, &dir) && root.join(&dir).is_dir() {
+                return Err(format!(
+                    "{} already defines a library named {name}. Give the Git library another name with --name",
+                    dir.display()
+                ));
+            }
+        }
         let mut source = SourceDependency {
             git: Some(url.clone()),
             tag: self.tag,
@@ -36,7 +46,7 @@ impl Request {
             files: Default::default(),
             with: Vec::new(),
         };
-        if let Some(old) = declared.get(&name) {
+        if let Some(old) = config.dependencies.sources.get(&name) {
             if old.path.is_some() {
                 return Err(format!(
                     "easypp.conf uses a local path for {name}. Remove its path to use the Git repository"

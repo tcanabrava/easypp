@@ -2,6 +2,34 @@ use super::support::*;
 
 #[test]
 #[ignore = "requires Qt 6 base development tools"]
+fn vendored_moc_headers_are_generated_by_their_owner_only_when_reached() {
+    let p = Project::temporary("vendor-moc");
+    p.write("src/thirdparty/widgets/include/widget.hpp",
+        "#pragma once\n#include <QObject>\nclass Widget : public QObject {\n    Q_OBJECT\n};\n")
+        .write("src/thirdparty/widgets/include/unused.hpp",
+        "#include <QObject>\n#error unused adapter\nclass Unused : public QObject {\n    Q_OBJECT\n};\n")
+        .write("src/bin/demo.cpp", "int main() {}\n");
+    let moc = "build/release/gen/libs/widgets/moc_widget.cpp";
+    assert!(!p.ok(&["info"]).contains("Qt6Core"));
+    for include in [
+        "#include <widget.hpp>",
+        "#define WIDGET <widget.hpp>\n#include WIDGET",
+    ] {
+        p.write(
+            "src/bin/demo.cpp",
+            &format!("{include}\nint main() {{ Widget w; }}\n"),
+        );
+        p.ok(&["run", "--release"]);
+        assert!(p.exists(moc));
+        assert!(!p.exists("build/release/gen/libs/widgets/moc_unused.cpp"));
+        p.write("src/bin/demo.cpp", "int main() {}\n");
+        p.ok(&["build", "--release"]);
+        assert!(!p.exists(moc));
+    }
+}
+
+#[test]
+#[ignore = "requires Qt 6 base development tools"]
 fn moc_header_rules_discover_libraries_used_by_slots() {
     let project = Project::temporary("moc-includes");
     project

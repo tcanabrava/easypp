@@ -372,7 +372,7 @@ fn install_libraries(
     let Some(first) = packages.first() else {
         return Ok(metadata);
     };
-    let namespace = package::project_name(project);
+    let namespace = package::cmake_name(project);
     let mut config = format!("if(TARGET {namespace}::{first})\n  return()\nendif()\n");
     package::cmake_dependencies(&mut config, project, &packages, opts.shared)?;
     let _ = writeln!(

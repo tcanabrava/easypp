@@ -1,5 +1,6 @@
 //! Materialize source dependencies before project and HPC discovery.
 //! Only the project lock holder may publish a new copy.
+use super::packages::Edit;
 use crate::git;
 use easypp_core::{
     generated,
@@ -373,10 +374,21 @@ struct Pending {
     existed: bool,
 }
 
+// The optional key cannot be a library name. Old journals have only the
+// flattened entries and always roll back.
+#[derive(Deserialize, Serialize)]
+struct Journal<T> {
+    #[serde(rename = ".manifest", skip_serializing_if = "Option::is_none")]
+    manifest: Option<String>,
+    #[serde(flatten)]
+    entries: BTreeMap<String, T>,
+}
+
 // The presence of new/ and old/ tells us which renames actually happened,
 // even if an earlier rollback was itself interrupted. Validate the entire
 // plan before moving anything. Never accept arbitrary paths from the journal.
-fn recover(cache: &Path, mode: Mode) -> io::Result<()> {
+fn recover(root: &Path, mode: Mode) -> io::Result<()> {
+    let cache = root.join(MANAGED_SOURCES);
     let journal = cache.join(JOURNAL);
     let text = match generated::read_text(&journal) {
         Ok(text) => text,
@@ -388,10 +400,18 @@ fn recover(cache: &Path, mode: Mode) -> io::Result<()> {
             "interrupted dependency update. Run easypp build to recover",
         ));
     }
-    let pending: BTreeMap<String, Pending> = serde_json::from_str(&text)?;
+    let pending: Journal<Pending> = serde_json::from_str(&text)?;
+    // A kill after replacing easypp.conf but before unlinking the journal
+    // must keep the graph matching the new pin.
+    let mut committed = match pending.manifest {
+        Some(expected) => super::packages::contents(&root.join(project_config::FILE))
+            .map_err(Error::other)?
+            .is_some_and(|text| format!("{:x}", Sha256::digest(text)) == expected),
+        None => false,
+    };
     let mut moves = Vec::new();
     let mut directories = BTreeSet::new();
-    for (name, entry) in pending {
+    for (name, entry) in pending.entries {
         let scratch = cache.join(&entry.scratch);
         if !project_config::is_source_name(&name)
             || !entry
@@ -407,6 +427,7 @@ fn recover(cache: &Path, mode: Mode) -> io::Result<()> {
         let new = scratch.join("new");
         let old = scratch.join("old");
         let installed = !generated::directory_exists(&new)?;
+        committed &= installed;
         let current = if installed { &dest } else { &new };
         if !generated::directory_exists(current)? || verified_copy(current)? != entry.record {
             return Err(Error::other(format!(
@@ -435,25 +456,38 @@ fn recover(cache: &Path, mode: Mode) -> io::Result<()> {
             moves.push((old, dest));
         }
     }
-    for (from, to) in moves {
-        fs::rename(from, to)?;
+    if !committed {
+        for (from, to) in moves {
+            fs::rename(from, to)?;
+        }
     }
     generated::remove_file(&journal)?;
     for scratch in directories {
-        let _ = fs::remove_dir_all(scratch.join("new"));
+        let _ = fs::remove_dir_all(scratch.join(if committed { "old" } else { "new" }));
         let _ = fs::remove_dir(scratch);
     }
     Ok(())
 }
 
-// Removing the journal commits the entire graph. Until then all old copies
-// and all unpublished replacements must survive a process interruption.
-fn publish(cache: &Path, updates: Vec<Update>) -> io::Result<()> {
+// A manifest replacement commits the new graph. Without an edit, removing
+// the journal is the commit point.
+fn publish(root: &Path, updates: Vec<Update>, edit: Option<Edit>) -> io::Result<bool> {
+    let finish = |edit: Option<Edit>| edit.map_or(Ok(false), Edit::publish).map_err(Error::other);
     if updates.is_empty() {
-        return Ok(());
+        return finish(edit);
     }
+    let cache = root.join(MANAGED_SOURCES);
     let journal = cache.join(JOURNAL);
-    let pending: BTreeMap<_, _> = updates.iter().map(|u| (&u.name, &u.pending)).collect();
+    let pending = Journal {
+        manifest: edit
+            .as_ref()
+            .and_then(Edit::replacement)
+            .map(|text| format!("{:x}", Sha256::digest(text))),
+        entries: updates
+            .iter()
+            .map(|u| (u.name.clone(), &u.pending))
+            .collect(),
+    };
     generated::publish_bytes(&journal, &serde_json::to_vec(&pending)?, false)?;
     let publish_all = || {
         for update in &updates {
@@ -464,20 +498,34 @@ fn publish(cache: &Path, updates: Vec<Update>) -> io::Result<()> {
             }
             fs::rename(scratch.join("new"), dest)?;
         }
-        generated::remove_file(&journal)
+        // Keep the backups until the manifest has passed its concurrent-edit
+        // check and been written successfully.
+        let changed = finish(edit)?;
+        generated::remove_file(&journal)?;
+        Ok(changed)
     };
-    if let Err(error) = publish_all() {
+    publish_all().map_err(|error: Error| {
         for update in updates {
             let _ = update.scratch.keep();
         }
-        if let Err(rollback) = recover(cache, Mode::Install) {
-            return Err(Error::other(format!(
+        if let Err(rollback) = recover(root, Mode::Install) {
+            return Error::other(format!(
                 "cannot publish dependencies: {error}. Cannot restore previous copies: {rollback}"
-            )));
+            ));
         }
-        return Err(error);
+        error
+    })
+}
+
+pub(super) struct Staged<'a> {
+    root: &'a Path,
+    updates: Vec<Update>,
+}
+
+impl Staged<'_> {
+    pub(super) fn publish(self, edit: Option<Edit>) -> Result<bool, String> {
+        publish(self.root, self.updates, edit).map_err(|e| e.to_string())
     }
-    Ok(())
 }
 
 pub fn prepare(
@@ -485,12 +533,24 @@ pub fn prepare(
     sources: Sources<'_>,
     mode: Mode,
 ) -> Result<project_config::Configuration, String> {
+    let (config, staged) = stage(root, sources, mode)?;
+    staged.publish(None)?;
+    Ok(config)
+}
+
+/// Resolve the new manifests without replacing working copies while a
+/// package manager can still reject the proposed dependency graph.
+pub(super) fn stage<'a>(
+    root: &'a Path,
+    sources: Sources<'_>,
+    mode: Mode,
+) -> Result<(project_config::Configuration, Staged<'a>), String> {
     let cache = root.join(MANAGED_SOURCES);
     if !sources.is_empty()
         && mode != Mode::Snapshot
         && generated::directory_exists(&cache).map_err(|e| e.to_string())?
     {
-        recover(&cache, mode).map_err(|e| format!("cannot recover source dependencies: {e}"))?;
+        recover(root, mode).map_err(|e| format!("cannot recover source dependencies: {e}"))?;
     }
     let mut pending = Vec::new();
     let config = sources.resolve(|name, source| {
@@ -508,8 +568,13 @@ pub fn prepare(
             stage
         }))
     })?;
-    publish(&cache, pending).map_err(|e| e.to_string())?;
-    Ok(config)
+    Ok((
+        config,
+        Staged {
+            root,
+            updates: pending,
+        },
+    ))
 }
 
 pub fn records(root: &Path) -> Result<BTreeMap<String, Record>, String> {
@@ -545,16 +610,55 @@ fn failed_publish_restores_all_previous_copies() {
             .unwrap()
     };
     fs::write(input.join("value"), "old").unwrap();
-    publish(&cache, vec![stage("existing")]).unwrap();
+    publish(root.path(), vec![stage("existing")], None).unwrap();
     fs::write(input.join("value"), "new").unwrap();
     let mut broken = stage("broken");
     // Its previous directory is missing, so the final backup rename fails.
     broken.pending.existed = true;
-    assert!(publish(&cache, vec![stage("existing"), stage("fresh"), broken]).is_err());
+    assert!(
+        publish(
+            root.path(),
+            vec![stage("existing"), stage("fresh"), broken],
+            None
+        )
+        .is_err()
+    );
     assert!(!cache.join("fresh").exists());
     assert!(!cache.join(JOURNAL).exists());
     assert_eq!(
         fs::read_to_string(cache.join("existing/value")).unwrap(),
         "old"
     );
+}
+
+#[test]
+fn recovery_after_manifest_replacement_keeps_the_committed_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join(MANAGED_SOURCES);
+    let config = root.join(project_config::FILE);
+    let input = root.join("input");
+    fs::create_dir(&input).unwrap();
+    fs::write(input.join("value"), "old").unwrap();
+    fs::write(&config, "[dependencies]\nlib = {path='input'}\n").unwrap();
+    prepare(root, Sources::new(root).unwrap(), Mode::Install).unwrap();
+
+    fs::write(input.join("value"), "new").unwrap();
+    let manifest = "[dependencies]\nlib = {path='input', files=['value']}\n";
+    fs::write(&config, manifest).unwrap();
+    let (_, mut staged) = stage(root, Sources::new(root).unwrap(), Mode::Install).unwrap();
+    let update = staged.updates.pop().unwrap();
+    let scratch = update.scratch.keep();
+    let dest = cache.join("lib");
+    let journal = Journal {
+        manifest: Some(format!("{:x}", Sha256::digest(manifest))),
+        entries: BTreeMap::from([(update.name, update.pending)]),
+    };
+    fs::write(cache.join(JOURNAL), serde_json::to_vec(&journal).unwrap()).unwrap();
+    fs::rename(&dest, scratch.join("old")).unwrap();
+    fs::rename(scratch.join("new"), &dest).unwrap();
+
+    prepare(root, Sources::new(root).unwrap(), Mode::Check).unwrap();
+    assert_eq!(fs::read_to_string(dest.join("value")).unwrap(), "new");
+    assert!(!scratch.exists() && !cache.join(JOURNAL).exists());
 }

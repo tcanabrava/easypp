@@ -856,6 +856,85 @@ fn deps_add_git_pins_the_newest_release_and_updates_it() {
 }
 
 #[test]
+fn failed_git_update_keeps_the_old_pin_and_sources_usable_offline() {
+    let p = Project::temporary("git-update-rollback");
+    fixture(&p, "spack", "#!/bin/sh\nexit 1\n");
+    p.write(
+        "src/bin/check.c",
+        "#include <value.h>\nint main(void){return VALUE != 1;}\n",
+    )
+    .write("../lib/include/value.h", "#define VALUE 1\n");
+    let git = |args: &[&str]| git_in(&p.dir.join("../lib"), args);
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "working"]);
+    git(&["tag", "v1"]);
+    let add = ["deps", "add", "--git", "../lib"];
+    p.ok(&add);
+    let pin = fs::read_to_string(p.dir.join("easypp.conf")).unwrap();
+    let offline = || p.ok(&["run", "--release", "--no-provision"]);
+    offline();
+
+    p.write("../lib/include/value.h", "#define VALUE 2\n");
+    for (tag, package, expected) in [
+        ("v2", "mxe", "MXE requires a target"),
+        ("v3", "spack", "Spack install failed"),
+        ("v4", "spack", "easypp.conf changed during installation"),
+    ] {
+        if tag == "v4" {
+            p.write("tools/spack", "#!/bin/sh\nmkdir -p .spack-env/view\necho '# concurrent edit' >> \"$PROJECT/easypp.conf\"\n");
+        }
+        p.write(
+            "../lib/easypp.conf",
+            &format!("[dependencies]\n{package} = ['zlib']\n# {tag}\n"),
+        );
+        git(&["add", "."]);
+        git(&["commit", "-qm", tag]);
+        git(&["tag", tag]);
+        let out = command(&p, &add).env("PROJECT", &p.dir).output().unwrap();
+        assert!(
+            !out.status.success() && text(&out).contains(expected),
+            "{}",
+            text(&out)
+        );
+        let extra = if tag == "v4" {
+            "# concurrent edit\n"
+        } else {
+            ""
+        };
+        assert_eq!(
+            fs::read_to_string(p.dir.join("easypp.conf")).unwrap(),
+            format!("{pin}{extra}")
+        );
+        assert!(!p.exists("src/thirdparty/.easypp/.pending.json"));
+        offline();
+    }
+}
+
+#[test]
+fn git_add_rejects_names_of_existing_library_directories() {
+    let p = Project::temporary("git-name");
+    p.write("src/bin/main.c", "int main(void) { return 0; }\n")
+        .write("../lib/include/lib.h", "#pragma once\n");
+    let git = |args: &[&str]| git_in(&p.dir.join("../lib"), args);
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "first"]);
+    git(&["tag", "v1"]);
+    for base in ["src/libs", "src/thirdparty"] {
+        let path = format!("{base}/lib");
+        p.write(&format!("{path}/api.h"), "");
+        let error = p.fails(&["deps", "add", "--git", "../lib"]);
+        assert!(error.contains(&path) && error.contains("--name"), "{error}");
+        assert!(!p.exists("easypp.conf") && !p.exists("src/thirdparty/.easypp/lib"));
+        p.remove(&path);
+    }
+    p.write("src/libs/lib/api.h", "");
+    p.ok(&["deps", "add", "--git", "../lib", "--name", "external"]);
+    p.ok(&["build", "--release", "--no-provision"]);
+}
+
+#[test]
 fn deps_add_git_explains_requests_it_cannot_follow() {
     let p = Project::temporary("add-git-errors");
     p.write("src/bin/check.c", "int main(void){return 0;}\n")

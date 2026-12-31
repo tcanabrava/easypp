@@ -347,7 +347,7 @@ impl TargetNames<'_> {
 }
 
 fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, String> {
-    let name = package::project_name(project);
+    let name = package::cmake_name(project);
     let has_programs = project.targets().next().is_some();
     let packages = package::libraries(project);
 

@@ -10,7 +10,7 @@ use crate::{
     cache::{CompilePaths, Stamp},
 };
 use easypp_core::layout::THIRDPARTY_DIR;
-use easypp_core::source::{Lang, NCCL_HEADER, include_target};
+use easypp_core::source::{Lang, MOC_MARKER, NCCL_HEADER, has_header_extension, include_target};
 use easypp_core::{depfile, generated, inactive, options::Options, parallel, process, ui};
 use easypp_deps::system::{SysDep, System};
 use serde::{Deserialize, Serialize};
@@ -326,6 +326,9 @@ impl Discovery<'_> {
             // instead of the include spelling needed for package lookup.
             if self.library_dirs[name].0.starts_with(THIRDPARTY_DIR) {
                 for token in self.file_includes(path) {
+                    if token == MOC_MARKER && has_header_extension(path) {
+                        scan.vendor_moc.insert(path.clone());
+                    }
                     let (header, _) = include_target(&token);
                     if !token.starts_with('#')
                         && let Some(dep) = self.system.resolve(header)

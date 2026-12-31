@@ -34,6 +34,16 @@ pub(crate) fn project_name(project: &Project) -> String {
     )
 }
 
+/// ROCm provides both the hip package and the hip:: target namespace.
+pub(crate) fn cmake_name(project: &Project) -> String {
+    let name = project_name(project);
+    if project.hip.is_some() && name == "hip" {
+        "hip_project".into()
+    } else {
+        name
+    }
+}
+
 pub(crate) fn libraries(project: &Project) -> BTreeSet<&str> {
     project
         .libs

@@ -390,13 +390,20 @@ pub fn project_dependencies(
     let mut visited = BTreeSet::new();
     let mut shared = BTreeSet::new();
     while let Some(file) = pending.pop() {
-        match opts.language(&file) {
-            Some(Lang::Cuda) => deps.uses_cuda = true,
-            Some(Lang::Hip) => deps.uses_hip = true,
-            _ => {}
+        let tokens = fs::read_to_string(&file)
+            .map(|text| include_tokens(&text, opts.known()))
+            .unwrap_or_default();
+        let language = opts.language(&file);
+        if language.is_some()
+            && file.starts_with(&thirdparty)
+            && tokens.iter().any(|token| token == DEFINES_MAIN)
+        {
+            continue;
         }
-        if let (Ok(text), Some(parent)) = (fs::read_to_string(&file), file.parent()) {
-            for token in include_tokens(&text, opts.known()) {
+        deps.uses_cuda |= language == Some(Lang::Cuda);
+        deps.uses_hip |= language == Some(Lang::Hip);
+        if let Some(parent) = file.parent() {
+            for token in tokens {
                 if token.starts_with('#') {
                     continue;
                 }
@@ -637,6 +644,11 @@ mod tests {
         .unwrap();
         fs::create_dir_all(vendor.join("src")).unwrap();
         fs::write(
+            vendor.join("src/demo.hip"),
+            "#include <hip/hip_runtime.h>\nint main() {}\n",
+        )
+        .unwrap();
+        fs::write(
             vendor.join("src/vendor.c"),
             "#include <vendor_dependency.h>\n",
         )
@@ -652,7 +664,7 @@ mod tests {
             )
         };
         let deps = scan();
-        assert!(!deps.uses_cuda);
+        assert!(!deps.uses_cuda && !deps.uses_hip);
         assert_eq!(deps.headers, BTreeSet::from(["vendor_dependency.h".into()]));
         fs::create_dir_all(vendor.join("include/math/tests")).unwrap();
         fs::write(vendor.join("include/math/tests/test.cu"), "").unwrap();

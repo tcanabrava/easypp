@@ -24,6 +24,10 @@ fn hip_requires_rocm_only_for_selected_sources() {
             .output()
             .unwrap()
     };
+    p.write(
+        "src/thirdparty/tools/demo.cpp",
+        "#include <hip/hip_runtime.h>\nint main() {}\n",
+    );
     let cpu = info(&[]);
     assert!(cpu.status.success(), "{}", text(&cpu));
     let check = |message: &str| {
@@ -81,8 +85,12 @@ fn hip_library_links_into_cpp_and_tracks_headers_and_driver_flags() {
     if !have("hipcc") {
         return;
     }
-    let p =
+    let mut p =
         Project::copy_example(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hip"));
+    // Use the fixture name so that the package would collide with ROCm's hip::device.
+    let hip = p.dir.with_file_name("hip");
+    fs::rename(&p.dir, &hip).unwrap();
+    p.dir = hip;
     let first = p.ok(&["run", "-v"]);
     for expected in [
         "hipcc -std=c++20",
@@ -143,4 +151,36 @@ fn hip_library_links_into_cpp_and_tracks_headers_and_driver_flags() {
         cmake.contains("LANGUAGES C CXX HIP") && cmake.contains("find_package(hip REQUIRED)"),
         "{cmake}"
     );
+    assert!(cmake.contains("project(hip_project "), "{cmake}");
+    if have("cmake") && have("ninja") && have("hipconfig") {
+        let prefix = Command::new("hipconfig")
+            .arg("--rocmpath")
+            .output()
+            .unwrap();
+        assert!(prefix.status.success(), "{}", text(&prefix));
+        let prefix = String::from_utf8(prefix.stdout).unwrap();
+        for args in [
+            &[
+                "-S",
+                ".",
+                "-B",
+                "out",
+                "-G",
+                "Ninja",
+                "-DCMAKE_HIP_ARCHITECTURES=gfx1030",
+            ][..],
+            &["--build", "out"],
+        ] {
+            let out = Command::new("cmake")
+                .args(args)
+                .current_dir(&p.dir)
+                .env("CMAKE_PREFIX_PATH", prefix.trim())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+        }
+        let out = Command::new(p.dir.join("out/demo")).output().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(out.stdout, b"43\n");
+    }
 }

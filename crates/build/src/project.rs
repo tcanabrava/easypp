@@ -660,7 +660,7 @@ fn discover(
         &mut inventory,
     )?;
     let generated_root = generated.library_root();
-    let discovery = Discovery {
+    let mut discovery = Discovery {
         canonical_root: includes::canonical(root),
         opts,
         system: &system,
@@ -677,6 +677,7 @@ fn discover(
         index: RefCell::new(index),
         check_header,
         inventory,
+        vendor_roots: Inventory::new(),
         cache: cache.is_some().then(OnceCell::new),
         exports,
         inactive: OnceCell::new(),
@@ -684,87 +685,104 @@ fn discover(
     for lib in libs.values_mut().filter(|lib| lib.third_party) {
         // Vendored example programs are not part of the library.
         lib.build.sources.retain(|s| !discovery.defines_main(s));
+        discovery
+            .vendor_roots
+            .insert(lib.dir.clone(), lib.build.sources.clone());
     }
     let modules = discovery.modules(&libs, bins.iter().chain(&tests))?;
-    let mut scans: Vec<_> = libs
-        .values_mut()
-        .map(|lib| {
-            let scan = discovery.scan(&lib.dir, &modules, Some(&lib.name), Some(&lib.build));
-            (lib, scan)
-        })
-        .collect();
-    discovery.expand_macros(scans.iter_mut().map(|(lib, scan)| {
-        let flags = (!scan.macro_sources.is_empty())
-            .then(|| discovery.codegen_include(&crate::builder::lib_key(&lib.name)))
-            .into_iter()
+    let (lib_order, scans) = loop {
+        let mut vendor_moc = BTreeSet::new();
+        let mut scans: Vec<_> = libs
+            .values_mut()
+            .map(|lib| {
+                let scan = discovery.scan(&lib.dir, &modules, Some(&lib.name), Some(&lib.build));
+                (lib, scan)
+            })
             .collect();
-        (lib.dir.as_path(), Some(lib.name.as_str()), scan, flags)
-    }))?;
-    for (lib, mut scan) in scans {
-        lib.visibility = std::mem::take(&mut scan.visibility);
-        let (deps, packages) = discovery.resolve(&lib.dir, &lib.name, &mut lib.build, scan)?;
-        lib.deps = deps;
-        lib.deps.extend(
-            modules.libraries(&lib.build.sources, Some(&lib.name), |name, src| {
-                includes::record(
-                    &mut lib.visibility.libraries,
-                    name.to_owned(),
-                    src,
-                    modules.provides(src),
-                );
-            })?,
-        );
-        // Generated interfaces and vendor layouts may have consumers the
-        // textual scan cannot see. Header-only libraries have no private link.
-        lib.visibility.conservative |= lib.third_party
-            || lib.build.sources.is_empty()
-            || !lib.build.codegen.is_empty()
-            || generated
-                .files(&lib.dir)
-                .iter()
-                .any(|file| Lang::of(file).is_none() || modules.provides(file));
-        let mut direct = BTreeSet::new();
-        for (header, dep) in &lib.build.header_libraries {
-            let Some(dep) = dep else { continue };
-            for companion in system.with_companions(header, dep) {
-                if let Some(origin) = lib.visibility.system.get(dep).cloned() {
-                    let known = lib.visibility.system.entry(companion.clone());
-                    known.or_insert(origin);
-                }
-                direct.insert(companion);
-            }
-        }
-        direct.extend(packages);
-        lib.build.system = direct.into_iter().collect();
-        lib.native_flags = system.native_flags(&lib.public_system().cloned().collect());
-    }
-    let lib_order = topo_order(&libs)?;
-
-    // Program probes also need the compile flags and generated headers of their libraries.
-    let mut scans: Vec<_> = bins
-        .iter_mut()
-        .chain(&mut tests)
-        .map(|target| {
-            let scan = discovery.scan(&target.entry, &modules, None, Some(&target.build));
-            (target, scan)
-        })
-        .collect();
-    discovery.expand_macros(scans.iter_mut().map(|(target, scan)| {
-        let mut flags = Vec::new();
-        if !scan.macro_sources.is_empty() {
-            let libraries = link_order(&scan.libs, &libs, &lib_order, LinkMode::Probe).compile;
-            let dependencies = libraries
-                .iter()
-                .flat_map(|name| libs[name].public_system().cloned())
+        discovery.expand_macros(scans.iter_mut().map(|(lib, scan)| {
+            let flags = (!scan.macro_sources.is_empty())
+                .then(|| discovery.codegen_include(&crate::builder::lib_key(&lib.name)))
+                .into_iter()
                 .collect();
-            flags = system.compile_flags(&dependencies);
-            flags.push(discovery.codegen_include(&crate::builder::target_key(target)));
-            for name in libraries {
-                flags.extend(discovery.library_includes(&libs[&name]));
+            (lib.dir.as_path(), Some(lib.name.as_str()), scan, flags)
+        }))?;
+        for (lib, mut scan) in scans {
+            vendor_moc.append(&mut scan.vendor_moc);
+            lib.visibility = std::mem::take(&mut scan.visibility);
+            let (deps, packages) = discovery.resolve(&lib.dir, &lib.name, &mut lib.build, scan)?;
+            lib.deps = deps;
+            lib.deps.extend(modules.libraries(
+                &lib.build.sources,
+                Some(&lib.name),
+                |name, src| {
+                    includes::record(
+                        &mut lib.visibility.libraries,
+                        name.to_owned(),
+                        src,
+                        modules.provides(src),
+                    );
+                },
+            )?);
+            // Generated interfaces and vendor layouts may have consumers the
+            // textual scan cannot see. Header-only libraries have no private link.
+            lib.visibility.conservative |= lib.third_party
+                || lib.build.sources.is_empty()
+                || !lib.build.codegen.is_empty()
+                || generated
+                    .files(&lib.dir)
+                    .iter()
+                    .any(|file| Lang::of(file).is_none() || modules.provides(file));
+            let mut direct = BTreeSet::new();
+            for (header, dep) in &lib.build.header_libraries {
+                let Some(dep) = dep else { continue };
+                for companion in system.with_companions(header, dep) {
+                    if let Some(origin) = lib.visibility.system.get(dep).cloned() {
+                        let known = lib.visibility.system.entry(companion.clone());
+                        known.or_insert(origin);
+                    }
+                    direct.insert(companion);
+                }
             }
+            direct.extend(packages);
+            lib.build.system = direct.into_iter().collect();
+            lib.native_flags = system.native_flags(&lib.public_system().cloned().collect());
         }
-        (target.entry.as_path(), None, scan, flags)
-    }))?;
+        let lib_order = topo_order(&libs)?;
+
+        // Program probes also need the compile flags and generated headers of their libraries.
+        let mut scans: Vec<_> = bins
+            .iter_mut()
+            .chain(&mut tests)
+            .map(|target| {
+                let scan = discovery.scan(&target.entry, &modules, None, Some(&target.build));
+                (target, scan)
+            })
+            .collect();
+        discovery.expand_macros(scans.iter_mut().map(|(target, scan)| {
+            let mut flags = Vec::new();
+            if !scan.macro_sources.is_empty() {
+                let libraries = link_order(&scan.libs, &libs, &lib_order, LinkMode::Probe).compile;
+                let dependencies = libraries
+                    .iter()
+                    .flat_map(|name| libs[name].public_system().cloned())
+                    .collect();
+                flags = system.compile_flags(&dependencies);
+                flags.push(discovery.codegen_include(&crate::builder::target_key(target)));
+                for name in libraries {
+                    flags.extend(discovery.library_includes(&libs[&name]));
+                }
+            }
+            (target.entry.as_path(), None, scan, flags)
+        }))?;
+        for (_, scan) in &mut scans {
+            vendor_moc.append(&mut scan.vendor_moc);
+        }
+        // A vendor header reached through another component (even by macro)
+        // can produce an object. Resolve it with its owner's flags and dependencies.
+        if !discovery.add_vendor_moc(vendor_moc) {
+            break (lib_order, scans);
+        }
+    };
     for (target, scan) in scans {
         let build = &mut target.build;
         let defines_main = scan.defines_main;
@@ -987,6 +1005,8 @@ struct Discovery<'a> {
     index: RefCell<IncludeIndex>,
     check_header: Option<HeaderCheck<'a>>,
     inventory: Inventory,
+    /// Compiled vendor sources and reached headers that generate their own moc unit.
+    vendor_roots: Inventory,
     cache: Option<OnceCell<RefCell<include_probe::ProbeCache>>>,
     exports: bool,
     /// External headers included only by switched-off code.

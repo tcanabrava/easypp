@@ -282,13 +282,17 @@ impl Edit {
         Ok(edit)
     }
 
+    pub(super) fn replacement(&self) -> Option<&str> {
+        (self.before.as_ref() != Some(&self.after)).then_some(&self.after)
+    }
+
     /// Whether the file changed.
     pub(super) fn publish(self) -> Result<bool, String> {
-        if self.before.as_ref() == Some(&self.after) {
-            return Ok(false);
-        }
         if contents(&self.path)? != self.before {
             return Err("easypp.conf changed during installation. Retry deps add.".into());
+        }
+        if self.replacement().is_none() {
+            return Ok(false);
         }
         easypp_core::generated::publish(&self.path, &self.after, self.before.is_some())
             .map_err(|e| format!("cannot update easypp.conf: {e}"))?;

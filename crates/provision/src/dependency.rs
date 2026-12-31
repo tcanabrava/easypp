@@ -428,19 +428,18 @@ pub fn install(
             &specs,
         )?),
         Some(Addition::Git(request)) => {
-            let sources = &mut config.dependencies.sources;
-            let (name, source) = request.resolve(root, sources)?;
+            let (name, source) = request.resolve(root, &config)?;
             let edit = packages::Edit::source(root, &name, &source)?;
             let version = source.tag.as_ref().or(source.rev.as_ref()).unwrap();
             added = Some(format!("{name} {version}"));
-            sources.insert(name, source);
+            config.dependencies.sources.insert(name, source);
             Some(edit)
         }
     };
     let packages = &packages[..];
     let sources = Sources::for_environment(root, config, opts.named_environment())?;
     let has_sources = !sources.is_empty();
-    let config = sources::prepare(root, sources, sources::Mode::Install)?;
+    let (config, staged) = sources::stage(root, sources, sources::Mode::Install)?;
     let manager = configure_packages(root, opts, !packages.is_empty(), &config)?;
     if build_missing && manager != Kind::Conan {
         return Err("--build-missing requires a Conan project".into());
@@ -456,16 +455,14 @@ pub fn install(
     if manager != Kind::None || !(has_sources || has_modules) || !packages.is_empty() {
         install_manager(root, opts, packages, build_missing)?;
     }
-    if let Some(edit) = edit {
-        let changed = edit.publish()?;
-        if let Some(added) = added {
-            let (verb, place) = if changed {
-                ("Added", "to")
-            } else {
-                ("Unchanged", "in")
-            };
-            ui::status(verb, &format!("{added} {place} {}", project_config::FILE));
-        }
+    let changed = staged.publish(edit)?;
+    if let Some(added) = added {
+        let (verb, place) = if changed {
+            ("Added", "to")
+        } else {
+            ("Unchanged", "in")
+        };
+        ui::status(verb, &format!("{added} {place} {}", project_config::FILE));
     }
     Ok(())
 }

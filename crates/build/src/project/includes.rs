@@ -99,11 +99,33 @@ impl Discovery<'_> {
 
     // A vendor header inherits the dependencies and visibility of the
     // including component. Starting from all adapters would require every SDK.
-    pub(super) fn scan_roots(&self, entry: &Path) -> impl Iterator<Item = &PathBuf> {
-        let vendor = entry.starts_with(THIRDPARTY_DIR);
-        self.inventory[entry]
-            .iter()
-            .filter(move |path| !vendor || Lang::of(path).is_some())
+    pub(super) fn scan_roots(&self, entry: &Path) -> &[PathBuf] {
+        self.vendor_roots
+            .get(entry)
+            .unwrap_or(&self.inventory[entry])
+    }
+
+    pub(super) fn add_vendor_moc(&mut self, headers: BTreeSet<PathBuf>) -> bool {
+        let mut changed = false;
+        for header in headers {
+            let Some(name) = self.owner(&header) else {
+                continue;
+            };
+            let (entry, base) = &self.library_dirs[name];
+            if let Some(roots) = self.vendor_roots.get_mut(entry)
+                && let Ok(relative) = header.strip_prefix(base)
+            {
+                let path = entry.join(relative);
+                if !roots.contains(&path) && self.inventory[entry].contains(&path) {
+                    roots.push(path);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.inactive.take();
+        }
+        changed
     }
 
     pub(super) fn source_includes(&self, entry: &Path) -> SourceIncludes<'_> {
@@ -388,6 +410,8 @@ impl Discovery<'_> {
                 if include == MOC_MARKER {
                     if let Some(original) = own.get(&file) {
                         scan.moc.push((*original).clone());
+                    } else if inherited.is_some() && has_header_extension(&file) {
+                        scan.vendor_moc.insert(file.clone());
                     }
                     continue;
                 }
@@ -572,6 +596,8 @@ pub(super) struct Scan {
     pub(super) external: BTreeSet<String>,
     /// Its own files that need moc.
     pub(super) moc: Vec<PathBuf>,
+    /// Headers whose moc code belongs to a vendor library.
+    pub(super) vendor_moc: BTreeSet<PathBuf>,
     /// One of its own files defines main().
     pub(super) defines_main: bool,
     pub(super) macro_sources: Vec<PathBuf>,
