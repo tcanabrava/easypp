@@ -73,7 +73,9 @@ pub(crate) fn header_dir(lib: &Library) -> PathBuf {
 pub(crate) fn include_dirs(lib: &Library, base: &str) -> Vec<String> {
     if lib.third_party {
         vec![format!("{base}/easypp/thirdparty/{}", lib.name)]
-    } else if lib.build.codegen.protobuf.is_empty() && lib.build.codegen.library.is_empty() {
+    } else if lib.build.codegen.protobuf.is_empty()
+        && !(lib.build.codegen.scripted.iter()).any(|input| input.public_headers().next().is_some())
+    {
         vec![base.into()]
     } else {
         vec![base.into(), format!("{base}/{}", lib.name)]

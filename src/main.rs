@@ -1384,11 +1384,13 @@ fn print_info(project: &Project, opts: &Options, selection: &BuildSelection) -> 
             .collect();
         println!("\nthird-party include paths:\n  {}", dirs.join("\n  "));
     }
-    if project.tools.iter().next().is_some() {
-        println!("\ncode generators:");
-        for (_, path) in project.tools.iter() {
-            println!("  {}", path.display());
+    let tools = &project.tools;
+    let generators = tools.iter().map(|(_, path)| path).chain(tools.programs());
+    for (index, path) in generators.enumerate() {
+        if index == 0 {
+            println!("\ncode generators:");
         }
+        println!("  {}", path.display());
     }
     Ok(())
 }

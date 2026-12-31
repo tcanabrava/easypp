@@ -1,9 +1,8 @@
-//! Code generators that installed libraries ship.
-//!
-//! A library's `.pc` file names a Lua script, which describes the commands for
-//! the files it recognizes. Easypp plans and runs them like its own generators.
+//! Code generators that a Lua script describes: Flex and Bison, and those that
+//! installed libraries ship. A script names the files it recognizes and the
+//! commands for them. Easypp plans and runs these like its other generators.
 
-use crate::codegen::{self, Host, Plan, Role, Step};
+use crate::codegen::{self, Host, Role, Step};
 use crate::system::System;
 use easypp_core::{
     process,
@@ -16,19 +15,25 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-pub const OUTPUT_DIR: &str = "library-generators";
+/// The output folder for the generators of installed libraries.
+pub const LIBRARY_DIR: &str = "library-generators";
 /// The pkg-config variable that holds the path of a library's script.
 pub const VARIABLE: &str = "easypp_generator";
 
-/// The fields of a `generator { ... }` declaration.
-const FIELDS: [&str; 7] = [
-    "command", "depfile", "describe", "files", "name", "outputs", "packages",
+/// The fields of a `generator { ... }` declaration. The last one is only for
+/// easypp's own scripts.
+const FIELDS: [&str; 10] = [
+    "command", "depfile", "describe", "files", "flags", "language", "name", "outputs", "packages",
+    "private",
 ];
+const LIBRARY_FIELDS: usize = FIELDS.len() - 1;
 
-/// The loaded script of one library.
+/// The loaded script of one library, or one of easypp's own.
 pub struct Script {
-    package: String,
+    /// The pkg-config package that ships it.
+    package: Option<String>,
     path: PathBuf,
+    directory: &'static str,
     /// Variables of the library's `.pc` file.
     variables: BTreeMap<String, String>,
     rules: Vec<Rule>,
@@ -38,6 +43,10 @@ pub struct Script {
 
 struct Rule {
     files: Vec<Pattern>,
+    /// The language of the code inside the files.
+    language: Option<Lang>,
+    /// Compiler flags for the generated sources.
+    flags: Vec<String>,
     table: Table,
 }
 
@@ -59,16 +68,37 @@ pub struct Input {
     script: PathBuf,
     executable: OsString,
     name: String,
-    package: String,
+    package: Option<String>,
+    /// The folder for the output of its script.
+    directory: &'static str,
+    language: Option<Lang>,
+    flags: Vec<String>,
     command: Vec<Vec<Piece>>,
     /// Relative to the output folder.
     outputs: Vec<PathBuf>,
     depfile: Option<PathBuf>,
+    /// A folder of its own, for a program that also writes undeclared files.
+    private: Option<PathBuf>,
     /// pkg-config packages that the generated code uses.
     pub packages: Vec<String>,
 }
 
 impl Script {
+    /// Flex and Bison.
+    pub fn built_in() -> Self {
+        let path = PathBuf::from("grammar.lua");
+        let (lua, rules) =
+            run(&path, include_str!("grammar.lua"), &FIELDS).expect("a valid built-in script");
+        Self {
+            package: None,
+            path,
+            directory: "grammar",
+            variables: BTreeMap::new(),
+            rules,
+            lua,
+        }
+    }
+
     /// Load the generator of the pkg-config package `package`.
     pub fn load(package: &str, system: &System) -> Result<Self, String> {
         let variables = &system
@@ -97,14 +127,30 @@ impl Script {
             return Err(fail(format!("{VARIABLE} must be an absolute path")));
         }
         let text = fs::read_to_string(&path).map_err(|error| fail(error.to_string()))?;
-        let (lua, rules) = run(&path, &text).map_err(|error| fail(message(&error)))?;
+        let (lua, rules) =
+            run(&path, &text, &FIELDS[..LIBRARY_FIELDS]).map_err(|error| fail(message(&error)))?;
         Ok(Self {
-            package: package.to_owned(),
+            package: Some(package.to_owned()),
             path,
+            directory: LIBRARY_DIR,
             variables: variables.clone(),
             rules,
             lua,
         })
+    }
+
+    fn rules_for(&self, path: &Path) -> impl Iterator<Item = &Rule> {
+        let name = Path::new(path.file_name().unwrap_or_default());
+        self.rules
+            .iter()
+            .filter(move |rule| rule.files.iter().any(|files| files.matches_path(name)))
+    }
+
+    fn fields(&self) -> &'static [&'static str] {
+        match self.package {
+            Some(_) => &FIELDS[..LIBRARY_FIELDS],
+            None => &FIELDS,
+        }
     }
 
     /// The command for `path`, unless the script skips this file.
@@ -121,13 +167,20 @@ impl Script {
             file.set("stem", stem.as_str())?;
             let source = path.to_owned();
             let read = self.lua.create_function(move |lua, ()| {
-                lua.create_string(fs::read(&source).map_err(Error::external)?)
+                lua.create_string(fs::read_to_string(&source).map_err(Error::external)?)
             })?;
             file.set("read", read)?;
             let Some(table) = describe.call::<Option<Table>>(file)? else {
                 return Ok(None);
             };
-            check_fields(&table)?;
+            let fixed = ["describe", "files", "flags", "language"];
+            for name in fixed {
+                if table.contains_key(name)? {
+                    let error = format!("describe cannot return the field '{name}'");
+                    return Err(Error::runtime(error));
+                }
+            }
+            check_fields(&table, self.fields())?;
             described = Some(table);
         }
         let get = |field: &str| -> mlua::Result<Value> {
@@ -168,21 +221,28 @@ impl Script {
             script: self.path.clone(),
             executable: executable(command.first())?,
             name: match get("name")? {
-                Value::Nil => self.package.clone(),
+                Value::Nil => self.package.clone().unwrap_or_default(),
                 value => string("name", value)?,
             },
             package: self.package.clone(),
+            directory: self.directory,
+            language: rule.language,
+            flags: rule.flags.clone(),
             command,
             outputs,
             depfile,
             packages: list("packages")?,
+            private: match get("private")? {
+                Value::Nil => None,
+                value => Some(templates.output(&string("private", value)?)?),
+            },
         }))
     }
 }
 
 /// Run a script and collect its `generator { ... }` declarations. It only
 /// describes commands, so it can neither start programs nor read other files.
-fn run(path: &Path, text: &str) -> mlua::Result<(Lua, Vec<Rule>)> {
+fn run(path: &Path, text: &str, fields: &'static [&'static str]) -> mlua::Result<(Lua, Vec<Rule>)> {
     let lua = Lua::new_with(StdLib::STRING | StdLib::TABLE, LuaOptions::default())?;
     let globals = lua.globals();
     // Standard output belongs to easypp.
@@ -194,7 +254,7 @@ fn run(path: &Path, text: &str) -> mlua::Result<(Lua, Vec<Rule>)> {
     globals.set(
         "generator",
         lua.create_function(move |_, table: Table| {
-            check_fields(&table)?;
+            check_fields(&table, fields)?;
             tables.push(table)
         })?,
     )?;
@@ -210,7 +270,27 @@ fn run(path: &Path, text: &str) -> mlua::Result<(Lua, Vec<Rule>)> {
                 .iter()
                 .map(|pattern| Pattern::new(pattern).map_err(Error::external))
                 .collect::<mlua::Result<_>>()?;
-            Ok(Rule { files, table })
+            let language = match table.get("language")? {
+                Value::Nil => None,
+                value => Some(match string("language", value)?.as_str() {
+                    "c" => Lang::C,
+                    "c++" => Lang::Cpp,
+                    other => {
+                        let error = format!("language must be \"c\" or \"c++\", not \"{other}\"");
+                        return Err(Error::runtime(error));
+                    }
+                }),
+            };
+            let flags = match table.get("flags")? {
+                Value::Nil => Vec::new(),
+                value => strings("flags", value)?,
+            };
+            Ok(Rule {
+                files,
+                language,
+                flags,
+                table,
+            })
         })
         .collect::<mlua::Result<Vec<_>>>()?;
     if rules.is_empty() {
@@ -219,13 +299,13 @@ fn run(path: &Path, text: &str) -> mlua::Result<(Lua, Vec<Rule>)> {
     Ok((lua, rules))
 }
 
-fn check_fields(table: &Table) -> mlua::Result<()> {
+fn check_fields(table: &Table, fields: &[&str]) -> mlua::Result<()> {
     for pair in table.pairs::<Value, Value>() {
         let name = pair?.0.to_string()?;
-        if !FIELDS.contains(&name.as_str()) {
+        if !fields.contains(&name.as_str()) {
             return Err(Error::runtime(format!(
                 "unknown field '{name}' in a generator. Use {}",
-                FIELDS.join(", ")
+                fields.join(", ")
             )));
         }
     }
@@ -363,33 +443,28 @@ fn bare_name(word: &[Piece]) -> Option<&str> {
     }
 }
 
-/// Check that the program of a command exists.
+/// The program of a command on this machine.
 fn executable(word: Option<&Vec<Piece>>) -> mlua::Result<OsString> {
-    let word = word.map(Vec::as_slice).unwrap_or_default();
     let mut program = OsString::new();
-    for piece in word {
-        program.push(match piece {
-            Piece::Text(text) => text,
-            Piece::Variable { value, .. } => value,
-            _ => return Err(Error::runtime("command must start with a program")),
-        });
+    for piece in word.into_iter().flatten() {
+        match piece {
+            Piece::Text(text) => program.push(text),
+            Piece::Variable { value, .. } => program.push(value),
+            _ => program.clear(),
+        }
     }
     if program.is_empty() {
         return Err(Error::runtime("command must start with a program"));
     }
-    if let Some(name) = bare_name(word) {
-        return if process::in_path(name) {
-            Ok(program)
-        } else {
-            Err(Error::runtime(format!("{name} is not on PATH")))
-        };
-    }
-    // Windows accepts a program without its extension.
-    let path = Path::new(&program);
-    if path.is_file() || (cfg!(windows) && path.with_added_extension("exe").is_file()) {
-        return Ok(program);
-    }
-    Err(Error::runtime(format!("{} does not exist", path.display())))
+    Ok(program)
+}
+
+/// The language of the code inside a file that some script recognizes.
+pub fn language(scripts: &[Script], path: &Path) -> Option<Lang> {
+    scripts
+        .iter()
+        .flat_map(|script| script.rules_for(path))
+        .find_map(|rule| rule.language)
 }
 
 /// The files that the scripts recognize. Headers they generate are removed
@@ -400,32 +475,52 @@ pub fn discover(
     unresolved: &mut BTreeSet<String>,
 ) -> Result<Vec<Input>, String> {
     let mut inputs = Vec::new();
+    let mut names = BTreeSet::new();
     for script in scripts {
-        for rule in &script.rules {
-            let matches = |path: &&PathBuf| {
-                let name = path.file_name().unwrap_or_default();
-                rule.files
-                    .iter()
-                    .any(|files| files.matches_path(Path::new(name)))
-            };
-            for path in files.iter().filter(matches) {
+        for path in files {
+            for rule in script.rules_for(path) {
                 let input = script.describe(rule, path).map_err(|error| {
-                    format!(
-                        "{} cannot handle {}: {}",
-                        script.path.display(),
-                        path.display(),
-                        message(&error)
-                    )
+                    let (path, error) = (path.display(), message(&error));
+                    match script.package {
+                        Some(_) => {
+                            format!("{} cannot handle {path}: {error}", script.path.display())
+                        }
+                        None => format!("{path}: {error}"),
+                    }
                 })?;
                 let Some(input) = input else { continue };
-                for header in &input.outputs {
-                    unresolved.remove(&header.to_string_lossy().replace('\\', "/"));
+                for output in &input.outputs {
+                    if !names.insert((script.directory, output.clone())) {
+                        return Err(format!(
+                            "{} would generate a duplicate {} source for '{}'",
+                            path.display(),
+                            input.name,
+                            path.file_stem().unwrap_or_default().display()
+                        ));
+                    }
+                    unresolved.remove(&output.to_string_lossy().replace('\\', "/"));
                 }
                 inputs.push(input);
             }
         }
     }
     Ok(inputs)
+}
+
+/// The folders with generated headers. A program with undeclared outputs has
+/// its own.
+pub(crate) fn include_dirs(inputs: &[Input], gen_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for input in inputs {
+        let shared = gen_dir.join(input.directory);
+        let private = input.private.as_ref().map(|dir| shared.join(dir));
+        for dir in std::iter::once(shared).chain(private) {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs
 }
 
 impl Input {
@@ -440,25 +535,90 @@ impl Input {
             .iter()
             .flatten()
             .filter_map(|piece| match piece {
-                Piece::Variable { name, .. } => Some((self.package.as_str(), name.as_str())),
+                Piece::Variable { name, .. } => Some((self.package()?, name.as_str())),
                 _ => None,
             })
     }
 
-    pub fn package(&self) -> &str {
-        &self.package
+    /// The library that ships the generator, unless it belongs to easypp.
+    pub fn package(&self) -> Option<&str> {
+        self.package.as_deref()
     }
 
-    /// The program on this machine, for build reports.
+    /// The program on this machine.
     pub fn executable(&self) -> &OsStr {
         &self.executable
+    }
+
+    pub(crate) fn check_program(&self) -> Result<(), String> {
+        let path = self.path.display();
+        if let Some(name) = self.program() {
+            return if process::in_path(name) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{path} needs {name}; install {name} and make sure it is on PATH"
+                ))
+            };
+        }
+        // Windows accepts a program without its extension.
+        let program = Path::new(&self.executable);
+        if program.is_file() || (cfg!(windows) && program.with_added_extension("exe").is_file()) {
+            return Ok(());
+        }
+        Err(format!(
+            "{path} needs {}, which does not exist",
+            program.display()
+        ))
+    }
+
+    /// Whether the program also writes files that the script does not name.
+    pub fn has_private_folder(&self) -> bool {
+        self.private.is_some()
+    }
+
+    /// The outputs that a native build compiles.
+    pub fn sources(&self, gen_dir: &Path) -> impl Iterator<Item = PathBuf> {
+        let private = self.private.as_deref().unwrap_or(Path::new(""));
+        let dir = gen_dir.join(self.directory).join(private);
+        let sources = self.outputs.iter().filter(|path| Lang::of(path).is_some());
+        sources.map(move |path| dir.join(path))
+    }
+
+    pub fn directory(&self) -> &'static str {
+        self.directory
+    }
+
+    /// The language of the code inside the input. Compile rules for the input
+    /// then also apply to the generated sources.
+    pub fn language(&self) -> Option<Lang> {
+        self.language
+    }
+
+    /// Compiler flags for the generated sources. Without any, they compile
+    /// without warnings.
+    pub fn flags(&self) -> &[String] {
+        &self.flags
+    }
+
+    /// Generated headers that are installed with a library.
+    pub fn public_headers(&self) -> impl Iterator<Item = &PathBuf> {
+        self.outputs
+            .iter()
+            .filter(|path| self.package.is_some() && has_header_extension(path))
     }
 
     pub fn script(&self) -> &Path {
         &self.script
     }
 
-    pub(crate) fn plan(&self, plan: &mut Plan, dir: &Path, host: &dyn Host) {
+    /// The command, with outputs in `dir`.
+    pub fn step(&self, dir: &Path, host: &dyn Host) -> Step {
+        let private = self
+            .private
+            .as_ref()
+            .map(|path| dir.join(host.literal(&path.to_string_lossy())));
+        let dir = private.as_deref().unwrap_or(dir);
         let place = |path: &PathBuf| dir.join(host.literal(&path.to_string_lossy()));
         let input = host.source(&self.path);
         let outputs: Vec<_> = self.outputs.iter().map(place).collect();
@@ -469,7 +629,8 @@ impl Input {
                 match piece {
                     Piece::Text(text) => word.push(host.literal(text)),
                     Piece::Variable { name, value } => {
-                        word.push(host.package_variable(&self.package, name, value));
+                        let package = self.package().expect("a library's variable");
+                        word.push(host.package_variable(package, name, value));
                     }
                     Piece::Input => word.push(&input),
                     Piece::Output(index) => word.push(&outputs[*index]),
@@ -486,6 +647,7 @@ impl Input {
         let compiled = |path: &PathBuf| Lang::of(path).is_some();
         let (first, others) = outputs.split_first().expect("a described output");
         let mut step = Step::command(self.name.clone(), program, &input, first)
+            .track_auxiliary(private.is_some())
             .role(if compiled(first) {
                 Role::Source
             } else {
@@ -502,13 +664,11 @@ impl Input {
         if let Some(depfile) = &depfile {
             step = step.writes_depfile(depfile.clone());
         }
-        plan.push(step);
+        step
     }
 }
 
 impl codegen::Input for Input {
-    const PUBLIC_DIR: Option<&str> = Some(OUTPUT_DIR);
-
     fn path(&self) -> &Path {
         &self.path
     }
@@ -519,13 +679,6 @@ impl codegen::Input for Input {
         } else {
             Role::Other
         }
-    }
-
-    fn headers(&self) -> impl Iterator<Item = PathBuf> {
-        self.outputs
-            .iter()
-            .filter(|path| has_header_extension(path))
-            .cloned()
     }
 
     fn label(&self) -> String {

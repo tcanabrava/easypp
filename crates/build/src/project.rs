@@ -32,7 +32,8 @@ use easypp_core::{
     toolchain, ui,
 };
 use easypp_deps::{
-    codegen, dependency, gettext, glib, grammar, gsettings, library_generator, qt,
+    codegen::{self, Input},
+    dependency, gettext, glib, gsettings, qt, scripted,
     system::{Flags, SysDep, System},
 };
 use std::cell::{OnceCell, RefCell};
@@ -134,9 +135,9 @@ impl BuildInputs {
             .chain(self.codegen.qt.moc_headers().map(|path| (path, Lang::Cpp)))
             .chain(
                 self.codegen
-                    .grammar
+                    .scripted
                     .iter()
-                    .map(|g| (g.path.as_path(), g.lang)),
+                    .filter_map(|input| Some((input.path(), input.language()?))),
             )
     }
 
@@ -657,15 +658,17 @@ fn discover(
             "The generators of installed libraries are not available for cross targets.".into(),
         );
     }
-    let scripts = (configuration.generators.iter())
-        .map(|package| library_generator::Script::load(package, &system))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut scripts = vec![scripted::Script::built_in()];
+    for package in &configuration.generators {
+        scripts.push(scripted::Script::load(package, &system)?);
+    }
     let index = cache.as_mut().map(|c| c.take_index()).unwrap_or_default();
 
     let (mut bins, mut tests) = executable_inventory(
         &executables,
         &generated,
         &configuration.exclude,
+        &scripts[..1],
         &mut inventory,
     )?;
     let generated_root = generated.library_root();
@@ -876,14 +879,16 @@ fn discover(
         .transpose()?;
     let uses_cuda = dependencies.clone().any(|dep| *dep == SysDep::CudaRuntime);
     let uses_qt = dependencies.any(qt::is_qt);
-    let tools = codegen::Tools::resolve(
+    let mut tools = codegen::Tools::resolve(
         components
+            .clone()
             .flat_map(|(name, build)| build.codegen.needs().map(move |need| (name, need)))
             .chain(gettext::needs(&gettext).map(|need| ("po", need)))
             .chain(gsettings::needs(gsettings.as_ref()).map(|need| ("data", need))),
         uses_qt,
         opts.cross.as_ref(),
     )?;
+    tools.add_programs(components.flat_map(|(_, build)| &build.codegen.scripted))?;
     let sdk_metatypes = tools
         .find(codegen::Tool::QmlTypeRegistrar)
         .and_then(qt::sdk_metatypes_directory);
@@ -1005,8 +1010,8 @@ struct Discovery<'a> {
     system_includes: &'a [PathBuf],
     generated: &'a Generated,
     config: &'a project_config::Configuration,
-    /// The generators of installed libraries.
-    scripts: Vec<library_generator::Script>,
+    /// Flex and Bison, then the generators of installed libraries.
+    scripts: Vec<scripted::Script>,
     generated_root: Option<&'a Path>,
     canonical_generated_root: Option<PathBuf>,
     /// Library name to its relative and canonical directories.
@@ -1137,8 +1142,8 @@ impl Discovery<'_> {
             &self.config.soap,
             self.opts.known(),
         )?;
-        build.codegen.library =
-            library_generator::discover(&self.scripts, &self.inventory[entry], &mut scan.external)?;
+        build.codegen.scripted =
+            scripted::discover(&self.scripts, &self.inventory[entry], &mut scan.external)?;
         // Say this before asking for the packages of a Qt that cannot be there.
         if let Some(target) = &self.opts.cross {
             check_cross_generators(target, &build.codegen).map_err(|e| format!("{name}: {e}"))?;
@@ -1205,6 +1210,7 @@ fn collect_targets<T>(
     generated: &Generated,
     exclude: &[project_config::SourcePattern],
     root: &Path,
+    scripts: &[scripted::Script],
     mut select: impl FnMut(String, PathBuf, Vec<PathBuf>) -> T,
 ) -> Result<Vec<T>, String> {
     let dir = root.join(match kind {
@@ -1225,7 +1231,7 @@ fn collect_targets<T>(
         let files = component_files(&entry, generated, exclude, root);
         if !files
             .iter()
-            .any(|path| Lang::of(path).is_some() || grammar::Kind::from_path(path).is_some())
+            .any(|path| Lang::of(path).is_some() || scripted::language(scripts, path).is_some())
         {
             ui::warn(&format!(
                 "ignoring {}: it contains no C/C++ sources or Flex/Bison grammars",
@@ -1249,6 +1255,7 @@ fn executable_inventory(
     executables: &ExecutableSelection,
     generated: &Generated,
     exclude: &[project_config::SourcePattern],
+    scripts: &[scripted::Script],
     inventory: &mut Inventory,
 ) -> Result<(Vec<Target>, Vec<Target>), String> {
     let mut collect = |enabled: bool, kind| {
@@ -1261,6 +1268,7 @@ fn executable_inventory(
             generated,
             exclude,
             Path::new(""),
+            scripts,
             |name, entry, files| {
                 let build = BuildInputs::from_files(&files);
                 inventory.insert(entry.clone(), files);
@@ -1294,7 +1302,10 @@ fn preview_names(
     let mut exclude = project_config::read(root)?.exclude;
     exclude.extend(opts.switched_off().iter().map(|off| off.path.clone()));
     let (generated, generation) = generator_hook::declared_files(root, opts, kind == Kind::Bin)?;
-    let names = collect_targets(kind, filter, &generated, &exclude, root, |name, _, _| name)?;
+    // A program of nothing but grammars counts. Others need a C or C++ source.
+    let scripts = [scripted::Script::built_in()];
+    let select = |name, _, _| name;
+    let names = collect_targets(kind, filter, &generated, &exclude, root, &scripts, select)?;
     Ok((names, generation))
 }
 

@@ -16,9 +16,7 @@ use easypp_core::{
     toolchain,
 };
 use easypp_deps::codegen::{Host, Input, Step, Tool};
-use easypp_deps::{
-    codegen, dependency, gettext, glib, grammar, gsettings, qt, soap, system::SysDep,
-};
+use easypp_deps::{codegen, dependency, gettext, glib, gsettings, qt, soap, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt::Write;
@@ -203,7 +201,7 @@ impl Host for CMake<'_> {
     }
 
     fn program(&self, name: &str) -> PathBuf {
-        format!("${{{}}}", found_program(name)).into()
+        format!("${{{}}}", program_variable(name)).into()
     }
 
     fn package_variable(&self, package: &str, name: &str, _value: &str) -> String {
@@ -550,7 +548,7 @@ endif()
     }
     deps.write(w, false);
     find_generators(w, &project.tools);
-    find_library_generators(w, project);
+    find_scripted_generators(w, project);
     let mut files = Vec::new();
     // Each helper is shipped only when its associated generator is active.
     let helper = |path: &str, body: &str| {
@@ -604,8 +602,8 @@ endif()
     }
     if project
         .codegen_inputs()
-        .flat_map(|inputs| &inputs.grammar)
-        .any(grammar::Input::tracks_auxiliary)
+        .flat_map(|inputs| &inputs.scripted)
+        .any(|input| input.has_private_folder())
     {
         files.push(helper(
             BISON_OUTPUTS,
@@ -1056,7 +1054,7 @@ fn component_sources(
             sources.files.push(path);
         }
     }
-    grammar_sources(w, project, inputs, target, &mut sources, names);
+    script_sources(w, project, inputs, target, &mut sources, names);
     binding_sources(w, project, inputs, target, &mut sources);
     let files = &mut sources.files;
     if !inputs.kconfig.is_empty() {
@@ -1118,10 +1116,8 @@ fn cmake_arguments(args: impl IntoIterator<Item = impl AsRef<str>>) -> String {
     list(args.into_iter().map(|arg| format!("\"{}\"", arg.as_ref())))
 }
 
-fn program_variable(tool: Tool) -> String {
-    let name = tool
-        .name()
-        .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+fn program_variable(name: &str) -> String {
+    let name = name.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
     format!("EASYPP_{}", name.to_ascii_uppercase())
 }
 
@@ -1129,7 +1125,7 @@ fn program_reference(tool: Tool) -> String {
     match tool {
         Tool::QtWaylandScanner => "${_easypp_qt_wayland_scanner}".into(),
         tool if tool.is_qt() => format!("$<TARGET_FILE:Qt6::{}>", tool.name()),
-        _ => format!("${{{}}}", program_variable(tool)),
+        _ => format!("${{{}}}", program_variable(tool.name())),
     }
 }
 
@@ -1138,7 +1134,7 @@ fn find_generators(w: &mut String, tools: &codegen::Tools) {
     for (tool, _) in tools.iter() {
         let names = tool.path_names();
         if !names.is_empty() {
-            let variable = program_variable(tool);
+            let variable = program_variable(tool.name());
             let names = names.join(" ");
             let _ = writeln!(w, "find_program({variable} NAMES {names} REQUIRED)");
         }
@@ -1154,20 +1150,16 @@ fn find_generators(w: &mut String, tools: &codegen::Tools) {
 }
 
 // Names of packages and variables may contain dots and plus signs.
-fn found_program(name: &str) -> String {
-    format!("EASYPP_PROGRAM_{name}")
-}
-
 fn found_variable(package: &str, name: &str) -> String {
     format!("{}_{name}", package::pkg_var(package))
 }
 
-/// Ask for the programs and folders of generators that libraries ship.
-fn find_library_generators(w: &mut String, project: &Project) {
-    let inputs = || project.codegen_inputs().flat_map(|inputs| &inputs.library);
+/// Ask for the programs of scripts and the folders of libraries that ship them.
+fn find_scripted_generators(w: &mut String, project: &Project) {
+    let inputs = || project.codegen_inputs().flat_map(|inputs| &inputs.scripted);
     let programs: BTreeSet<_> = inputs().filter_map(|input| input.program()).collect();
     for name in programs {
-        let variable = found_program(name);
+        let variable = program_variable(name);
         let _ = writeln!(w, "find_program({variable} NAMES \"{name}\" REQUIRED)");
     }
     let variables: BTreeSet<_> = inputs().flat_map(|input| input.variables()).collect();
@@ -1350,7 +1342,8 @@ fn binding_sources(
     }
 }
 
-fn grammar_sources(
+/// Flex, Bison and the generators of installed libraries.
+fn script_sources(
     w: &mut String,
     project: &Project,
     inputs: &codegen::Inputs,
@@ -1359,12 +1352,11 @@ fn grammar_sources(
     names: &TargetNames<'_>,
 ) {
     let bison_prefix = &names.bison_prefix;
-    if inputs.grammar.is_empty() {
-        return;
-    }
-    let dir = binding_directory("grammar", target);
-    sources.include_dirs.push(dir.clone());
-    for (index, input) in inputs.grammar.iter().enumerate() {
+    for (index, input) in inputs.scripted.iter().enumerate() {
+        let dir = binding_directory(input.directory(), target);
+        if !sources.include_dirs.contains(&dir) {
+            sources.include_dirs.push(dir.clone());
+        }
         let step = input.step(Path::new(&dir), &CMake(project));
         let input_path = step.input.display();
         let outputs = || step.outputs().map(|path| format!("\"{}\"", path.display()));
@@ -1385,14 +1377,23 @@ fn grammar_sources(
         } else {
             emit_command(w, &step);
         }
-        let rules = rule_options(project, &input.path);
-        let flags: Vec<_> = grammar::flags(input.lang)
-            .iter()
-            .copied()
-            .chain(rules.iter().map(String::as_str))
-            .collect();
-        generated_options(w, &step.output, &flags);
-        sources.files.extend(outputs());
+        let mut flags: Vec<_> = input.flags().iter().map(String::as_str).collect();
+        if flags.is_empty() {
+            flags.push("-w");
+        }
+        let rules = rule_options(project, input.path());
+        if input.language().is_some() {
+            flags.extend(rules.iter().map(String::as_str));
+        }
+        for source in step.sources() {
+            generated_options(w, source, &flags);
+        }
+        // The depfile is not a source.
+        let made = step
+            .outputs()
+            .filter(|path| step.depfile.as_ref() != Some(path));
+        let made = made.map(|path| format!("\"{}\"", path.display()));
+        sources.files.extend(made);
     }
 }
 

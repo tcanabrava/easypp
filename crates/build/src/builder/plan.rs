@@ -16,8 +16,8 @@ use easypp_core::{
     toolchain,
 };
 use easypp_deps::{
-    codegen::{self, Stage, Step as CodegenStep, Tool},
-    grammar, qt,
+    codegen::{self, Input, Stage, Step as CodegenStep, Tool},
+    qt,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -84,6 +84,8 @@ pub(super) struct Component<'a> {
     cflags: Vec<String>,
     /// Original rule selectors for generated translation units.
     inputs: HashMap<PathBuf, PathBuf>,
+    /// What a script asks for when compiling its output.
+    script_flags: HashMap<PathBuf, &'a [String]>,
     pub(super) plan: codegen::Plan,
 }
 
@@ -105,6 +107,7 @@ impl Component<'_> {
             source,
             input: self.inputs.get(source).map_or(source, PathBuf::as_path),
             flags: &self.cflags,
+            script_flags: self.script_flags.get(source).copied().unwrap_or_default(),
         }
     }
 
@@ -194,23 +197,31 @@ fn component<'a>(
     let mut inputs = HashMap::new();
     for step in plan.steps.iter_mut() {
         let moc = step.tool == Some(Tool::Moc) && step.stage != Stage::Collect;
-        if !moc && grammar::Kind::from_path(&step.input).is_none() {
+        if !moc {
             continue;
         }
-        if moc {
-            let options: Vec<_> = project.compile_options(&step.input).cloned().collect();
-            step.cmd.extend(
-                qt::moc_flags(&toolchain::expanded_compile_flags(&options))
-                    .into_iter()
-                    .map(Into::into),
-            );
-        }
+        let options: Vec<_> = project.compile_options(&step.input).cloned().collect();
+        step.cmd.extend(
+            qt::moc_flags(&toolchain::expanded_compile_flags(&options))
+                .into_iter()
+                .map(Into::into),
+        );
         inputs.insert(step.output.clone(), step.input.clone());
+    }
+    let mut script_flags = HashMap::new();
+    for input in &build.codegen.scripted {
+        for source in input.sources(&gen_dir) {
+            script_flags.insert(source.clone(), input.flags());
+            if input.language().is_some() {
+                inputs.insert(source, input.path().to_owned());
+            }
+        }
     }
     Component {
         originals: &build.sources,
         cflags,
         inputs,
+        script_flags,
         plan,
     }
 }

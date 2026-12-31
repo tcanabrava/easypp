@@ -1,8 +1,9 @@
 //! Every external code generator easypp runs, where to find it, and what to
 //! install when it is missing.
 
+use crate::scripted;
 use easypp_core::{cross, process};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -55,8 +56,6 @@ tools! {
     QtWaylandScanner: "qtwaylandscanner", Qt, "the Qt 6 Wayland development tools";
     WaylandScanner: "wayland-scanner", Path, "the Wayland development tools";
     KConfigCompiler: "kconfig_compiler_kf6", Kf6, "the KF6 Config development tools";
-    Flex: "flex", Path, "flex and make sure it is on PATH";
-    Bison: "bison", Path, "bison and make sure it is on PATH";
     Msgfmt: "msgfmt", Path, "the gettext tools";
     GlibCompileResources: "glib-compile-resources", Path, "the GLib development tools";
     GlibCompileSchemas: "glib-compile-schemas", Path, "the GLib development tools";
@@ -104,6 +103,8 @@ impl<'a> Need<'a> {
 #[derive(Clone, Debug, Default)]
 pub struct Tools {
     found: BTreeMap<Tool, PathBuf>,
+    /// Programs that scripts run, by the name to look up on PATH or by path.
+    programs: BTreeSet<PathBuf>,
 }
 
 impl Tools {
@@ -151,10 +152,28 @@ impl Tools {
         Ok(tools)
     }
 
+    /// Check the programs that scripts run.
+    pub fn add_programs<'a>(
+        &mut self,
+        inputs: impl IntoIterator<Item = &'a scripted::Input>,
+    ) -> Result<(), String> {
+        for input in inputs {
+            if self.programs.insert(input.executable().into()) {
+                input.check_program()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn programs(&self) -> impl Iterator<Item = &Path> {
+        self.programs.iter().map(PathBuf::as_path)
+    }
+
     /// Tools at known paths, for tests.
     pub fn from_paths(paths: impl IntoIterator<Item = (Tool, PathBuf)>) -> Self {
         Self {
             found: paths.into_iter().collect(),
+            ..Self::default()
         }
     }
 

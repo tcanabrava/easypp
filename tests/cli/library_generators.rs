@@ -202,14 +202,24 @@ fn problems_with_a_library_generator_name_the_library_and_script() {
             "unknown field 'input'",
         ),
         (
+            "  depfile",
+            "  language = \"d\",\n  depfile",
+            "language must be \"c\" or \"c++\", not \"d\"",
+        ),
+        (
+            "  depfile",
+            "  private = \"x\",\n  depfile",
+            "unknown field 'private'",
+        ),
+        (
             "{bindir}/mylangc",
             "{bindir}/none",
-            "/bin/none does not exist",
+            "/bin/none, which does not exist",
         ),
         (
             "{bindir}/mylangc",
             "no-such-tool",
-            "no-such-tool is not on PATH",
+            "answer.mylang needs no-such-tool; install no-such-tool",
         ),
         ("{output2}", "{output3}", "unknown placeholder {output3}"),
         (
@@ -232,4 +242,78 @@ fn problems_with_a_library_generator_name_the_library_and_script() {
         assert!(error.contains("mylang"), "{error}");
         assert!(!error.contains("traceback"), "{error}");
     }
+}
+
+/// The compiler copies its input, so the output contains the user's code.
+#[test]
+fn code_inside_the_input_gets_its_compile_rules_and_the_flags_of_the_script() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = project("library-generator-language");
+    let rule = r#"generator {
+  files = "*.mylang",
+  outputs = { "{stem}.c" },
+  command = { "cp", "{input}", "{output1}" },
+"#;
+    let write = |fields: &str| p.write(SCRIPT, &format!("{rule}{fields}}}\n"));
+    fs::remove_dir_all(p.dir.join("src/libs")).unwrap();
+    p.write("src/bin/demo/local.h", "#define NEAR 1\n")
+        .write(
+            "src/bin/demo/local.mylang",
+            "#include \"local.h\"\nint local(void) { int unused; return NEAR + RULE; }\n",
+        )
+        .write(
+            "src/bin/demo/main.c",
+            "int local(void);\nint main(void) { return local() != 42; }\n",
+        )
+        .write(
+            "easypp.conf",
+            "pkg_config_prefix = \"sdk\"\ngenerators = [\"mylang\"]\n\
+             [[compile]]\npath = \"src/bin/demo/local.mylang\"\nflags = [\"-DRULE=41\"]\n",
+        );
+    write("  language = \"c\",\n");
+    p.ok(&["run", "--release"]);
+    write("  language = \"c\",\n  flags = { \"-Wno-unused-variable\" },\n");
+    p.ok(&["run", "--release"]);
+    write("  language = \"c\",\n  flags = { \"-Wno-undef\" },\n");
+    let error = p.fails(&["build", "--release"]);
+    assert!(error.contains("unused variable"), "{error}");
+    // Without a language, the headers next to the input are not for its output.
+    write("");
+    let error = p.fails(&["build", "--release"]);
+    assert!(error.contains("'local.h' file not found"), "{error}");
+
+    if have("cmake") && have("ninja") {
+        write("  language = \"c\",\n  flags = { \"-Wno-unused-variable\" },\n");
+        p.ok(&["export-cmake"]);
+        for args in [
+            &["-S", ".", "-B", "out", "-G", "Ninja"][..],
+            &["--build", "out"],
+        ] {
+            let output = Command::new("cmake")
+                .args(args)
+                .current_dir(&p.dir)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", text(&output));
+        }
+        let status = Command::new(p.dir.join("out/demo")).status().unwrap();
+        assert!(status.success());
+    }
+}
+
+#[test]
+fn inputs_with_the_same_output_are_rejected_before_an_export() {
+    if !have("pkg-config") {
+        return;
+    }
+    let p = project("library-generator-duplicate");
+    p.write("src/bin/demo/other/local.mylang", "again 1\n");
+    let error = p.fails(&["export-cmake"]);
+    assert!(
+        error.contains("would generate a duplicate mylangc source for 'local'"),
+        "{error}"
+    );
+    assert!(!p.exists("CMakeLists.txt"));
 }

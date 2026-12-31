@@ -11,11 +11,11 @@ It focuses on
   packages without running CMake.
 - **Code generators.** `codegen` defines the steps, stages and output roles
   that all generators share, and locates their tools. `qt`, `kde`, `glib`,
-  `gsettings`, `gettext`, `grammar` (Flex and Bison), `protobuf` and `soap`
-  each recognize their own inputs. The `Input` trait names the tools, packages
-  and headers of one input. The `Host` trait lets a native build and a CMake
-  export share the same commands. `library_generator` reads the Lua scripts
-  that installed libraries ship for their own file types.
+  `gsettings`, `gettext`, `protobuf` and `soap` each recognize
+  their own inputs. The `Input` trait names the tools, packages and headers of one
+  input. The `Host` trait lets a native build and a CMake export share the same
+  commands. `scripted` runs the Lua scripts that describe Flex and Bison
+  (`grammar.lua`) and the generators of installed libraries.
 - **Requirements.** `requirements` lists the headers and tools a project needs,
   for environments that supply them through modules.
 

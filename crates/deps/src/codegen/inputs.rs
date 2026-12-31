@@ -3,7 +3,7 @@
 use super::{Generator, Host, Input, Need, Plan, Role, Step, Tool, Tools};
 use crate::qt::{self, QtFiles, dbus, shaders, translations, wayland};
 use crate::system::{SysDep, System};
-use crate::{glib, grammar, kde, library_generator, protobuf, soap};
+use crate::{glib, kde, protobuf, scripted, soap};
 use easypp_core::{cond::Known, project_config::SoapBinding};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -19,11 +19,10 @@ pub struct Inputs {
     pub shaders: Vec<shaders::Input>,
     pub gresource: Vec<glib::Manifest>,
     pub gdbus: Vec<glib::DbusInput>,
-    pub grammar: Vec<grammar::Input>,
     pub protobuf: Vec<protobuf::Input>,
     pub soap: Vec<soap::Input>,
-    /// Files for the generators of installed libraries.
-    pub library: Vec<library_generator::Input>,
+    /// Files for Flex, Bison and the generators of installed libraries.
+    pub scripted: Vec<scripted::Input>,
     /// Project folders with headers that generated files name without a folder.
     pub quote_dirs: BTreeSet<PathBuf>,
     /// Folders of the component with headers that its files include as <config.h>.
@@ -94,10 +93,9 @@ impl Inputs {
             shaders: shaders::discover(base, files),
             gresource: glib::manifests(files),
             gdbus: glib::discover_dbus(files, unresolved)?,
-            grammar: grammar::discover(files)?,
             protobuf: protobuf::discover(base, files, unresolved),
             soap: soap::discover(base, files, unresolved, soap_bindings)?,
-            library: Vec::new(),
+            scripted: Vec::new(),
         })
     }
 
@@ -114,8 +112,7 @@ impl Inputs {
             &self.protobuf,
             &self.kconfig,
             &self.soap,
-            &self.grammar,
-            &self.library,
+            &self.scripted,
         ])
     }
 
@@ -164,7 +161,7 @@ impl Inputs {
         if !self.kconfig.is_empty() {
             packages.extend(system.resolve("KConfigSkeleton"));
         }
-        for input in &self.library {
+        for input in &self.scripted {
             for name in &input.packages {
                 let package = system.exact_package(name).ok_or_else(|| {
                     let path = input.path().display();
@@ -179,7 +176,7 @@ impl Inputs {
     /// Include flags for the generated headers of a component, for itself and
     /// for everything that uses it.
     pub fn public_include_flags(&self, gen_dir: &Path) -> Vec<String> {
-        let mut dirs = grammar::include_dirs(&self.grammar, &gen_dir.join("grammar"));
+        let mut dirs = scripted::include_dirs(&self.scripted, gen_dir);
         if self.uses_qt() || !self.gresource.is_empty() {
             dirs.push(gen_dir.to_owned());
         }
@@ -200,6 +197,10 @@ impl Inputs {
         self.generators()
             .filter_map(|generator| Some((generator.public_dir()?, generator)))
             .flat_map(|(dir, generator)| generator.headers().map(move |header| (dir, header)))
+            .chain(self.scripted.iter().flat_map(|input| {
+                let headers = input.public_headers().cloned();
+                headers.map(|header| (input.directory(), header))
+            }))
     }
 
     /// Include flags the component's own sources compile with.
@@ -232,8 +233,8 @@ impl Inputs {
             shaders::plan(&mut plan, self, ctx);
         }
         glib::plan(&mut plan, &self.gresource, ctx);
-        for input in &self.grammar {
-            plan.push(input.step(&ctx.gen_dir.join("grammar"), ctx));
+        for input in &self.scripted {
+            plan.push(input.step(&ctx.gen_dir.join(input.directory()), ctx));
         }
         self.plan_bindings(&mut plan, |name| ctx.gen_dir.join(name), ctx);
         plan
@@ -249,9 +250,6 @@ impl Inputs {
         }
         for input in &self.soap {
             input.plan(plan, &dir(soap::OUTPUT_DIR), host);
-        }
-        for input in &self.library {
-            input.plan(plan, &dir(library_generator::OUTPUT_DIR), host);
         }
     }
 
@@ -269,11 +267,10 @@ impl Inputs {
         let others = used([
             &self.shaders,
             &self.gresource,
-            &self.grammar,
+            &self.scripted,
             &self.gdbus,
             &self.protobuf,
             &self.soap,
-            &self.library,
         ]);
         (!qt.is_empty())
             .then(|| format!("qt: {}", qt.join("; ")))

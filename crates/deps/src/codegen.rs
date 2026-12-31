@@ -173,6 +173,12 @@ impl Step {
         std::iter::once(&self.output).chain(&self.additional_outputs)
     }
 
+    /// The outputs compiled into the component.
+    pub fn sources(&self) -> impl Iterator<Item = &PathBuf> {
+        let output = (self.role == Role::Source).then_some(&self.output);
+        output.into_iter().chain(&self.additional_sources)
+    }
+
     /// Show another name than the tool's while generating.
     pub fn label(mut self, label: &'static str) -> Self {
         self.label = label.into();

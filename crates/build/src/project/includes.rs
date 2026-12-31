@@ -12,7 +12,7 @@ use easypp_core::{
     toolchain::{self, IncludeDirs},
     ui,
 };
-use easypp_deps::{grammar::Kind, system::SysDep};
+use easypp_deps::{scripted, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -142,7 +142,7 @@ impl Discovery<'_> {
             let lang = self
                 .opts
                 .language(source)
-                .or_else(|| Kind::classify(source).map(|(_, lang)| lang))
+                .or_else(|| scripted::language(&self.scripts, source))
                 .or_else(|| {
                     (has_header_extension(source)
                         && self
@@ -490,9 +490,9 @@ impl Discovery<'_> {
                     continue;
                 };
                 // The file generated from this one is in another folder.
-                if (source.extension() == Some(OsStr::new("ui"))
-                    || Kind::from_path(source).is_some())
-                    && search_here
+                if search_here
+                    && (source.extension() == Some(OsStr::new("ui"))
+                        || scripted::language(&self.scripts, source).is_some())
                     && let Some(dir) = source.parent()
                     && dir.join(include).is_file()
                 {

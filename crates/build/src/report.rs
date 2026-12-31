@@ -552,7 +552,8 @@ pub fn snapshot(
     let mut generators = BTreeMap::<_, BTreeMap<_, _>>::new();
     for input in project
         .selected_inputs(targets.iter().copied())
-        .flat_map(|build| &build.codegen.library)
+        .flat_map(|build| &build.codegen.scripted)
+        .filter(|input| input.package().is_some())
     {
         let programs = generators.entry(input.script()).or_default();
         let name = input.executable().to_string_lossy();

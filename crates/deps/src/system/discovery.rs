@@ -1,7 +1,7 @@
 //! Compiler search paths, pkg-config metadata, and the discovery cache snapshot.
 
 use super::{Flags, declared_library_names, host_cache, library_search_dirs, package_include_dirs};
-use crate::{cmake, dependency::pc_paths, library_generator};
+use crate::{cmake, dependency::pc_paths, scripted};
 use easypp_core::{cond::Platform, cross, generated, process, source::Lang, toolchain};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -729,7 +729,7 @@ fn parse_pc(path: &Path) -> Option<(Package, String)> {
     let cflags = package_flags(&cflags);
     let include_dirs = existing(package_include_dirs(&cflags).map(Path::to_owned));
     let libs = package_flags(&libs);
-    let generator = if vars.contains_key(library_generator::VARIABLE) {
+    let generator = if vars.contains_key(scripted::VARIABLE) {
         vars.into_iter().collect()
     } else {
         BTreeMap::new()

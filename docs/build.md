@@ -333,6 +333,8 @@ generator {
 | `name` | What easypp shows while generating. The default is the package name. |
 | `packages` | pkg-config packages that the generated code uses. |
 | `depfile` | A Make-style list of the other files that the command read. Without it, easypp only watches the input itself. |
+| `language` | `"c"` or `"c++"`, when the files contain code that ends up in the output. [Compile rules](#source-selection-and-compiler-flags) for the file then apply to the generated sources, which can also include headers next to it. |
+| `flags` | Compiler flags for the generated sources. Without them, easypp turns off their warnings. |
 | `describe` | A function for commands that depend on the file. |
 
 `files`, `outputs` and `command` are required. `command` can use these placeholders:
@@ -347,8 +349,9 @@ Write `{{` and `}}` for plain braces. A program without a folder, such as `"flex
 looked up on `PATH`. Do not rely on the current folder, which differs in CMake exports.
 
 `describe` receives a table with `name`, `stem` and `read()`, which returns the contents
-of the file. The fields it returns replace those of the declaration. Return `nil` to
-skip the file:
+of a UTF-8 file. The fields it returns replace those of the declaration, except `files`,
+`language` and `flags`, which it cannot return. If those differ between files, declare
+one generator for each kind of file. Return `nil` to skip the file:
 
 ```lua
 generator {
@@ -357,7 +360,7 @@ generator {
   describe = function(file)
     if file.read():match("^#fragment") then return nil end
     return {
-      outputs = { file.stem .. ".cpp" },
+      outputs = { "{stem}.cpp" },
       command = { "{bindir}/mylangc", "{input}", "-o", "{output1}" },
     }
   end,
@@ -365,8 +368,9 @@ generator {
 ```
 
 A script can declare several generators. It has Lua's `string` and `table` libraries but
-cannot open other files or start programs. Build reports record the script and its
-programs, so `--frozen` detects when either changes.
+cannot open other files or start programs. For a longer example, see
+[easypp's own script for Flex and Bison](../crates/deps/src/grammar.lua). Build reports
+record the script and its programs, so `--frozen` detects when either changes.
 
 ### Gettext
 
