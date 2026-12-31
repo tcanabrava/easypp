@@ -147,6 +147,11 @@ pub trait Host {
         path.to_owned()
     }
 
+    /// The input of a command, which can also be an installed file.
+    fn input(&self, path: &Path) -> PathBuf {
+        self.source(path)
+    }
+
     /// A project file, as a source generated in `dir` includes it.
     fn include(&self, _dir: &Path, path: &Path) -> String {
         arg(self.source(path))
@@ -196,7 +201,7 @@ mod tests {
     struct Schema(PathBuf, PathBuf);
 
     impl Input for Schema {
-        const TOOLS: &[Tool] = &[Tool::Protoc];
+        const TOOLS: &[Tool] = &[Tool::Wsdl2h];
         const PUBLIC_DIR: Option<&str> = Some("protobuf");
 
         fn path(&self) -> &Path {
@@ -234,7 +239,7 @@ mod tests {
             [Path::new("m.proto"), Path::new("other.proto")]
         );
         assert!(schemas.produces(Role::Source));
-        assert_eq!(schemas.summary(), ["protoc m.proto"]);
+        assert_eq!(schemas.summary(), ["wsdl2h m.proto"]);
         assert_eq!(schemas.public_dir(), Some("protobuf"));
         assert_eq!(schemas.headers().collect::<Vec<_>>(), [Path::new("m.pb.h")]);
     }

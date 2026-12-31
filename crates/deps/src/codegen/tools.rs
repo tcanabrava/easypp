@@ -17,8 +17,6 @@ enum Lookup {
     Qt,
     /// KDE Frameworks 6 tools in their private library directories or PATH.
     Kf6,
-    /// Keep a bare command name so PATH order doesn't affect command stamps.
-    Path,
     /// Plugins and binding generators need a resolved executable.
     Executable,
     KdSoap,
@@ -33,6 +31,9 @@ macro_rules! tools {
         impl Tool {
             pub fn name(self) -> &'static str {
                 match self { $(Self::$id => $name),* }
+            }
+            pub fn named(name: &str) -> Option<Self> {
+                match name { $($name => Some(Self::$id),)* _ => None }
             }
             fn lookup(self) -> Lookup {
                 match self { $(Self::$id => Lookup::$lookup),* }
@@ -55,11 +56,7 @@ tools! {
     LConvert: "lconvert", Qt, "the Qt 6 Linguist tools";
     LRelease: "lrelease", Qt, "the Qt 6 Linguist tools";
     QtWaylandScanner: "qtwaylandscanner", Qt, "the Qt 6 Wayland development tools";
-    WaylandScanner: "wayland-scanner", Path, "the Wayland development tools";
     KConfigCompiler: "kconfig_compiler_kf6", Kf6, "the KF6 Config development tools";
-    Protoc: "protoc", Executable, "the Protocol Buffers compiler";
-    ProtocGenC: "protoc-gen-c", Executable, "the protobuf-c compiler plugin";
-    GrpcCppPlugin: "grpc_cpp_plugin", Executable, "the gRPC C++ compiler plugin";
     KdWsdl2Cpp: "kdwsdl2cpp", KdSoap, "the Qt 6 KD SOAP development tools";
     Wsdl2h: "wsdl2h", Executable, "the gSOAP development tools";
     SoapCpp2: "soapcpp2", Executable, "the gSOAP development tools";
@@ -75,7 +72,7 @@ impl Tool {
         match self.lookup() {
             Lookup::Qt | Lookup::Kf6 => Vec::new(),
             Lookup::KdSoap => vec!["kdwsdl2cpp-qt6", self.name()],
-            Lookup::Path | Lookup::Executable => vec![self.name()],
+            Lookup::Executable => vec![self.name()],
         }
     }
 }
@@ -155,8 +152,12 @@ impl Tools {
         inputs: impl IntoIterator<Item = &'a scripted::Input>,
     ) -> Result<(), String> {
         for input in inputs {
-            if self.programs.insert(input.executable().into()) {
-                input.check_program()?;
+            let mut new = false;
+            for (_, path) in input.programs() {
+                new |= self.programs.insert(path.into());
+            }
+            if new || (input.is_path() && self.programs.insert(input.executable().into())) {
+                input.check_programs()?;
             }
         }
         Ok(())
@@ -223,7 +224,6 @@ fn locate(
             .path_names()
             .into_iter()
             .find_map(process::executable_in_path),
-        Lookup::Path => process::in_path(name).then(|| PathBuf::from(name)),
         Lookup::Qt => {
             let dirs = match qt_dirs {
                 Some(dirs) => dirs,

@@ -14,8 +14,8 @@
 //! include path of that component and of everything that uses it.
 
 use crate::codegen::{
-    Context, Generator, Host, Need, Package, Plan, Role, Stage, Step, Tool, find_tool,
-    has_extension,
+    Context, DepfileFormat, Generator, Host, Need, Package, Plan, Role, Stage, Step, Tool,
+    find_tool, has_extension,
 };
 use crate::system::SysDep;
 use easypp_core::{
@@ -53,7 +53,6 @@ pub const QML_METATYPES: &str = "easypp_metatypes.json";
 pub mod dbus;
 pub mod shaders;
 pub mod translations;
-pub mod wayland;
 
 /// Find the SDK's metatype directory relative to the Qt installation's registrar.
 pub fn sdk_metatypes_directory(registrar: &Path) -> Option<PathBuf> {
@@ -556,7 +555,7 @@ pub(crate) fn moc_step(ctx: &Context, input: &Path, output: &Path) -> Step {
         .arg(&depfile)
         .arg_input()
         .arg_output("-o")
-        .writes_depfile(depfile)
+        .writes_depfile(depfile, DepfileFormat::Make)
 }
 
 fn rcc_step(

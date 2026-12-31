@@ -64,14 +64,25 @@ pub enum Role {
     Other,
 }
 
-impl Tool {
+/// How a generator writes the list of files it read.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DepfileFormat {
+    #[default]
+    Make,
+    /// A Make rule for resources, whose files can be behind symlinks.
+    Glib,
+    Protoc,
+    Qsb,
+}
+
+impl DepfileFormat {
     /// protoc and qsb write literal paths with different continuation
     /// separators. Only remove line endings, since spaces can be part of a path.
-    pub fn depfile_paths(self, contents: &str) -> Option<Vec<PathBuf>> {
+    pub fn paths(self, contents: &str) -> Option<Vec<PathBuf>> {
         let (start, separator) = match self {
             Self::Protoc => (": ", "\\\n "),
             Self::Qsb => (": \\\n  ", " \\\n  "),
-            _ => return Some(easypp_core::depfile::paths(contents)),
+            Self::Make | Self::Glib => return Some(easypp_core::depfile::paths(contents)),
         };
         let text = contents.replace("\r\n", "\n");
         let (_, paths) = text.trim_end_matches('\n').split_once(start)?;
@@ -106,6 +117,7 @@ pub struct Step {
     pub additional_sources: Vec<PathBuf>,
     /// Make-style list of inputs discovered by the generator itself.
     pub depfile: Option<PathBuf>,
+    pub depfile_format: DepfileFormat,
 }
 
 pub(crate) fn has_extension(path: &Path, extension: &str) -> bool {
@@ -166,6 +178,7 @@ impl Step {
             additional_outputs: Vec::new(),
             additional_sources: Vec::new(),
             depfile: None,
+            depfile_format: DepfileFormat::Make,
         }
     }
 
@@ -247,7 +260,8 @@ impl Step {
         self
     }
 
-    pub fn writes_depfile(mut self, path: PathBuf) -> Self {
+    pub fn writes_depfile(mut self, path: PathBuf, format: DepfileFormat) -> Self {
+        self.depfile_format = format;
         self.additional_outputs.push(path.clone());
         self.depfile = Some(path);
         self
@@ -345,9 +359,9 @@ mod tests {
 
     #[test]
     fn generator_dependencies_preserve_literal_paths_and_handle_line_endings() {
-        for (tool, text) in [
-            (Tool::Protoc, "out: a #b\\\n dir/c \n"),
-            (Tool::Qsb, "out: \\\n  a #b \\\n  dir/c \n"),
+        for (format, text) in [
+            (DepfileFormat::Protoc, "out: a #b\\\n dir/c \n"),
+            (DepfileFormat::Qsb, "out: \\\n  a #b \\\n  dir/c \n"),
         ] {
             for rule in [
                 text.to_owned(),
@@ -355,14 +369,14 @@ mod tests {
                 text.trim_end_matches('\n').to_owned(),
             ] {
                 assert_eq!(
-                    tool.depfile_paths(&rule).unwrap(),
+                    format.paths(&rule).unwrap(),
                     [Path::new("a #b"), Path::new("dir/c ")]
                 );
             }
-            assert!(tool.depfile_paths("out: \n").is_none());
+            assert!(format.paths("out: \n").is_none());
         }
         assert_eq!(
-            Tool::Moc.depfile_paths("out: a\\ b.h\n").unwrap(),
+            DepfileFormat::Make.paths("out: a\\ b.h\n").unwrap(),
             [Path::new("a b.h")]
         );
     }

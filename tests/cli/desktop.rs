@@ -1371,6 +1371,45 @@ int main() {
 }
 
 #[test]
+fn wayland_errors_name_the_header_and_the_protocol() {
+    let project = Project::temporary("wayland-errors");
+    let xml = "src/bin/demo/easypp-example.xml";
+    let error = |expected: &str| {
+        let out = Command::new(easypp())
+            .args(["build", "--release"])
+            .env("XDG_DATA_DIRS", project.dir.join("no protocols"))
+            .current_dir(&project.dir)
+            .output()
+            .unwrap();
+        let log = text(&out);
+        assert!(!out.status.success() && log.contains(expected), "{log}");
+    };
+    project.write(
+        "src/bin/demo/main.cpp",
+        "#include <qwayland-easypp-example.h>\nint main() {}\n",
+    );
+    error("<qwayland-easypp-example.h> needs easypp-example.xml");
+
+    project.write(xml, "<protocol name=\"other\"/>\n");
+    error("declares protocol 'other', expected 'easypp-example' for <qwayland-easypp-example.h>");
+
+    project.write(xml, "<protocol/>\n");
+    error("easypp-example.xml is missing a Wayland protocol name");
+
+    project.write(
+        xml,
+        r#"<protocol name="easypp_example"><interface name="easypp_ping" version="1">
+    <request name="attach"><arg name="object" type="object" interface="easypp_parent"/></request>
+</interface></protocol>
+"#,
+    );
+    error("Wayland interface 'easypp_parent' is referenced but no protocol XML defines it");
+
+    project.write("src/bin/demo/old/easypp-example.xml", "<protocol/>\n");
+    error("multiple project XML files match <qwayland-easypp-example.h>");
+}
+
+#[test]
 fn qt_forms_find_the_headers_of_their_widgets() {
     if !have("pkg-config")
         || !Command::new("pkg-config")

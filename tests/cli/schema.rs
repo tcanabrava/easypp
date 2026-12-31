@@ -218,6 +218,50 @@ fn grpc_header_selects_the_cpp_service_plugin() {
     export_and_run(&p, "demo");
 }
 
+#[cfg(unix)]
+#[test]
+fn schemas_name_the_missing_protoc_plugin() {
+    let p = Project::temporary("protoc-plugin");
+    let bin = p.dir.join("tools");
+    fs::create_dir_all(&bin).unwrap();
+    for tool in ["clang", "clang++", "ar", "ld", "pkg-config"] {
+        let path = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join(tool))
+            .find(|path| path.is_file());
+        if let Some(path) = path {
+            std::os::unix::fs::symlink(path, bin.join(tool)).unwrap();
+        }
+    }
+    // Finding the programs is enough to report the one that is missing.
+    std::os::unix::fs::symlink("/bin/false", bin.join("protoc")).unwrap();
+    p.write("src/bin/demo/reading.proto", COMMON);
+    for (header, plugin, package) in [
+        (
+            "reading.pb-c.h",
+            "protoc-gen-c",
+            "the protobuf-c compiler plugin",
+        ),
+        (
+            "reading.grpc.pb.h",
+            "grpc_cpp_plugin",
+            "the gRPC C++ compiler plugin",
+        ),
+    ] {
+        let source = format!("#include \"{header}\"\nint main() {{ return 0; }}\n");
+        p.write("src/bin/demo/main.cpp", &source);
+        let out = Command::new(easypp())
+            .args(["build", "--release"])
+            .env("PATH", &bin)
+            .current_dir(&p.dir)
+            .output()
+            .unwrap();
+        let log = text(&out);
+        assert!(!out.status.success(), "{log}");
+        assert!(log.contains(plugin) && log.contains(package), "{log}");
+        assert!(log.contains("reading.proto"), "{log}");
+    }
+}
+
 #[test]
 fn gdbus_xml_generates_glib_bindings() {
     if !in_path("gdbus-codegen") || !package("gio-2.0") {

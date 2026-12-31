@@ -279,10 +279,10 @@ fn requirements(project: &Project) -> Vec<Requirement> {
             .or_insert_with(|| (Some(path.to_owned()), true));
     }
     for input in project.scripted_inputs() {
-        if let Some(name) = input.program() {
+        for (name, path) in input.programs() {
             found
                 .entry(name.to_owned())
-                .or_insert_with(|| (Some(input.executable().into()), true));
+                .or_insert_with(|| (Some(path.into()), true));
         }
         let Some(name) = input.package() else {
             continue;

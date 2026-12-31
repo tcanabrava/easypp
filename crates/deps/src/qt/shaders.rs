@@ -1,7 +1,7 @@
 //! Bake the shader sources owned by a component and embed their Qt shader packs.
 
 use super::Manifest;
-use crate::codegen::{self, Context, Host, Inputs, Package, Plan, Role, Step, Tool};
+use crate::codegen::{self, Context, DepfileFormat, Host, Inputs, Package, Plan, Role, Step, Tool};
 use easypp_core::cond::Known;
 use easypp_core::process;
 use easypp_core::source::{include_target, include_tokens};
@@ -36,7 +36,7 @@ impl Input {
             .arg(&depfile)
             .arg_output("-o")
             .arg_input()
-            .writes_depfile(depfile)
+            .writes_depfile(depfile, DepfileFormat::Qsb)
     }
 }
 

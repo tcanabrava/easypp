@@ -10,12 +10,13 @@ It focuses on
   on the linker's search path. `cmake` reads the targets of installed CMake
   packages without running CMake.
 - **Code generators.** `codegen` defines the steps, stages and output roles
-  that all generators share, and locates their tools. `qt`, `kde`, `protobuf`
-  and `soap` each recognize their own inputs. The `Input` trait names the tools,
-  packages and headers of one input. The `Host` trait lets a native build and a
-  CMake export share the same commands. `scripted` runs the Lua scripts that
-  describe Flex and Bison (`grammar.lua`), GLib (`glib.lua`), gettext
-  (`gettext.lua`) and the generators of installed libraries.
+  that all generators share, and locates their tools. `qt`, `kde` and `soap`
+  each recognize their own inputs. The `Input` trait names the tools, packages
+  and headers of one input. The `Host` trait lets a native build and a CMake
+  export share the same commands. `scripted` runs the Lua scripts that describe
+  Flex and Bison (`grammar.lua`), GLib (`glib.lua`), gettext (`gettext.lua`),
+  Protobuf and gRPC (`protobuf.lua`), Wayland (`wayland.lua`) and the
+  generators of installed libraries.
 - **Requirements.** `requirements` lists the headers and tools a project needs,
   for environments that supply them through modules.
 

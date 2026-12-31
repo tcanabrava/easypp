@@ -1,11 +1,11 @@
 //! The code-generation inputs of one library or program.
 
 use super::{Generator, Host, Input, Need, Plan, Role, Step, Tool, Tools};
-use crate::qt::{self, QtFiles, dbus, shaders, translations, wayland};
+use crate::qt::{self, QtFiles, dbus, shaders, translations};
 use crate::system::{SysDep, System};
-use crate::{kde, protobuf, scripted, soap};
+use crate::{kde, scripted, soap};
 use easypp_core::{cond::Known, project_config::SoapBinding};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, Clone)]
@@ -15,9 +15,7 @@ pub struct Inputs {
     pub kconfig: Vec<kde::Config>,
     pub dbus: Vec<dbus::Input>,
     pub translations: Vec<translations::Input>,
-    pub wayland: Vec<wayland::Input>,
     pub shaders: Vec<shaders::Input>,
-    pub protobuf: Vec<protobuf::Input>,
     pub soap: Vec<soap::Input>,
     /// Files for Flex, Bison, GLib and the generators of installed libraries.
     pub scripted: Vec<scripted::Input>,
@@ -76,7 +74,6 @@ impl Inputs {
         files: &[PathBuf],
         moc: Vec<PathBuf>,
         unresolved: &mut BTreeSet<String>,
-        system: &System,
         soap_bindings: &[SoapBinding],
         known: &Known,
     ) -> Result<Self, String> {
@@ -87,9 +84,7 @@ impl Inputs {
             qt: QtFiles::from_files(base, files, moc, unresolved, known)?,
             dbus: dbus::discover(base, files, known)?,
             translations: translations::discover(base, files)?,
-            wayland: wayland::discover(files, unresolved, system)?,
             shaders: shaders::discover(base, files),
-            protobuf: protobuf::discover(base, files, unresolved),
             soap: soap::discover(base, files, unresolved, soap_bindings)?,
             scripted: Vec::new(),
         })
@@ -98,13 +93,11 @@ impl Inputs {
     /// Every generator with inputs, in the order their packages are linked.
     fn generators(&self) -> impl DoubleEndedIterator<Item = &dyn Generator> {
         used([
-            &self.wayland,
             &self.dbus,
             &self.qt,
             &self.translations,
             &self.shaders,
             &self.scripted,
-            &self.protobuf,
             &self.kconfig,
             &self.soap,
         ])
@@ -147,7 +140,10 @@ impl Inputs {
     pub fn packages(&self, system: &System) -> Result<Vec<SysDep>, String> {
         let mut seen = BTreeSet::new();
         let mut packages = Vec::new();
-        for (package, path) in self.generators().flat_map(Generator::packages) {
+        // Qt programs link the libraries of their protocols before all others.
+        let protocols = self.scripted.iter().filter(|i| i.counted().is_some());
+        let protocols = protocols.flat_map(|i| Input::packages(i).map(|p| (p, i.path())));
+        for (package, path) in protocols.chain(self.generators().flat_map(Generator::packages)) {
             if seen.insert(package) {
                 packages.push(package.resolve(system, path)?);
             }
@@ -204,9 +200,6 @@ impl Inputs {
 
     pub fn plan(&self, ctx: &Context) -> Plan {
         let mut plan = Plan::default();
-        for input in &self.wayland {
-            input.plan(&mut plan, ctx.gen_dir, input.path(), ctx);
-        }
         for config in &self.kconfig {
             config.plan(&mut plan, ctx);
         }
@@ -232,9 +225,6 @@ impl Inputs {
 
     /// Both backends compile these sources with warnings suppressed.
     pub fn plan_bindings(&self, plan: &mut Plan, dir: impl Fn(&str) -> PathBuf, host: &dyn Host) {
-        for input in &self.protobuf {
-            input.plan(plan, &dir(protobuf::OUTPUT_DIR), host);
-        }
         for input in &self.soap {
             input.plan(plan, &dir(soap::OUTPUT_DIR), host);
         }
@@ -242,20 +232,29 @@ impl Inputs {
 
     /// One line per generator, for `easypp info`.
     pub fn summary(&self) -> Vec<String> {
-        let qt: Vec<_> = used([
-            &self.qt,
-            &self.kconfig,
-            &self.dbus,
-            &self.translations,
-            &self.wayland,
-        ])
-        .flat_map(Generator::summary)
-        .collect();
-        let others = used([&self.shaders, &self.scripted, &self.protobuf, &self.soap]);
+        let mut qt: Vec<_> = used([&self.qt, &self.kconfig, &self.dbus, &self.translations])
+            .flat_map(Generator::summary)
+            .collect();
+        let mut counted = BTreeMap::<_, BTreeSet<_>>::new();
+        for input in &self.scripted {
+            if let Some(names) = input.counted() {
+                counted.entry(names).or_default().insert(input.path());
+            }
+        }
+        for ((program, inputs), paths) in counted {
+            qt.push(format!("{program}: {} {inputs}", paths.len()));
+        }
+        let scripted = self
+            .scripted
+            .iter()
+            .filter(|input| input.counted().is_none());
+        let scripted = scripted.map(Input::label);
         (!qt.is_empty())
             .then(|| format!("qt: {}", qt.join("; ")))
             .into_iter()
-            .chain(others.flat_map(Generator::summary))
+            .chain(used([&self.shaders]).flat_map(Generator::summary))
+            .chain(scripted)
+            .chain(used([&self.soap]).flat_map(Generator::summary))
             .collect()
     }
 }
@@ -265,34 +264,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_queries_keep_the_path_that_requires_each_plugin() {
-        let base = Path::new("app");
+    fn schemas_need_the_programs_of_the_bindings_that_are_included() {
         let files = ["app/message.proto", "app/service.proto"].map(PathBuf::from);
-        let mut includes = BTreeSet::from(["service.grpc.pb.h".into()]);
-        let mut inputs = Inputs::default();
-        assert!(inputs.is_empty());
-        assert!(!inputs.uses(Tool::Protoc));
-        inputs.protobuf = protobuf::discover(base, &files, &mut includes);
+        let discover = |headers: &[&str]| {
+            let mut includes = headers.iter().map(|name| (*name).to_owned()).collect();
+            let scripts = [scripted::Script::built_in()];
+            Inputs {
+                scripted: scripted::discover(
+                    &scripts,
+                    Path::new("app"),
+                    &files,
+                    &mut includes,
+                    &|_| false,
+                )
+                .unwrap(),
+                ..Inputs::default()
+            }
+        };
+        let programs = |inputs: &Inputs| -> Vec<(PathBuf, Vec<String>)> {
+            let programs = |input: &scripted::Input| {
+                let names = input.programs().map(|(name, _)| name.to_owned());
+                (input.path().to_owned(), names.collect())
+            };
+            inputs.scripted.iter().map(programs).collect()
+        };
+        assert!(discover(&["other.h"]).is_empty());
+
+        let inputs = discover(&["service.grpc.pb.h"]);
         assert!(inputs.generates_sources());
         assert!(!inputs.has_resources());
-        assert!(inputs.uses(Tool::Protoc));
-        assert!(inputs.uses(Tool::GrpcCppPlugin));
-        assert!(!inputs.uses(Tool::ProtocGenC));
         assert!(!inputs.uses_qt());
         assert_eq!(inputs.files().collect::<Vec<_>>(), files);
         assert_eq!(
             inputs.install_headers().collect::<Vec<_>>(),
             ["message.pb.h", "service.pb.h", "service.grpc.pb.h"]
-                .map(|name| (protobuf::OUTPUT_DIR, PathBuf::from(name)))
+                .map(|name| (scripted::PROTOBUF_DIR, PathBuf::from(name)))
         );
-        let needs: Vec<_> = inputs.needs().collect();
         assert_eq!(
-            needs,
+            programs(&inputs),
             [
-                Need::new(Tool::Protoc, "app/message.proto"),
-                Need::new(Tool::Protoc, "app/service.proto"),
-                Need::new(Tool::GrpcCppPlugin, "app/service.proto"),
+                (files[0].clone(), vec!["protoc".to_owned()]),
+                (
+                    files[1].clone(),
+                    vec!["protoc".to_owned(), "grpc_cpp_plugin".to_owned()]
+                ),
             ]
+        );
+
+        let inputs = discover(&["message.pb-c.h"]);
+        let c = vec!["protoc".to_owned(), "protoc-gen-c".to_owned()];
+        assert_eq!(
+            programs(&inputs),
+            [(files[0].clone(), c.clone()), (files[1].clone(), c)]
         );
     }
 }

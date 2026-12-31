@@ -2389,7 +2389,8 @@ mod tests {
 
     fn scripted(files: &[&str], includes: &mut BTreeSet<String>) -> Vec<crate::scripted::Input> {
         let files: Vec<_> = files.iter().map(PathBuf::from).collect();
-        crate::scripted::discover(&[crate::scripted::Script::built_in()], &files, includes).unwrap()
+        let scripts = [crate::scripted::Script::built_in()];
+        crate::scripted::discover(&scripts, Path::new("app"), &files, includes, &|_| false).unwrap()
     }
 
     #[test]
@@ -2409,11 +2410,16 @@ mod tests {
     fn generator_packages_keep_first_use_order_across_inputs() {
         let system =
             packages(Path::new("include"), ["protobuf", "grpc++", "gio-2.0"]).into_system();
-        let files = ["app/message.proto", "app/a.proto", "app/b.proto"].map(PathBuf::from);
+        let files = [
+            "app/app.gresource.xml",
+            "app/message.proto",
+            "app/a.proto",
+            "app/b.proto",
+            "app/service.gdbus.xml",
+        ];
         let mut includes = BTreeSet::from(["a.grpc.pb.h".into(), "b.grpc.pb.h".into()]);
         let inputs = crate::codegen::Inputs {
-            protobuf: crate::protobuf::discover(Path::new("app"), &files, &mut includes),
-            scripted: scripted(&["app.gresource.xml", "service.gdbus.xml"], &mut includes),
+            scripted: scripted(&files, &mut includes),
             ..Default::default()
         };
         assert_eq!(
@@ -2425,13 +2431,11 @@ mod tests {
     #[test]
     fn missing_grpc_package_names_the_service_schema() {
         let system = packages(Path::new("include"), ["protobuf", "grpcpp"]).into_system();
-        let protobuf = crate::protobuf::discover(
-            Path::new("app"),
-            &["app/message.proto".into(), "app/service.proto".into()],
-            &mut BTreeSet::from(["service.grpc.pb.h".into()]),
-        );
         let inputs = crate::codegen::Inputs {
-            protobuf,
+            scripted: scripted(
+                &["app/message.proto", "app/service.proto"],
+                &mut BTreeSet::from(["service.grpc.pb.h".into()]),
+            ),
             ..Default::default()
         };
         assert_eq!(

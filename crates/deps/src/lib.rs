@@ -7,7 +7,6 @@ pub mod codegen;
 pub mod glib;
 pub mod gsettings;
 pub mod kde;
-pub mod protobuf;
 pub mod qt;
 pub mod requirements;
 pub mod scripted;

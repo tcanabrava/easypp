@@ -15,7 +15,7 @@ use easypp_core::{
     source::Lang,
     toolchain,
 };
-use easypp_deps::codegen::{Host, Input, Role, Step, Tool};
+use easypp_deps::codegen::{DepfileFormat, Host, Input, Step, Tool};
 use easypp_deps::{codegen, dependency, glib, gsettings, qt, scripted, soap, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -29,20 +29,19 @@ const SANITIZERS: &str = "cmake/EasyppSanitizers.cmake";
 const INSTALL: &str = "cmake/EasyppInstall.cmake";
 const DEPFILE_PATHS: &str = include_str!("export/depfile_paths.cmake");
 // Use the same mapping to ship a helper and to invoke it after generation.
-// The one without a tool is for the resources that `glib.lua` describes.
-const DEPFILE_HELPERS: &[(Option<Tool>, &str, &str)] = &[
+const DEPFILE_HELPERS: &[(DepfileFormat, &str, &str)] = &[
     (
-        None,
+        DepfileFormat::Glib,
         "cmake/EasyppResourceDepfile.cmake",
         include_str!("export/resource_depfile.cmake"),
     ),
     (
-        Some(Tool::Qsb),
+        DepfileFormat::Qsb,
         "cmake/EasyppShaderDepfile.cmake",
         include_str!("export/shader_depfile.cmake"),
     ),
     (
-        Some(Tool::Protoc),
+        DepfileFormat::Protoc,
         "cmake/EasyppProtobufDepfile.cmake",
         include_str!("export/protobuf_depfile.cmake"),
     ),
@@ -195,6 +194,13 @@ impl Host for CMake<'_> {
         build_source_body(self.0, path).into()
     }
 
+    fn input(&self, path: &Path) -> PathBuf {
+        if is_installed(self.0, path) {
+            return "${_easypp_protocol}".into();
+        }
+        self.source(path)
+    }
+
     fn literal(&self, text: &str) -> String {
         quoted_body(text)
     }
@@ -213,6 +219,11 @@ impl Host for CMake<'_> {
             imports: Some("${EASYPP_GSOAP_IMPORTS}".into()),
         }
     }
+}
+
+/// Only Wayland protocols are inputs from outside the project.
+fn is_installed(project: &Project, path: &Path) -> bool {
+    path.is_absolute() && !path.starts_with(&project.root)
 }
 
 fn generator_output<'a>(project: &Project, path: &'a Path) -> Option<&'a Path> {
@@ -586,16 +597,17 @@ endif()
     if uses(Tool::Qsb) {
         w.push_str("find_program(EASYPP_SPIRV_OPT spirv-opt PATHS ENV PATH NO_DEFAULT_PATH)\n\n");
     }
-    for &(tool, path, body) in DEPFILE_HELPERS {
-        let used = match tool {
-            Some(tool) => uses(tool),
-            None => project.scripted_inputs().any(|input| input.is_resource()),
+    for &(format, path, body) in DEPFILE_HELPERS {
+        let scripted = || {
+            project
+                .scripted_inputs()
+                .any(|input| input.depfile_format() == format)
         };
-        if used {
+        if (format == DepfileFormat::Qsb && uses(Tool::Qsb)) || scripted() {
             files.push((path.into(), format!("{GENERATED}{DEPFILE_PATHS}{body}")));
         }
     }
-    if uses(Tool::WaylandScanner) {
+    if uses(Tool::QtWaylandScanner) {
         let _ = writeln!(w, "include({WAYLAND})\n");
         files.push(helper(WAYLAND, include_str!("export/wayland.cmake")));
         files.push(helper(
@@ -1153,7 +1165,10 @@ fn found_variable(package: &str, name: &str) -> String {
 /// Ask for the programs of scripts and the folders of libraries that ship them.
 fn find_scripted_generators(w: &mut String, project: &Project) {
     let inputs = || project.scripted_inputs();
-    let programs: BTreeSet<_> = inputs().filter_map(|input| input.program()).collect();
+    let programs: BTreeSet<_> = inputs()
+        .flat_map(|input| input.programs())
+        .map(|(name, _)| name)
+        .collect();
     for name in programs {
         let variable = program_variable(name);
         let _ = writeln!(w, "find_program({variable} NAMES \"{name}\" REQUIRED)");
@@ -1198,9 +1213,10 @@ fn emit_command(w: &mut String, step: &codegen::Step) {
     if let Some(depfile) = &step.depfile {
         let path = depfile.display();
         let arg = format!("\"-Ddepfile={path}\"");
-        if let Some((_, helper, _)) = DEPFILE_HELPERS.iter().find(|(tool, _, _)| {
-            *tool == step.tool && (tool.is_some() || step.role == Role::Resource)
-        }) {
+        if let Some((_, helper, _)) = DEPFILE_HELPERS
+            .iter()
+            .find(|(format, _, _)| *format == step.depfile_format)
+        {
             script(w, helper, &arg, "");
         }
         let _ = writeln!(w, "  DEPFILE \"{path}\"");
@@ -1311,33 +1327,9 @@ fn binding_sources(
         files.extend(plan.written_files().map(|p| format!("\"{}\"", p.display())));
         dirs.push(dir);
     }
-    if !inputs.wayland.is_empty() {
-        let dir = directory("qt-wayland");
-        for input in &inputs.wayland {
-            let xml = input.path();
-            let xml = if xml.is_absolute() && !xml.starts_with(&project.root) {
-                let filename = quoted_body(&xml.file_name().unwrap().to_string_lossy());
-                let _ = writeln!(
-                    w,
-                    "easypp_find_wayland_protocol(_easypp_protocol \"{filename}\")"
-                );
-                "${_easypp_protocol}".into()
-            } else {
-                build_source_body(project, xml.strip_prefix(&project.root).unwrap_or(xml))
-            };
-            let mut plan = codegen::Plan::default();
-            input.plan(&mut plan, Path::new(&dir), Path::new(&xml), &host);
-            emit_plan(w, &plan);
-            for step in &plan.steps {
-                files.push(format!("\"{}\"", step.output.display()));
-                generated_options(w, &step.output, builder::generated_c_flags(&step.output));
-            }
-        }
-        dirs.push(dir);
-    }
 }
 
-/// Flex, Bison, GDBus and the generators of installed libraries.
+/// Everything that Lua scripts describe, except resources.
 fn script_sources(
     w: &mut String,
     project: &Project,
@@ -1348,10 +1340,20 @@ fn script_sources(
 ) {
     let bison_prefix = &names.bison_prefix;
     let own = inputs.scripted.iter().filter(|input| !input.is_resource());
+    let mut found = None;
     for (index, input) in own.enumerate() {
-        let dir = binding_directory(input.directory(), target);
+        let dir = binding_directory(input.cmake_directory(), target);
         if !sources.include_dirs.contains(&dir) {
             sources.include_dirs.push(dir.clone());
+        }
+        let path = input.path();
+        if is_installed(project, path) && found != Some(path) {
+            let filename = quoted_body(&path.file_name().unwrap().to_string_lossy());
+            let _ = writeln!(
+                w,
+                "easypp_find_wayland_protocol(_easypp_protocol \"{filename}\")"
+            );
+            found = Some(path);
         }
         let step = input.step(Path::new(&dir), &CMake(project), target);
         let input_path = step.input.display();
@@ -1374,7 +1376,8 @@ fn script_sources(
             emit_command(w, &step);
         }
         let mut flags: Vec<_> = input.flags().iter().map(String::as_str).collect();
-        if flags.is_empty() {
+        let checked = flags.is_empty() && input.directory().is_empty();
+        if flags.is_empty() && !checked {
             flags.push("-w");
         }
         let rules = rule_options(project, input.path());
@@ -1382,7 +1385,11 @@ fn script_sources(
             flags.extend(rules.iter().map(String::as_str));
         }
         for source in step.sources() {
-            generated_options(w, source, &flags);
+            if checked {
+                generated_options(w, source, builder::generated_c_flags(source));
+            } else {
+                generated_options(w, source, &flags);
+            }
         }
         // The depfile is not a source.
         let made = step

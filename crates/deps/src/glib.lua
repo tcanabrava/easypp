@@ -11,6 +11,7 @@ generator {
   resource = true,
   outputs = "gresource_{index}.c",
   depfile = "gresource_{index}.d",
+  depfile_format = "glib",
   command = {
     "glib-compile-resources", "--generate-source",
     "--c-name", "easypp_{component}_gresource_{index}",

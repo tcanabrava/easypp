@@ -8,7 +8,7 @@ use super::jobs::{Job, JobRunner, auxiliary_outputs};
 use super::{object_path, path_str};
 use crate::project::{BuildInputs, Kind, Project, Target};
 use easypp_core::{
-    depfile, generated,
+    generated,
     layout::{BUILD_DIR, ExecutableSelection},
     options::Options,
     parallel::TaskGraph,
@@ -16,7 +16,7 @@ use easypp_core::{
     toolchain,
 };
 use easypp_deps::{
-    codegen::{self, Input, Stage, Step as CodegenStep, Tool},
+    codegen::{self, DepfileFormat, Input, Stage, Step as CodegenStep, Tool},
     qt,
 };
 use std::borrow::Cow;
@@ -646,25 +646,22 @@ fn step_label(step: &CodegenStep) -> String {
 /// recording the command. Both must include the same declared inputs.
 pub(super) struct GeneratorInputs {
     pub(super) declared: Vec<PathBuf>,
-    /// The generator that wrote it, if it needs a parser of its own.
-    pub(super) depfile: Option<(Option<Tool>, PathBuf)>,
+    pub(super) depfile: Option<(DepfileFormat, PathBuf)>,
 }
 
 impl GeneratorInputs {
     pub(super) fn paths(&self) -> Result<Cow<'_, [PathBuf]>, String> {
-        let Some((tool, path)) = &self.depfile else {
+        let Some((format, path)) = &self.depfile else {
             return Ok(Cow::Borrowed(&self.declared));
         };
         let contents = generated::read_text(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let mut inputs = self.declared.clone();
-        let paths = match tool {
-            Some(tool) => tool.depfile_paths(&contents).ok_or_else(|| {
-                format!("invalid {} dependency file {}", tool.name(), path.display())
-            })?,
-            None => depfile::paths(&contents),
-        };
-        inputs.extend(paths);
+        let paths = format.paths(&contents);
+        inputs.extend(paths.ok_or_else(|| {
+            let program = format!("{format:?}").to_lowercase();
+            format!("invalid {program} dependency file {}", path.display())
+        })?);
         Ok(Cow::Owned(inputs))
     }
 }
@@ -676,7 +673,7 @@ fn generation_job(
 ) -> Option<Job> {
     let inputs = GeneratorInputs {
         declared: s.inputs.clone(),
-        depfile: s.depfile.clone().map(|path| (s.tool, path)),
+        depfile: s.depfile.clone().map(|path| (s.depfile_format, path)),
     };
     match inputs.paths() {
         Err(reason) => opts.explain_rebuild(&s.output, reason),
