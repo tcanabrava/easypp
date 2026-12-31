@@ -1,6 +1,7 @@
 //! Every external code generator easypp runs, where to find it, and what to
 //! install when it is missing.
 
+use super::{Host, Step};
 use crate::scripted;
 use easypp_core::{cross, process};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,10 +57,6 @@ tools! {
     QtWaylandScanner: "qtwaylandscanner", Qt, "the Qt 6 Wayland development tools";
     WaylandScanner: "wayland-scanner", Path, "the Wayland development tools";
     KConfigCompiler: "kconfig_compiler_kf6", Kf6, "the KF6 Config development tools";
-    Msgfmt: "msgfmt", Path, "the gettext tools";
-    GlibCompileResources: "glib-compile-resources", Path, "the GLib development tools";
-    GlibCompileSchemas: "glib-compile-schemas", Path, "the GLib development tools";
-    GdbusCodegen: "gdbus-codegen", Executable, "the GLib development tools";
     Protoc: "protoc", Executable, "the Protocol Buffers compiler";
     ProtocGenC: "protoc-gen-c", Executable, "the protobuf-c compiler plugin";
     GrpcCppPlugin: "grpc_cpp_plugin", Executable, "the gRPC C++ compiler plugin";
@@ -195,6 +192,17 @@ impl Tools {
         self.found
             .iter()
             .map(|(tool, path)| (*tool, path.as_path()))
+    }
+}
+
+/// Data files of the project belong to no component, so nothing runs moc.
+impl Host for Tools {
+    fn tool(&self, tool: Tool) -> PathBuf {
+        self.path(tool).to_owned()
+    }
+
+    fn moc(&self, _header: &Path, _output: PathBuf) -> Option<Step> {
+        None
     }
 }
 

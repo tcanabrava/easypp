@@ -254,7 +254,7 @@ fn installed_protocols() -> BTreeMap<String, PathBuf> {
 
 impl codegen::Input for Input {
     const TOOLS: &[Tool] = &[Tool::QtWaylandScanner, Tool::WaylandScanner];
-    const PACKAGES: &[Package] = &[
+    const PACKAGES: &[Package<'static>] = &[
         Package::Normalized("Qt6Core"),
         Package::Normalized("wayland-client"),
     ];

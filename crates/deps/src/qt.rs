@@ -120,7 +120,7 @@ impl Generator for QtFiles {
         )
     }
 
-    fn packages(&self) -> Box<dyn Iterator<Item = (Package, &Path)> + '_> {
+    fn packages(&self) -> Box<dyn Iterator<Item = (Package<'_>, &Path)> + '_> {
         let qml = self
             .qml
             .as_ref()

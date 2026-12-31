@@ -339,7 +339,8 @@ generator {
 
 `files`, `outputs` and `command` are required. `command` can use these placeholders:
 
-- `{input}`, `{output1}`, `{output2}` and so on, `{output_dir}` and `{depfile}`
+- `{input}`, `{output1}`, `{output2}` and so on, `{depfile}`, and the folders `{input_dir}`
+  and `{output_dir}`
 - `{name}` and `{stem}`, the filename with and without its last extension. `outputs`
   and `depfile` accept these two as well.
 - every variable of the `.pc` file, such as `{bindir}`. Prefer them to fixed paths, so
@@ -348,10 +349,11 @@ generator {
 Write `{{` and `}}` for plain braces. A program without a folder, such as `"flex"`, is
 looked up on `PATH`. Do not rely on the current folder, which differs in CMake exports.
 
-`describe` receives a table with `name`, `stem` and `read()`, which returns the contents
-of a UTF-8 file. The fields it returns replace those of the declaration, except `files`,
-`language` and `flags`, which it cannot return. If those differ between files, declare
-one generator for each kind of file. Return `nil` to skip the file:
+`describe` receives a table with `name`, `stem`, `folder` (inside the project) and
+`read()`, which returns the contents of a UTF-8 file. The fields it returns replace those
+of the declaration, except `files`, `language` and `flags`, which it cannot return. If
+those differ between files, declare one generator for each kind of file. Return `nil` to
+skip the file:
 
 ```lua
 generator {
@@ -369,8 +371,9 @@ generator {
 
 A script can declare several generators. It has Lua's `string` and `table` libraries but
 cannot open other files or start programs. For a longer example, see
-[easypp's own script for Flex and Bison](../crates/deps/src/grammar.lua). Build reports
-record the script and its programs, so `--frozen` detects when either changes.
+[easypp's own script for Flex and Bison](../crates/deps/src/grammar.lua). Easypp's scripts
+also use fields that libraries cannot. Build reports record the script and its programs,
+so `--frozen` detects when either changes.
 
 ### Gettext
 

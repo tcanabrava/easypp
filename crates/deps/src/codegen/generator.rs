@@ -3,18 +3,19 @@
 use super::{Need, Role, Step, Tool, arg};
 use crate::soap::GsoapSupport;
 use crate::system::{SysDep, System};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// The lookup rule is part of the requirement. A normalized name cannot
 /// satisfy a generator that requires an exact pkg-config match.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Package {
-    Normalized(&'static str),
-    Exact(&'static str),
-    ExactOrCMake(&'static str),
+pub enum Package<'a> {
+    Normalized(&'a str),
+    Exact(&'a str),
+    ExactOrCMake(&'a str),
 }
 
-impl Package {
+impl Package<'_> {
     pub(super) fn resolve(self, system: &System, path: &Path) -> Result<SysDep, String> {
         let (name, found) = match self {
             Self::Normalized(name) => (name, system.package(name)),
@@ -31,7 +32,7 @@ pub trait Input {
     /// The generator, followed by other tools it needs.
     const TOOLS: &[Tool] = &[];
     /// Libraries the generated code uses, even when no source includes them.
-    const PACKAGES: &[Package] = &[];
+    const PACKAGES: &[Package<'static>] = &[];
     /// What the build does with the output.
     const ROLE: Role = Role::Source;
     /// What `easypp info` counts. Without it, every file has its own line.
@@ -54,8 +55,8 @@ pub trait Input {
         Self::TOOLS.iter().copied()
     }
 
-    fn packages(&self) -> &'static [Package] {
-        Self::PACKAGES
+    fn packages(&self) -> impl Iterator<Item = Package<'_>> {
+        Self::PACKAGES.iter().copied()
     }
 
     /// Published headers inside [`Input::PUBLIC_DIR`].
@@ -75,7 +76,7 @@ pub trait Generator {
     fn files(&self) -> Box<dyn Iterator<Item = &Path> + '_>;
     /// Each required tool and the input to name if it is missing.
     fn needs(&self) -> Box<dyn Iterator<Item = Need<'_>> + '_>;
-    fn packages(&self) -> Box<dyn Iterator<Item = (Package, &Path)> + '_>;
+    fn packages(&self) -> Box<dyn Iterator<Item = (Package<'_>, &Path)> + '_>;
     fn produces(&self, role: Role) -> bool;
     fn summary(&self) -> Vec<String>;
 
@@ -107,13 +108,11 @@ impl<T: Input> Generator for Vec<T> {
         )
     }
 
-    fn packages(&self) -> Box<dyn Iterator<Item = (Package, &Path)> + '_> {
-        Box::new(self.iter().flat_map(|input| {
-            input
-                .packages()
-                .iter()
-                .map(move |&package| (package, input.path()))
-        }))
+    fn packages(&self) -> Box<dyn Iterator<Item = (Package<'_>, &Path)> + '_> {
+        Box::new(
+            self.iter()
+                .flat_map(|input| input.packages().map(move |package| (package, input.path()))),
+        )
     }
 
     fn produces(&self, role: Role) -> bool {
@@ -158,9 +157,9 @@ pub trait Host {
         text.to_owned()
     }
 
-    /// A program that has to be on PATH.
-    fn program(&self, name: &str) -> PathBuf {
-        name.into()
+    /// A program that has to be on PATH. This machine runs it as `executable`.
+    fn program(&self, _name: &str, executable: &OsStr) -> PathBuf {
+        executable.into()
     }
 
     /// A variable of an installed pkg-config package.

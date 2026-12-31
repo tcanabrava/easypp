@@ -2387,11 +2387,16 @@ mod tests {
         assert_eq!(system.named_provider("Threads::Threads"), None);
     }
 
+    fn scripted(files: &[&str], includes: &mut BTreeSet<String>) -> Vec<crate::scripted::Input> {
+        let files: Vec<_> = files.iter().map(PathBuf::from).collect();
+        crate::scripted::discover(&[crate::scripted::Script::built_in()], &files, includes).unwrap()
+    }
+
     #[test]
     fn generator_packages_keep_normalized_desktop_names() {
         let snapshot = packages(Path::new("include"), ["gio2.0"]);
         let inputs = crate::codegen::Inputs {
-            gresource: crate::glib::manifests(&["app.gresource.xml".into()]),
+            scripted: scripted(&["app.gresource.xml"], &mut BTreeSet::new()),
             ..Default::default()
         };
         assert_eq!(
@@ -2408,9 +2413,7 @@ mod tests {
         let mut includes = BTreeSet::from(["a.grpc.pb.h".into(), "b.grpc.pb.h".into()]);
         let inputs = crate::codegen::Inputs {
             protobuf: crate::protobuf::discover(Path::new("app"), &files, &mut includes),
-            gresource: crate::glib::manifests(&["app.gresource.xml".into()]),
-            gdbus: crate::glib::discover_dbus(&["service.gdbus.xml".into()], &mut includes)
-                .unwrap(),
+            scripted: scripted(&["app.gresource.xml", "service.gdbus.xml"], &mut includes),
             ..Default::default()
         };
         assert_eq!(

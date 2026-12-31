@@ -33,7 +33,7 @@ use easypp_core::{
 };
 use easypp_deps::{
     codegen::{self, Input},
-    dependency, gettext, glib, gsettings, qt, scripted,
+    dependency, glib, gsettings, qt, scripted,
     system::{Flags, SysDep, System},
 };
 use std::cell::{OnceCell, RefCell};
@@ -310,8 +310,8 @@ pub struct Project {
     pub generated: Generated,
     /// The code generators some component or catalog needs.
     pub tools: codegen::Tools,
-    pub gettext: Vec<gettext::Catalog>,
-    pub gsettings: Option<gsettings::Schemas>,
+    /// gettext catalogs and GSettings schemas.
+    pub data: Vec<scripted::Input>,
     pub modules: crate::modules::Modules,
     pub(crate) executables: ExecutableSelection,
 }
@@ -393,6 +393,23 @@ impl Project {
 
     pub fn build_inputs(&self) -> impl Iterator<Item = &BuildInputs> {
         self.selected_inputs(self.targets())
+    }
+
+    /// Everything that a Lua script describes.
+    pub fn scripted_inputs(&self) -> impl Iterator<Item = &scripted::Input> {
+        self.codegen_inputs()
+            .flat_map(|inputs| &inputs.scripted)
+            .chain(&self.data)
+    }
+
+    pub fn schemas(&self) -> Option<&scripted::Input> {
+        gsettings::find(&self.data)
+    }
+
+    pub fn catalogs(&self) -> impl Iterator<Item = &scripted::Input> {
+        let schemas = self.schemas().map(scripted::Input::outputs);
+        let data = self.data.iter();
+        data.filter(move |input| Some(input.outputs()) != schemas)
     }
 
     pub fn codegen_inputs(&self) -> impl Iterator<Item = &codegen::Inputs> {
@@ -861,8 +878,7 @@ fn discover(
         ui::warn(&format!("could not update the build cache: {e}"));
     }
 
-    let gettext = gettext::discover()?;
-    let gsettings = gsettings::discover()?;
+    let data = scripted::discover_data(&discovery.scripts[0])?;
     let components = libs
         .values()
         .map(|lib| (lib.name.as_str(), &lib.build))
@@ -882,13 +898,12 @@ fn discover(
     let mut tools = codegen::Tools::resolve(
         components
             .clone()
-            .flat_map(|(name, build)| build.codegen.needs().map(move |need| (name, need)))
-            .chain(gettext::needs(&gettext).map(|need| ("po", need)))
-            .chain(gsettings::needs(gsettings.as_ref()).map(|need| ("data", need))),
+            .flat_map(|(name, build)| build.codegen.needs().map(move |need| (name, need))),
         uses_qt,
         opts.cross.as_ref(),
     )?;
-    tools.add_programs(components.flat_map(|(_, build)| &build.codegen.scripted))?;
+    let scripted = components.flat_map(|(_, build)| &build.codegen.scripted);
+    tools.add_programs(scripted.chain(&data))?;
     let sdk_metatypes = tools
         .find(codegen::Tool::QmlTypeRegistrar)
         .and_then(qt::sdk_metatypes_directory);
@@ -994,8 +1009,7 @@ fn discover(
         package_abi,
         generated,
         tools,
-        gettext,
-        gsettings,
+        data,
         modules,
         executables,
     })

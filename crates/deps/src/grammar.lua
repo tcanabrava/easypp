@@ -48,7 +48,20 @@ local c_flags = {
 }
 local cpp_flags = { "-Wno-error" }
 
-generator { name = "flex", files = "*.l", language = "c", flags = c_flags, describe = describe(false, false) }
-generator { name = "bison", files = "*.y", language = "c", flags = c_flags, describe = describe(true, false) }
-generator { name = "flex", files = { "*.ll", "*.lpp" }, language = "c++", flags = cpp_flags, describe = describe(false, true) }
-generator { name = "bison", files = { "*.yy", "*.ypp" }, language = "c++", flags = cpp_flags, describe = describe(true, true) }
+for _, kind in ipairs {
+  { "flex", "*.l", "c" },
+  { "bison", "*.y", "c" },
+  { "flex", { "*.ll", "*.lpp" }, "c++" },
+  { "bison", { "*.yy", "*.ypp" }, "c++" },
+} do
+  local name, files, language = table.unpack(kind)
+  local cpp = language == "c++"
+  generator {
+    name = name,
+    files = files,
+    language = language,
+    directory = "grammar",
+    flags = cpp and cpp_flags or c_flags,
+    describe = describe(name == "bison", cpp),
+  }
+end

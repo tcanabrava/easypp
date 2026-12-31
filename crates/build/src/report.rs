@@ -567,13 +567,14 @@ pub fn snapshot(
         report["library_generators"][script.to_string_lossy().as_ref()] =
             json!({"sha256": digest, "programs": programs});
     }
-    if !project.gettext.is_empty() {
+    let catalogs: Vec<_> = project.catalogs().flat_map(|input| input.files()).collect();
+    if !catalogs.is_empty() {
         report["gettext"] = json!({
             "msgfmt": process::program_identity("msgfmt"),
-            "catalogs": project.gettext.iter().map(|catalog| catalog.source()).collect::<Vec<_>>(),
+            "catalogs": catalogs,
         });
     }
-    if let Some(schemas) = &project.gsettings {
+    if let Some(schemas) = project.schemas() {
         report["gsettings"] = json!({
             "glib-compile-schemas": process::program_identity("glib-compile-schemas"),
             "schemas": schemas.files(),

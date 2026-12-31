@@ -173,10 +173,12 @@ pub fn run(
         })?,
     }
     let generated = builder::generated_share(opts);
-    for catalog in &project.gettext {
-        let destination = Path::new("share").join(catalog.destination());
-        let source = generated.join(catalog.destination());
-        add_file(&mut files, destination, source)?;
+    for path in project.catalogs().flat_map(|input| input.outputs()) {
+        add_file(
+            &mut files,
+            Path::new("share").join(path),
+            generated.join(path),
+        )?;
     }
     if files.is_empty() && metadata.is_empty() {
         return Err("there are no programs, libraries, headers, or data files to install".into());

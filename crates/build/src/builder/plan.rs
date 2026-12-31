@@ -512,11 +512,8 @@ pub(super) fn run_codegen(
 ) -> Result<usize, String> {
     let share = super::generated_share(opts);
     let mut shared = codegen::Plan::default();
-    for catalog in &project.gettext {
-        shared.push(catalog.step(&share, &project.tools));
-    }
-    if let Some(schemas) = &project.gsettings {
-        shared.push(schemas.step(&share, &project.tools));
+    for input in &project.data {
+        shared.push(input.step(&share, &project.tools, ""));
     }
     if plans.iter().any(|component| component.plan.uses(Tool::Moc)) {
         shared.push(moc_predefines(opts));

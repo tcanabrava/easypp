@@ -240,6 +240,11 @@ fn gdbus_xml_generates_glib_bindings() {
     assert!(run().contains("Generating gdbus-codegen"));
     export_and_run(&p, "demo");
 
+    p.write("src/bin/demo/old/weather.gdbus.xml", interface);
+    let error = p.fails(&["build", "--release"]);
+    assert!(error.contains("duplicate gdbus-codegen source"), "{error}");
+    p.remove("src/bin/demo/old/weather.gdbus.xml");
+
     // The generated code calls handlers through a generic function type, which
     // the sanitizers of a debug build must not report.
     p.write(

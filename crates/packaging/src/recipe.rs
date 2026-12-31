@@ -278,12 +278,11 @@ fn requirements(project: &Project) -> Vec<Requirement> {
             .entry(tool.name().to_owned())
             .or_insert_with(|| (Some(path.to_owned()), true));
     }
-    let generators = project.codegen_inputs().flat_map(|inputs| &inputs.scripted);
-    for input in generators {
+    for input in project.scripted_inputs() {
         if let Some(name) = input.program() {
             found
                 .entry(name.to_owned())
-                .or_insert_with(|| (Some(name.into()), true));
+                .or_insert_with(|| (Some(input.executable().into()), true));
         }
         let Some(name) = input.package() else {
             continue;

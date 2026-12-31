@@ -17,7 +17,7 @@ impl Input {
 
 impl codegen::Input for Input {
     const TOOLS: &[Tool] = &[Tool::LRelease, Tool::Rcc, Tool::LConvert];
-    const PACKAGES: &[Package] = &[Package::Normalized("Qt6Core")];
+    const PACKAGES: &[Package<'static>] = &[Package::Normalized("Qt6Core")];
     const ROLE: Role = Role::Resource;
     const COUNTED: Option<&str> = Some("catalogs");
 

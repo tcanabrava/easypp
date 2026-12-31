@@ -631,15 +631,8 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
     let (project, opts) = (plan.project, plan.opts);
     let mut expected: HashSet<PathBuf> = HashSet::new();
     expected.extend(project.generated.written_files().cloned());
-    expected.extend(
-        project
-            .gettext
-            .iter()
-            .map(|catalog| generated_share(opts).join(catalog.destination())),
-    );
-    if project.gsettings.is_some() {
-        expected.insert(generated_share(opts).join(easypp_deps::gsettings::CACHE));
-    }
+    let data = project.data.iter().flat_map(|input| input.outputs());
+    expected.extend(data.map(|path| generated_share(opts).join(path)));
     if plan
         .components()
         .any(|c| c.plan.uses(easypp_deps::codegen::Tool::Moc))

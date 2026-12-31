@@ -29,15 +29,12 @@ impl Stage {
     pub fn new(project: &Project, opts: &Options) -> Result<Self, String> {
         let stage = Self {
             build: opts.dir(),
-            gsettings: project.gsettings.is_some(),
+            gsettings: project.schemas().is_some(),
             dir: generated::runtime_stage(&project.root)?,
         };
         let generated = builder::generated_share(opts);
-        for catalog in &project.gettext {
-            stage.link(&generated.join(catalog.destination()))?;
-        }
-        if project.gsettings.is_some() {
-            stage.link(&generated.join(easypp_deps::gsettings::CACHE))?;
+        for path in project.data.iter().flat_map(|input| input.outputs()) {
+            stage.link(&generated.join(path))?;
         }
         // Windows program DLLs are already included in the bin directory below.
         if opts.shared && (!cfg!(windows) || !project.tests.is_empty()) {

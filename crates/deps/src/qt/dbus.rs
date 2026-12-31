@@ -133,7 +133,7 @@ pub(super) fn cpp_identifier(name: &str) -> bool {
 
 impl codegen::Input for Input {
     const TOOLS: &[Tool] = &[Tool::QDBusXml2Cpp, Tool::Moc];
-    const PACKAGES: &[Package] = &[Package::Normalized("Qt6DBus")];
+    const PACKAGES: &[Package<'static>] = &[Package::Normalized("Qt6DBus")];
     const COUNTED: Option<&str> = Some("outputs");
 
     fn path(&self) -> &Path {

@@ -308,12 +308,12 @@ impl CompileClass<'_> {
 
     pub(crate) fn of(opts: &Options, src: &Path, generated_dir: &Path) -> Self {
         let lang = opts.language(src).expect("only sources are compiled");
-        use easypp_deps::{glib, protobuf, scripted, soap};
+        use easypp_deps::{protobuf, scripted, soap};
         let generated = src.strip_prefix(generated_dir).ok();
         let dirs = [
             soap::OUTPUT_DIR,
             protobuf::OUTPUT_DIR,
-            glib::DBUS_OUTPUT_DIR,
+            scripted::GDBUS_DIR,
             scripted::LIBRARY_DIR,
         ];
         Self {

@@ -338,8 +338,8 @@ impl codegen::Input for Input {
         .into_iter()
     }
 
-    fn packages(&self) -> &'static [Package] {
-        match self.backend {
+    fn packages(&self) -> impl Iterator<Item = Package<'_>> {
+        let packages: &[Package<'static>] = match self.backend {
             Backend::Kdsoap { server: true, .. } => &[
                 ExactOrCMake(KD_SERVER),
                 ExactOrCMake(KD_CLIENT),
@@ -348,7 +348,8 @@ impl codegen::Input for Input {
             Backend::Kdsoap { .. } => &[ExactOrCMake(KD_CLIENT), ExactOrCMake("Qt6Core")],
             Backend::Gsoap { c: true, .. } => &[ExactOrCMake(GSOAP_C)],
             Backend::Gsoap { .. } => &[ExactOrCMake("gsoap++")],
-        }
+        };
+        packages.iter().copied()
     }
 
     fn headers(&self) -> impl Iterator<Item = PathBuf> {

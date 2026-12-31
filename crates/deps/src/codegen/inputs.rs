@@ -3,7 +3,7 @@
 use super::{Generator, Host, Input, Need, Plan, Role, Step, Tool, Tools};
 use crate::qt::{self, QtFiles, dbus, shaders, translations, wayland};
 use crate::system::{SysDep, System};
-use crate::{glib, kde, protobuf, scripted, soap};
+use crate::{kde, protobuf, scripted, soap};
 use easypp_core::{cond::Known, project_config::SoapBinding};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -17,11 +17,9 @@ pub struct Inputs {
     pub translations: Vec<translations::Input>,
     pub wayland: Vec<wayland::Input>,
     pub shaders: Vec<shaders::Input>,
-    pub gresource: Vec<glib::Manifest>,
-    pub gdbus: Vec<glib::DbusInput>,
     pub protobuf: Vec<protobuf::Input>,
     pub soap: Vec<soap::Input>,
-    /// Files for Flex, Bison and the generators of installed libraries.
+    /// Files for Flex, Bison, GLib and the generators of installed libraries.
     pub scripted: Vec<scripted::Input>,
     /// Project folders with headers that generated files name without a folder.
     pub quote_dirs: BTreeSet<PathBuf>,
@@ -91,8 +89,6 @@ impl Inputs {
             translations: translations::discover(base, files)?,
             wayland: wayland::discover(files, unresolved, system)?,
             shaders: shaders::discover(base, files),
-            gresource: glib::manifests(files),
-            gdbus: glib::discover_dbus(files, unresolved)?,
             protobuf: protobuf::discover(base, files, unresolved),
             soap: soap::discover(base, files, unresolved, soap_bindings)?,
             scripted: Vec::new(),
@@ -107,12 +103,10 @@ impl Inputs {
             &self.qt,
             &self.translations,
             &self.shaders,
-            &self.gresource,
-            &self.gdbus,
+            &self.scripted,
             &self.protobuf,
             &self.kconfig,
             &self.soap,
-            &self.scripted,
         ])
     }
 
@@ -161,15 +155,6 @@ impl Inputs {
         if !self.kconfig.is_empty() {
             packages.extend(system.resolve("KConfigSkeleton"));
         }
-        for input in &self.scripted {
-            for name in &input.packages {
-                let package = system.exact_package(name).ok_or_else(|| {
-                    let path = input.path().display();
-                    format!("{path} needs the {name} development package")
-                })?;
-                packages.push(package);
-            }
-        }
         Ok(packages)
     }
 
@@ -177,7 +162,7 @@ impl Inputs {
     /// for everything that uses it.
     pub fn public_include_flags(&self, gen_dir: &Path) -> Vec<String> {
         let mut dirs = scripted::include_dirs(&self.scripted, gen_dir);
-        if self.uses_qt() || !self.gresource.is_empty() {
+        if self.uses_qt() || self.scripted.iter().any(scripted::Input::is_resource) {
             dirs.push(gen_dir.to_owned());
         }
         dirs.extend(self.binding_dirs().map(|dir| gen_dir.join(dir)));
@@ -193,7 +178,7 @@ impl Inputs {
     }
 
     /// Generated headers to publish, paired with their path inside the library's include directory.
-    pub fn install_headers(&self) -> impl Iterator<Item = (&'static str, PathBuf)> {
+    pub fn install_headers(&self) -> impl Iterator<Item = (&str, PathBuf)> {
         self.generators()
             .filter_map(|generator| Some((generator.public_dir()?, generator)))
             .flat_map(|(dir, generator)| generator.headers().map(move |header| (dir, header)))
@@ -232,9 +217,14 @@ impl Inputs {
         if !self.shaders.is_empty() {
             shaders::plan(&mut plan, self, ctx);
         }
-        glib::plan(&mut plan, &self.gresource, ctx);
+        let component = ctx.gen_dir.to_string_lossy();
         for input in &self.scripted {
-            plan.push(input.step(&ctx.gen_dir.join(input.directory()), ctx));
+            // Joining an empty folder would add a separator.
+            let dir = match input.directory() {
+                "" => ctx.gen_dir.to_owned(),
+                name => ctx.gen_dir.join(name),
+            };
+            plan.push(input.step(&dir, ctx, &component));
         }
         self.plan_bindings(&mut plan, |name| ctx.gen_dir.join(name), ctx);
         plan
@@ -242,9 +232,6 @@ impl Inputs {
 
     /// Both backends compile these sources with warnings suppressed.
     pub fn plan_bindings(&self, plan: &mut Plan, dir: impl Fn(&str) -> PathBuf, host: &dyn Host) {
-        for input in &self.gdbus {
-            input.plan(plan, &dir(glib::DBUS_OUTPUT_DIR), host);
-        }
         for input in &self.protobuf {
             input.plan(plan, &dir(protobuf::OUTPUT_DIR), host);
         }
@@ -264,14 +251,7 @@ impl Inputs {
         ])
         .flat_map(Generator::summary)
         .collect();
-        let others = used([
-            &self.shaders,
-            &self.gresource,
-            &self.scripted,
-            &self.gdbus,
-            &self.protobuf,
-            &self.soap,
-        ]);
+        let others = used([&self.shaders, &self.scripted, &self.protobuf, &self.soap]);
         (!qt.is_empty())
             .then(|| format!("qt: {}", qt.join("; ")))
             .into_iter()

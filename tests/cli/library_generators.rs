@@ -155,6 +155,8 @@ fn a_script_decides_per_file_with_lua() {
         SCRIPT,
         r#"local function describe(file)
   if file.read():match("^skip") then return nil end
+  local folders = { ["local"] = "src/bin/demo", answer = "src/libs/words" }
+  if file.folder ~= folders[file.stem] then error("unexpected folder " .. file.folder) end
   return { outputs = { file.stem .. ".mylang.h", file.stem .. ".mylang.c" } }
 end
 generator {

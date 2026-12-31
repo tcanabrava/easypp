@@ -293,6 +293,17 @@ int main(void) {
         );
     }
 
+    for misplaced in ["po/fr.po", "po/fr/more/hello.po"] {
+        p.write(misplaced, "msgid \"hello\"\nmsgstr \"salut\"\n");
+        let error = p.fails(&["build", "--release"]);
+        assert!(
+            error.contains(&format!(
+                "{misplaced}: should be in po/<locale>/<domain>.po"
+            )),
+            "{error}"
+        );
+        p.remove(misplaced);
+    }
     p.remove(catalog);
     p.ok(&["build", "--release"]);
     assert!(

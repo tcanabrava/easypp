@@ -15,8 +15,8 @@ use easypp_core::{
     source::Lang,
     toolchain,
 };
-use easypp_deps::codegen::{Host, Input, Step, Tool};
-use easypp_deps::{codegen, dependency, gettext, glib, gsettings, qt, soap, system::SysDep};
+use easypp_deps::codegen::{Host, Input, Role, Step, Tool};
+use easypp_deps::{codegen, dependency, glib, gsettings, qt, scripted, soap, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt::Write;
@@ -29,19 +29,20 @@ const SANITIZERS: &str = "cmake/EasyppSanitizers.cmake";
 const INSTALL: &str = "cmake/EasyppInstall.cmake";
 const DEPFILE_PATHS: &str = include_str!("export/depfile_paths.cmake");
 // Use the same mapping to ship a helper and to invoke it after generation.
-const DEPFILE_HELPERS: &[(Tool, &str, &str)] = &[
+// The one without a tool is for the resources that `glib.lua` describes.
+const DEPFILE_HELPERS: &[(Option<Tool>, &str, &str)] = &[
     (
-        Tool::GlibCompileResources,
+        None,
         "cmake/EasyppResourceDepfile.cmake",
         include_str!("export/resource_depfile.cmake"),
     ),
     (
-        Tool::Qsb,
+        Some(Tool::Qsb),
         "cmake/EasyppShaderDepfile.cmake",
         include_str!("export/shader_depfile.cmake"),
     ),
     (
-        Tool::Protoc,
+        Some(Tool::Protoc),
         "cmake/EasyppProtobufDepfile.cmake",
         include_str!("export/protobuf_depfile.cmake"),
     ),
@@ -136,12 +137,10 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
             }
         }
     }
-    for catalog in &project.gettext {
-        check_path(catalog.source())?;
-        check_path(catalog.destination())?;
-    }
-    for schema in project.gsettings.iter().flat_map(|found| found.files()) {
-        check_path(schema)?;
+    for input in &project.data {
+        for path in input.files().iter().chain(input.outputs()) {
+            check_path(path)?;
+        }
     }
     let libraries = project.libs.values().map(|l| (&l.name, &l.dir, &l.build));
     let programs = project.targets().map(|t| (&t.name, &t.dir, &t.build));
@@ -200,7 +199,7 @@ impl Host for CMake<'_> {
         quoted_body(text)
     }
 
-    fn program(&self, name: &str) -> PathBuf {
+    fn program(&self, name: &str, _executable: &OsStr) -> PathBuf {
         format!("${{{}}}", program_variable(name)).into()
     }
 
@@ -399,10 +398,10 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
         }
         prefix
     };
-    let gettext_target = (!project.gettext.is_empty()).then(|| available_prefix("easypp_gettext"));
+    let catalogs: Vec<_> = project.catalogs().collect();
+    let gettext_target = (!catalogs.is_empty()).then(|| available_prefix("easypp_gettext"));
     let gsettings_target = project
-        .gsettings
-        .as_ref()
+        .schemas()
         .map(|_| available_prefix("easypp_gsettings"));
     let bison_prefix = available_prefix("easypp_bison_");
     let qml_prefix = available_prefix("easypp_qml_archive_");
@@ -588,7 +587,11 @@ endif()
         w.push_str("find_program(EASYPP_SPIRV_OPT spirv-opt PATHS ENV PATH NO_DEFAULT_PATH)\n\n");
     }
     for &(tool, path, body) in DEPFILE_HELPERS {
-        if uses(tool) {
+        let used = match tool {
+            Some(tool) => uses(tool),
+            None => project.scripted_inputs().any(|input| input.is_resource()),
+        };
+        if used {
             files.push((path.into(), format!("{GENERATED}{DEPFILE_PATHS}{body}")));
         }
     }
@@ -613,12 +616,12 @@ endif()
     if let Some(target) = &gettext_target {
         files.push((
             Path::new("po").join(CMAKE_LISTS),
-            gettext_catalogs(&project.gettext, target),
+            gettext_catalogs(project, &catalogs, target),
         ));
         add_subdirectory(w, Path::new(""), Path::new("po"));
     }
-    if let (Some(schemas), Some(target)) = (&project.gsettings, &gsettings_target) {
-        gsettings_schemas(w, schemas, target);
+    if let (Some(schemas), Some(target)) = (project.schemas(), &gsettings_target) {
+        gsettings_schemas(w, project, schemas, target);
     }
     if !packages.is_empty() || !project.bins.is_empty() {
         let _ = writeln!(w, "include({INSTALL})\n");
@@ -720,19 +723,17 @@ endif()
     Ok(files)
 }
 
-fn gettext_catalogs(catalogs: &[gettext::Catalog], target: &str) -> String {
+/// The folder for the project's data files in the build tree.
+const SHARE: &str = "${PROJECT_BINARY_DIR}/share";
+
+fn gettext_catalogs(project: &Project, catalogs: &[&scripted::Input], target: &str) -> String {
     let mut out = GENERATED.to_string();
     out.push_str("include(GNUInstallDirs)\n");
-    let program = program_reference(Tool::Msgfmt);
     let mut outputs = Vec::new();
     for catalog in catalogs {
-        let input = project_path_body(catalog.source());
-        let parent = catalog.destination().parent().unwrap();
-        let output = format!(
-            "${{PROJECT_BINARY_DIR}}/share/{}",
-            quoted_body(&catalog.destination().to_string_lossy())
-        );
-        let step = gettext::command(Path::new(&program), Path::new(&input), Path::new(&output));
+        let parent = catalog.outputs()[0].parent().unwrap();
+        let step = catalog.step(Path::new(SHARE), &CMake(project), "");
+        let output = step.output.display();
         emit_command(&mut out, &step);
         let locale = quoted_body(&parent.strip_prefix("locale").unwrap().to_string_lossy());
         let _ = writeln!(
@@ -749,20 +750,16 @@ fn gettext_catalogs(catalogs: &[gettext::Catalog], target: &str) -> String {
     out
 }
 
-fn gsettings_schemas(w: &mut String, schemas: &gsettings::Schemas, target: &str) {
-    let program = program_reference(Tool::GlibCompileSchemas);
-    let output = format!("${{PROJECT_BINARY_DIR}}/share/{}", gsettings::CACHE);
+fn gsettings_schemas(w: &mut String, project: &Project, schemas: &scripted::Input, target: &str) {
     let sources: Vec<_> = schemas
         .files()
         .iter()
         .map(|p| project_path_body(p))
         .collect();
-    let step = gsettings::command(
-        Path::new(&program),
-        Path::new(&project_path_body(schemas.directory())),
-        Path::new(&output),
-    )
-    .dependencies(sources.iter().map(PathBuf::from));
+    let step = schemas
+        .step(Path::new(SHARE), &CMake(project), "")
+        .dependencies(sources.iter().map(PathBuf::from));
+    let (program, output) = (step.cmd[0].display(), step.output.display());
     let _ = writeln!(w, "include(GNUInstallDirs)");
     emit_command(w, &step);
     let _ = writeln!(w, "add_custom_target({target} ALL DEPENDS \"{output}\")");
@@ -1087,16 +1084,15 @@ fn component_sources(
         .then_some(inputs)
         .into_iter()
         .chain(inherited.clone())
-        .flat_map(|i| &i.gresource);
-    for (i, manifest) in manifests.enumerate() {
-        let name = glib::symbol(target, i);
-        let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.c");
-        let host = CMake(project);
-        let input = host.source(&manifest.path);
-        let step = glib::resource(&host, &input, Path::new(&output), &name);
+        .flat_map(|i| &i.scripted)
+        .filter(|input| input.is_resource());
+    for (i, resource) in manifests.enumerate() {
+        let dir = binding_directory("resources", target);
+        let dir = Path::new(&dir).join(i.to_string());
+        let step = resource.numbered(i).step(&dir, &CMake(project), target);
         emit_command(w, &step);
         generated_options(w, &step.output, builder::generated_c_flags(&step.output));
-        files.push(format!("\"{output}\""));
+        files.push(format!("\"{}\"", step.output.display()));
     }
     let qt_inputs = (own || inputs.qt.qml_module().is_some())
         .then_some(inputs)
@@ -1156,7 +1152,7 @@ fn found_variable(package: &str, name: &str) -> String {
 
 /// Ask for the programs of scripts and the folders of libraries that ship them.
 fn find_scripted_generators(w: &mut String, project: &Project) {
-    let inputs = || project.codegen_inputs().flat_map(|inputs| &inputs.scripted);
+    let inputs = || project.scripted_inputs();
     let programs: BTreeSet<_> = inputs().filter_map(|input| input.program()).collect();
     for name in programs {
         let variable = program_variable(name);
@@ -1202,10 +1198,9 @@ fn emit_command(w: &mut String, step: &codegen::Step) {
     if let Some(depfile) = &step.depfile {
         let path = depfile.display();
         let arg = format!("\"-Ddepfile={path}\"");
-        if let Some((_, helper, _)) = DEPFILE_HELPERS
-            .iter()
-            .find(|(tool, _, _)| Some(*tool) == step.tool)
-        {
+        if let Some((_, helper, _)) = DEPFILE_HELPERS.iter().find(|(tool, _, _)| {
+            *tool == step.tool && (tool.is_some() || step.role == Role::Resource)
+        }) {
             script(w, helper, &arg, "");
         }
         let _ = writeln!(w, "  DEPFILE \"{path}\"");
@@ -1342,7 +1337,7 @@ fn binding_sources(
     }
 }
 
-/// Flex, Bison and the generators of installed libraries.
+/// Flex, Bison, GDBus and the generators of installed libraries.
 fn script_sources(
     w: &mut String,
     project: &Project,
@@ -1352,12 +1347,13 @@ fn script_sources(
     names: &TargetNames<'_>,
 ) {
     let bison_prefix = &names.bison_prefix;
-    for (index, input) in inputs.scripted.iter().enumerate() {
+    let own = inputs.scripted.iter().filter(|input| !input.is_resource());
+    for (index, input) in own.enumerate() {
         let dir = binding_directory(input.directory(), target);
         if !sources.include_dirs.contains(&dir) {
             sources.include_dirs.push(dir.clone());
         }
-        let step = input.step(Path::new(&dir), &CMake(project));
+        let step = input.step(Path::new(&dir), &CMake(project), target);
         let input_path = step.input.display();
         let outputs = || step.outputs().map(|path| format!("\"{}\"", path.display()));
         if step.track_auxiliary {
@@ -1677,12 +1673,12 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &TargetNam
             environment
                 .extend(qt::TEST_ENVIRONMENT.map(|(name, value)| format!("{name}=set:{value}")));
         }
-        if project.gsettings.is_some() {
+        if project.schemas().is_some() {
             environment.extend(
                 gsettings::TEST_ENVIRONMENT.map(|(name, value)| format!("{name}=set:{value}")),
             );
         }
-        if !project.gettext.is_empty() || project.gsettings.is_some() {
+        if !project.data.is_empty() {
             environment.push("XDG_DATA_DIRS=path_list_prepend:${PROJECT_BINARY_DIR}/share".into());
         }
         if !environment.is_empty() {

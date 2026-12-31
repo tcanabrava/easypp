@@ -36,7 +36,7 @@ pub struct Input {
     relative: PathBuf,
     backend: Backend,
     grpc: bool,
-    packages: &'static [Package],
+    packages: &'static [Package<'static>],
 }
 
 pub fn discover(base: &Path, files: &[PathBuf], unresolved: &mut BTreeSet<String>) -> Vec<Input> {
@@ -118,8 +118,8 @@ impl codegen::Input for Input {
         std::iter::once(Tool::Protoc).chain(plugin)
     }
 
-    fn packages(&self) -> &'static [Package] {
-        self.packages
+    fn packages(&self) -> impl Iterator<Item = Package<'_>> {
+        self.packages.iter().copied()
     }
 
     fn headers(&self) -> impl Iterator<Item = PathBuf> {
