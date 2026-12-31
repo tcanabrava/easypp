@@ -69,6 +69,17 @@ Managed packages must have unique names. Each file needs nonempty
 refer to the persistent installation. Versioned library links must resolve
 to files inside the prefix. Directory links and special files are rejected.
 
+For static archives, put private link dependencies in `Libs.private` or
+`Requires.private`. Easypp asks pkg-config for these when it requests static
+linkage. Give Linux shared libraries a SONAME and install the matching file
+or symlink in the library directory. The package's `Libs` field can use
+`-L${prefix}/lib -lanswer` or name the library directly with
+`${prefix}/lib/libanswer.so`. A shared library can also find private
+dependencies under its installation using a runtime path such as
+`$ORIGIN/private`. This lets
+[`easypp install`](build.md#installing-a-project) carry the required libraries
+with the application.
+
 Easypp validates the response and installed file list before publishing
 the cache entry. A failed plugin cannot publish a pending `deps add` edit.
 The build holds the project lock, so avoid invoking Easypp recursively

@@ -832,6 +832,20 @@ fn deps_add_git_pins_the_newest_release_and_updates_it() {
     p.write("easypp.conf", &format!("{}{flags}", read()));
     p.ok(&["run", "--no-provision"]);
     assert!(add(&[]).contains("Unchanged"));
+    let before = read();
+    p.write("../answer.git/answer.h", "#define ANSWER 42\n");
+    let other = p.dir.join("../answer.git");
+    git_in(&other, &["init", "-q"]);
+    git_in(&other, &["add", "."]);
+    git_in(&other, &["commit", "-qm", "other"]);
+    git_in(&other, &["tag", "v1"]);
+    let error = p.fails(&["deps", "add", "--git", "../answer.git"]);
+    assert!(
+        error.contains("already has answer from ../answer"),
+        "{error}"
+    );
+    assert_eq!(read(), before);
+    p.ok(&["run", "--no-provision"]);
 
     // Another version replaces the pin and keeps everything else.
     let settings = format!(

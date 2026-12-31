@@ -98,8 +98,33 @@ fn the_toolchain_cache_can_be_inspected_and_cleaned_outside_a_project() {
     run(&["info"]);
     assert!(p.exists("moved/toolchains"));
     assert!(p.ok(&["cache"]).contains("moved/toolchains"));
-    let rejected = p.fails(&["cache", "clean", "--release"]);
-    assert!(rejected.contains("--release does not apply"), "{rejected}");
+    p.write(
+        "explicit.env",
+        &format!("EASYPP_CACHE_DIR={}\n", p.dir.join("explicit").display()),
+    );
+    assert!(
+        p.ok(&["cache", "--env", "explicit.env"])
+            .contains("explicit/toolchains")
+    );
+    p.write("moved/toolchains/host-v1-1234567890abcdef.json", "keep");
+    for args in [
+        &["--release"][..],
+        &["--target", "wasm32"],
+        &["--linkage", "shared"],
+        &["--environment", "local"],
+    ] {
+        let rejected = p.fails(&[&["cache", "clean"][..], args].concat());
+        assert!(
+            rejected.contains(&format!("{} does not apply", args[0])),
+            "{rejected}"
+        );
+        assert!(p.exists("moved/toolchains/host-v1-1234567890abcdef.json"));
+    }
+    let help = p.ok(&["cache", "clean", "--help"]);
+    assert!(
+        help.contains("--env ") && !help.contains("--sysroot"),
+        "{help}"
+    );
 }
 
 #[test]

@@ -226,6 +226,25 @@ pub fn sdk_library_dirs<'a>(
     )
 }
 
+// Keep the runtime path when a plugin builds shared libraries even though
+// the request was static, or when we cannot inspect the directory.
+fn archive_only(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        if name.ends_with(".so") || name.contains(".so.") {
+            return false;
+        }
+    }
+    true
+}
+
 fn has_library(dir: &Path, name: &str) -> bool {
     library_file(dir, name).is_some()
 }
@@ -1623,7 +1642,21 @@ impl System {
                         } else {
                             "-Wl,-rpath"
                         };
-                        for dir in library_search_dirs(&flags).filter(|dir| dir.is_absolute()) {
+                        let expanded = toolchain::expanded_link_flags(&flags);
+                        let direct = linker_arguments(&expanded).filter_map(plugin_shared_dir);
+                        for dir in library_search_dirs(&flags)
+                            .chain(direct)
+                            .filter(|dir| dir.is_absolute())
+                        {
+                            // An archive-only plugin has no runtime directory. Avoid
+                            // embedding the disposable build path in its consumers.
+                            if cfg!(target_os = "linux")
+                                && crate::dependency::static_plugin(name)
+                                && crate::dependency::is_plugin_path(dir)
+                                && archive_only(dir)
+                            {
+                                continue;
+                            }
                             all.push(format!("{option},{}", dir.display()));
                         }
                     } else {
@@ -1794,7 +1827,14 @@ impl System {
             cflags.extend(private_includes);
             (cflags, libs)
         } else if self.snapshot.pkg_config {
-            query_pkg_flags(name, pkg_config_command)?
+            let private = crate::dependency::static_plugin(name);
+            query_pkg_flags(name, || {
+                let mut command = pkg_config_command();
+                if private {
+                    command.arg("--static");
+                }
+                command
+            })?
         } else {
             (package.cflags.clone(), package.libs.clone())
         };
@@ -2042,6 +2082,36 @@ pub fn library_search_dirs(flags: &[String]) -> impl Iterator<Item = &Path> {
     linker_arguments(flags).filter_map(|input| match input {
         LinkInput::Search(path) => Some(path),
         _ => None,
+    })
+}
+
+// A .pc file can link a shared object by path without supplying -L.
+// The ELF loader still looks up its SONAME in the runtime search path.
+fn plugin_shared_dir(input: LinkInput<'_>) -> Option<&Path> {
+    let LinkInput::File(file) = input else {
+        return None;
+    };
+    let path = Path::new(file);
+    let name = path.file_name()?.to_str()?;
+    if cfg!(target_os = "linux")
+        && (name.ends_with(".so") || name.contains(".so."))
+        && crate::dependency::is_plugin_path(path)
+    {
+        path.parent()
+    } else {
+        None
+    }
+}
+
+/// Plugin run paths and directly linked shared objects may need relocation.
+#[cfg(target_os = "linux")]
+pub fn links_plugin_runtime(flags: &[String]) -> bool {
+    let flags = toolchain::expanded_link_flags(flags);
+    linker_arguments(&flags).any(|input| match input {
+        LinkInput::RunPath(paths) => {
+            std::env::split_paths(paths).any(|path| crate::dependency::is_plugin_path(&path))
+        }
+        other => plugin_shared_dir(other).is_some(),
     })
 }
 

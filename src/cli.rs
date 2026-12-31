@@ -37,6 +37,7 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
         "jobs" if sub.get_name() != "submit" => sub.defer(|cmd| scope_flags(cmd, "jobs")),
         // The two install commands have different option sets.
         "deps" => sub.defer(|cmd| scope_flags(cmd, "deps")),
+        "cache" => sub.defer(|cmd| scope_flags(cmd, "cache")),
         _ => sub.defer(scope_options),
     });
     scope_flags(cmd, &name)
@@ -59,8 +60,8 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
         let visible = match name {
             "easypp" => matches!(flag, "release" | "jobs" | "verbose" | "environment"),
             "new" | "jobs" => false,
-            _ if group => false,
             "uninstall" | "fmt" | "doc" | "cache" => flag == "env",
+            _ if group => false,
             "info" | "lint" | "export-cmake" | "watch" if flag == "no_provision" => false,
             "clean" if flag == "linkage" => {
                 return arg
@@ -839,7 +840,7 @@ pub struct PackageProvider {
     /// Record MXE recipe names for the selected --target.
     #[arg(long, conflicts_with = "build_missing")]
     mxe: bool,
-    /// Record a library from a Git repository, at its newest release unless --tag or --rev is given.
+    /// Record a Git library. Prefer dotted versions unless --tag or --rev is given.
     #[arg(long, conflicts_with = "build_missing")]
     git: bool,
 }

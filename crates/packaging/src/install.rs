@@ -14,6 +14,8 @@ use std::path::{Component, Path, PathBuf};
 
 #[cfg(any(not(target_os = "linux"), test))]
 mod folder;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux", not(miri))))]
 mod macos;
 #[cfg(not(target_os = "linux"))]
@@ -127,6 +129,8 @@ pub fn run(
         )?;
     }
     let metadata = install_libraries(&built.plan, &mut files)?;
+    #[cfg(target_os = "linux")]
+    let _relocated = linux::prepare(&built.plan, &mut files)?;
     #[cfg(windows)]
     folder::runtime_dlls(&built.plan, &mut files)?;
     #[cfg(target_os = "macos")]
@@ -343,7 +347,6 @@ fn add_file(
 
 // Keep linker search paths local to the installed output that used them.
 // Tests and unrelated targets must not supply fallback SDK directories.
-#[cfg(any(windows, target_os = "macos"))]
 fn for_each_binary(plan: &builder::BuildPlan<'_>, mut add: impl FnMut(PathBuf, &[String])) {
     let project = plan.project();
     for program in &project.bins {

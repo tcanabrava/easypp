@@ -1,28 +1,26 @@
 # The Easypp 1.0 compatibility contract
 
-Easypp is in feature freeze for 1.0. The stable scope starts with packaged
+Easypp is preparing Alpha 1. Feature development remains open.
+The planned stable scope starts with packaged
 x86-64 Linux and the ordinary C and C++ build, test, and install workflows.
 The release guide describes the platform and toolchain coverage.
 
-During the freeze, focus changes on regressions, build correctness,
-diagnostics, documentation and release qualification. Defer new features
-and additional platform support until after 1.0. Recheck affected workflows
-after a fix and run the [release checks](releasing.md#preparing-a-release)
+Recheck affected workflows after each change and run the
+[release checks](releasing.md#preparing-a-release)
 on the final candidate. Record the commit and archive checksum alongside
 the results so a passing rehearsal can be traced to the binary tested.
 
-[Project options](build.md#project-options) are an exception to the freeze, because
-almost every program has choices. The [plan](../CHOICES_PLAN.md) explains the design.
+The [project options plan](../CHOICES_PLAN.md) explains how projects
+declare [build choices](build.md#project-options).
 
-Package lists moved from `[packages]` to `[dependencies]` during the freeze, so that
+Package lists moved from `[packages]` to `[dependencies]` so that
 1.0 has [one table](build.md#dependency-managers) for everything a project needs.
 [`deps add --git`](build.md#git-and-local-source-dependencies) came with it, because
 the other entries of that table already had a command. Easypp rejects the old name
 with instructions. Test records below keep the names
 that they were run with.
 
-Windows MSVC cross-compilation was added during the freeze and is covered
-by the Windows MSVC CI job.
+The Windows MSVC CI job covers Windows MSVC cross-compilation.
 
 ## Project layout
 

@@ -169,11 +169,11 @@ pub fn check(
         }
     }
     let root = project.root.to_string_lossy();
-    let expected = comparable(expected, &root);
+    let expected = comparable(expected, &root, opts);
     let actual = snapshot(project, opts, targets, kind)?;
     // The post-build check compares paths within this checkout.
     let invocation = actual["test_invocation"].clone();
-    let mut actual = comparable(actual, &root);
+    let mut actual = comparable(actual, &root, opts);
     compare(&expected, &actual, "").map_err(|detail| format!("frozen build: {detail}"))?;
     Ok(TestInputs {
         files: actual["test_files"].take(),
@@ -181,25 +181,71 @@ pub fn check(
     })
 }
 
-fn comparable(mut report: Value, fallback_root: &str) -> Value {
+fn comparable(mut report: Value, fallback_root: &str, opts: &Options) -> Value {
     let root = report
         .as_object_mut()
         .and_then(|fields| fields.remove("project_root"))
         .unwrap_or_default();
     let root = root.as_str().unwrap_or(fallback_root);
+    // Keep real paths in reports. Only compare verified plugin installations
+    // by their declaration and executable instead of tempfile's random suffix.
+    let deps = Path::new(root).join(opts.dir()).join("deps");
+    let prefixes: Vec<_> = report
+        .get("build_plugins")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, plugin)| {
+            let prefix = Path::new(plugin["prefix"].as_str()?);
+            if prefix.parent()? != deps.join(name)
+                || !prefix.file_name()?.to_str()?.starts_with("install-")
+            {
+                return None;
+            }
+            Some((prefix.to_str()?.to_owned(), format!("<plugin:{name}>")))
+        })
+        .collect();
+    for (prefix, token) in prefixes {
+        normalize_paths(&mut report, &prefix, &token);
+    }
     if Path::new(root).is_absolute() && root != "/" {
-        normalize_checkout(&mut report, root, &format!("{root}/"));
+        normalize_paths(&mut report, root, "<checkout>");
     }
     report
 }
 
-fn normalize_checkout(value: &mut Value, root: &str, prefix: &str) {
-    let normalize = |child: &mut Value| normalize_checkout(child, root, prefix);
+fn normalize_paths(value: &mut Value, root: &str, replacement: &str) {
+    let prefix = format!("{root}/");
+    let replacement_prefix = format!("{replacement}/");
+    replace_paths(value, root, &prefix, replacement, &replacement_prefix);
+}
+
+fn replace_paths(
+    value: &mut Value,
+    root: &str,
+    prefix: &str,
+    replacement: &str,
+    replacement_prefix: &str,
+) {
+    let normalize =
+        |child: &mut Value| replace_paths(child, root, prefix, replacement, replacement_prefix);
     match value {
         Value::Array(values) => values.iter_mut().for_each(normalize),
         Value::Object(fields) => fields.values_mut().for_each(normalize),
-        Value::String(text) if text == root => *text = "<checkout>".into(),
-        Value::String(text) if text.contains(prefix) => *text = text.replace(prefix, "<checkout>/"),
+        Value::String(text) => {
+            if text.contains(prefix) {
+                *text = text.replace(prefix, replacement_prefix);
+            }
+            // A flag can name the prefix itself, e.g. -L<dir> or
+            // -DRESOURCE_ROOT="<dir>". Keep similarly named paths distinct.
+            let value = text.strip_suffix('"').unwrap_or(text);
+            if let Some(flag) = value.strip_suffix(root)
+                && (matches!(flag, "" | "-I" | "-L" | "-R" | "-isystem" | "-iquote")
+                    || flag.ends_with(['=', ',', ':', '"']))
+            {
+                text.replace_range(flag.len()..value.len(), replacement);
+            }
+        }
         _ => {}
     }
 }
@@ -472,6 +518,10 @@ pub fn snapshot(
     let sources = dependency::sources::records(&project.root)?;
     if !sources.is_empty() {
         report["source_dependencies"] = json!(sources);
+    }
+    let plugins = dependency::plugin_installations();
+    if !plugins.is_empty() {
+        report["build_plugins"] = json!(plugins);
     }
     let paths = toolchain::resolved_search_paths();
     if !paths.is_empty() {

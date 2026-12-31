@@ -42,6 +42,13 @@ pub(super) fn declarations(config: &Configuration) -> Vec<Plugin> {
         .collect()
 }
 
+#[derive(Clone, Serialize)]
+pub struct PluginInstallation {
+    pub prefix: PathBuf,
+    program: PathBuf,
+    sha256: String,
+}
+
 #[derive(Deserialize)]
 struct Response {
     protocol: u32,
@@ -71,6 +78,7 @@ pub(super) fn prepare(
         return Err("build plugins currently require a native build".into());
     }
     let mut prefixes = Vec::new();
+    let mut installations = BTreeMap::new();
     let mut dirs = Vec::new();
     let mut packages: BTreeSet<_> = super::metadata_files()
         .into_iter()
@@ -81,10 +89,13 @@ pub(super) fn prepare(
             .and_then(|s| s.path(&plugin.name))
             .unwrap_or_else(|| root.join(MANAGED_SOURCES).join(&plugin.name));
         let cache = root.join(opts.dir()).join("deps").join(&plugin.name);
-        let prefix = plugin
+        let installation = plugin
             .prepare(opts, &input, &cache, &prefixes, install)
             .map_err(|e| format!("dependencies.{} ({}): {e}", plugin.name, plugin.program))?;
-        for dir in prefix_dirs(&prefix).into_iter().filter(|d| d.is_dir()) {
+        for dir in prefix_dirs(&installation.prefix)
+            .into_iter()
+            .filter(|d| d.is_dir())
+        {
             for file in pc_files(&dir) {
                 if !packages.insert(file.file_name().unwrap().to_owned()) {
                     return Err(format!(
@@ -95,9 +106,12 @@ pub(super) fn prepare(
             }
             dirs.push(dir);
         }
-        prefixes.push(prefix);
+        prefixes.push(installation.prefix.clone());
+        installations.insert(plugin.name, installation);
     }
-    CONFIGURED.write().unwrap().plugin_dirs = dirs;
+    let mut config = CONFIGURED.write().unwrap();
+    config.plugin_dirs = dirs;
+    config.installations = installations;
     Ok(())
 }
 
@@ -109,7 +123,7 @@ impl Plugin {
         cache: &Path,
         prefixes: &[PathBuf],
         install: bool,
-    ) -> io::Result<PathBuf> {
+    ) -> io::Result<PluginInstallation> {
         let executable = process::executable_in_path(&self.program).ok_or_else(|| {
             Error::other(format!(
                 "install {} on PATH to build this library",
@@ -124,11 +138,17 @@ impl Plugin {
             .flat_map(|p| prefix_dirs(p))
             .chain(pkg_config_dirs())
             .collect();
-        let record = self.record(cache, &source_hash, &executable, &paths)?;
+        let sha256 = generated::digest(&executable)?;
+        let record = self.record(cache, &source_hash, &executable, &sha256, &paths)?;
+        let installation = |prefix| PluginInstallation {
+            prefix,
+            program: executable.clone(),
+            sha256,
+        };
         if generated::directory_exists(cache)?
             && let Some(prefix) = cached(&record, cache)?
         {
-            return Ok(prefix);
+            return Ok(installation(prefix));
         }
         if !install {
             let prepare = if opts.shared {
@@ -195,7 +215,7 @@ impl Plugin {
         };
         validate(response, prefix.path())?;
         generated::publish_bytes(&record, &serde_json::to_vec(&installed)?, true)?;
-        Ok(prefix.keep())
+        Ok(installation(prefix.keep()))
     }
 
     fn record(
@@ -203,6 +223,7 @@ impl Plugin {
         cache: &Path,
         source: &str,
         executable: &Path,
+        sha256: &str,
         paths: &[PathBuf],
     ) -> io::Result<PathBuf> {
         let mut hash = Sha256::new();
@@ -219,7 +240,7 @@ impl Plugin {
             toolchain::host_response_files(),
             format!("{:?}", std::env::var_os("PATH")),
         ))?);
-        hash.update(generated::digest(executable)?);
+        hash.update(sha256);
         for file in paths
             .iter()
             .flat_map(|dir| pc_files(dir))

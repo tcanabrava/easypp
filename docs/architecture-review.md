@@ -2,7 +2,7 @@
 
 Baseline on 26 December 2026 at `189fe39` on `review/1.0-interrupts`.
 See the [release review tracker](../REVIEW-PLAN.md), [code map](../CODEMAP.md)
-and [compatibility contract](compatibility.md). Keep the 1.0 freeze in place.
+and [compatibility contract](compatibility.md).
 The [original checklist](#work-in-priority-order) is complete. Resume at
 [phase two](#phase-two-structural-simplification).
 
@@ -19,7 +19,7 @@ remaining checks and deferred work with the phase two baseline.
 The baseline at `13dafe2` has 40,175 production Rust lines, 5,999 embedded test
 lines and 52,769 physical lines under `src/` and `crates/`. Exclude the
 top-level `tests/` directory. Preserve HPC, package generation and platform
-support. During the 1.0 freeze keep changes local and compatible. Record
+support. Keep refactoring changes local and compatible. Record
 larger interface changes for separate review.
 
 Work in order and keep one item active. When asked to continue, read the

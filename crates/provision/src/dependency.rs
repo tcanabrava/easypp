@@ -11,6 +11,7 @@ pub use manifests::vcpkg_program;
 use crate::conan;
 use easypp_core::project_config::{Configuration, Sources};
 use easypp_core::{generated, options::Options, project_config, ui};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
@@ -102,6 +103,8 @@ struct Configured {
     metadata_dirs: Vec<PathBuf>,
     plugins: Vec<plugins::Plugin>,
     plugin_dirs: Vec<PathBuf>,
+    installations: BTreeMap<String, PluginInstallation>,
+    static_plugins: bool,
 }
 
 // One project per process. Watch replaces this between discovery passes,
@@ -118,6 +121,8 @@ static CONFIGURED: RwLock<Configured> = RwLock::new(Configured {
     metadata_dirs: Vec::new(),
     plugins: Vec::new(),
     plugin_dirs: Vec::new(),
+    installations: BTreeMap::new(),
+    static_plugins: false,
 });
 
 fn declared_sources<'a>(root: &'a Path, environment: Option<&str>) -> Result<Sources<'a>, String> {
@@ -256,6 +261,8 @@ fn configure_packages(
         metadata_dirs,
         plugins: plugins::declarations(config),
         plugin_dirs: Vec::new(),
+        installations: BTreeMap::new(),
+        static_plugins: !opts.shared,
     };
     Ok(kind)
 }
@@ -349,16 +356,44 @@ pub fn pc_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
     pc_paths(dir).filter(|path| path.is_file())
 }
 
-pub fn provider(package: &str) -> Option<&'static str> {
+pub use plugins::PluginInstallation;
+
+/// Plugin identity and verified prefix as selected during preparation.
+pub fn plugin_installations() -> BTreeMap<String, PluginInstallation> {
+    CONFIGURED.read().unwrap().installations.clone()
+}
+
+pub fn is_plugin_path(path: &Path) -> bool {
+    CONFIGURED
+        .read()
+        .unwrap()
+        .installations
+        .values()
+        .any(|plugin| path.starts_with(&plugin.prefix))
+}
+
+pub fn static_plugin(package: &str) -> bool {
     let config = CONFIGURED.read().unwrap();
+    config.static_plugins && plugin_package(&config, package)
+}
+
+fn plugin_package(config: &Configured, package: &str) -> bool {
+    if config.plugin_dirs.is_empty() {
+        return false;
+    }
     let file = format!("{package}.pc");
-    if config
+    config
         .plugin_dirs
         .iter()
         .any(|dir| dir.join(&file).is_file())
-    {
+}
+
+pub fn provider(package: &str) -> Option<&'static str> {
+    let config = CONFIGURED.read().unwrap();
+    if plugin_package(&config, package) {
         return Some("build plugin");
     }
+    let file = format!("{package}.pc");
     config
         .metadata_dirs
         .iter()

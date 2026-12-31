@@ -1204,7 +1204,9 @@ easypp cache clean    # remove it
 The records are in `~/.cache/easypp/toolchains`, or `~/Library/Caches/easypp/toolchains`
 on macOS. `XDG_CACHE_HOME` replaces the user cache directory. Set `EASYPP_CACHE_DIR` to an
 absolute path to store them in its `toolchains` folder instead, for example when
-your home directory has a small quota.
+your home directory has a small quota. Both commands accept `--env FILE`.
+Cleanup applies to the whole selected cache. It rejects symlinked cache
+directories and leaves recent temporary files alone while writers finish.
 
 Each combination of compilers and search paths has its own record, usually a few
 hundred KiB. Easypp keeps the 64 most recently used and removes the others when it
@@ -1403,10 +1405,12 @@ easypp deps add --git gitlab.com/correaa/boost-multi
 easypp deps add --git gitlab.com/correaa/boost-multi --tag v0.91.0
 ```
 
-* Without `--tag` or `--rev`, easypp picks the tag with the highest version. It
-  reads tags such as `1.2.3`, `v1.2.3`, `release-1.2.3` and `boost-multi-1.2.3`,
-  and skips release candidates and other names. If no tag fits, it lists some
-  and asks you to choose.
+* Without `--tag` or `--rev`, easypp picks the highest dotted version among
+  tags such as `1.2.3`, `v1.2.3`, `release-1.2.3` and `boost-multi-1.2.3`.
+  It considers single numbers only when there are no dotted versions, since
+  they can be dates or moving tags. With both `v2` and `v1.2.3`, use
+  `--tag v2` to select `v2`. Easypp skips release candidates and other
+  names. If no tag fits, it lists some and asks you to choose.
 * It records the tag and its commit, so a moved tag cannot change your build.
 * The library gets the name of the repository, or the one in `--name`.
   Use `--name` if a library in `src/libs` or `src/thirdparty` already has that name.
@@ -1537,6 +1541,8 @@ native compile rules and option macros out of the application.
   source link checks apply. Easypp skips native compilation of these sources.
 * Plugins run after package installation and in dependency order. Native
   builds discover the installed libraries through their `.pc` files.
+  For static plugin builds Easypp uses `pkg-config --static` to include
+  `Libs.private` and `Requires.private`.
   Cross targets are unsupported. `export-cmake` consumes the prepared
   metadata. Keep the installation available and re-export after it changes.
 * Easypp checks the source digest, plugin path and contents, options,
@@ -1546,6 +1552,12 @@ native compile rules and option macros out of the application.
   current installation and the executable on `PATH` to verify its identity.
   Run `easypp clean` to discard old prefixes or rebuild after changing a
   tool or runtime used internally by the plugin.
+* Frozen reports record the plugin executable and its digest. After cleaning,
+  prepare the same dependencies again before using `--frozen`. The new private
+  installation directory can have a different random suffix, including
+  when a compiler definition names that directory. Changes to the plugin
+  executable or the definition still invalidate the report. Regenerate
+  older plugin reports that lack the executable identity.
 
 See [writing a build plugin](build-plugins.md) for the versioned protocol.
 
@@ -1841,6 +1853,13 @@ the build tree. You can run `easypp clean` after installing outside `build/`.
 Linux and macOS programs find project libraries in `../lib` relative to the
 executable. On Linux, external SDK libraries must still be available on the
 destination machine.
+
+On Linux, installing or packaging a program that links plugin-built shared
+libraries requires `patchelf`. Easypp follows the program's recorded library
+dependencies through the plugin directories, copies the required libraries
+under their runtime names into `lib/` and adjusts the installed copies to use
+relative paths. Keep the whole folder together when moving it. Libraries
+loaded dynamically by name may require separate setup.
 
 On macOS, Easypp follows the dylib references in each program and library.
 It copies non-system dylibs it can locate into `lib/`, including dependencies

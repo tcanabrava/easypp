@@ -338,3 +338,189 @@ fn invalid_plugin_metadata_cannot_publish_the_source() {
     failure(&p, &["deps", "install"], "unsupported plugin output");
     assert!(!p.exists("src/thirdparty/.easypp/example"));
 }
+
+#[test]
+fn static_plugin_links_private_libraries_and_survives_clean_frozen_rebuild() {
+    if !have("cmake") || !have("python3") || !have("pkg-config") {
+        return;
+    }
+    let p = plugin_with_private_library();
+    assert_ok(&p, &["test", "--release", "--report"]);
+    fs::copy(
+        p.dir.join("build/release/test-build-report.json"),
+        p.dir.join("expected.json"),
+    )
+    .unwrap();
+    p.ok(&["clean"]);
+    assert_ok(&p, &["deps", "install", "--release"]);
+    let frozen = ["test", "--release", "--frozen", "expected.json"];
+    assert_ok(&p, &frozen);
+
+    let mut changed = read_json(p.dir.join("expected.json"));
+    let flags = changed["tests"][0]["compile_flags"].as_array_mut().unwrap();
+    let definition = flags
+        .iter_mut()
+        .find(|flag| {
+            flag.as_str()
+                .is_some_and(|s| s.starts_with("-DANSWER_ROOT="))
+        })
+        .unwrap();
+    *definition = format!("{}-other", definition.as_str().unwrap()).into();
+    p.write("changed.json", &changed.to_string());
+    failure(
+        &p,
+        &["test", "--release", "--frozen", "changed.json"],
+        "tests[0].compile_flags",
+    );
+
+    // An archive-only plugin has no runtime paths to relocate.
+    p.write("tools/patchelf", "#!/bin/sh\nexit 91\n");
+    fs::set_permissions(
+        p.dir.join("tools/patchelf"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    assert_ok(
+        &p,
+        &[
+            "install",
+            "--release",
+            "--prefix",
+            p.dir.join("prefix").to_str().unwrap(),
+        ],
+    );
+
+    // Reprovisioning with a different executable must still invalidate the report.
+    plugin(
+        &p,
+        "cmake",
+        &format!(
+            "{}\n# changed\n",
+            include_str!("../../../plugins/easypp-build-cmake")
+        ),
+    );
+    assert_ok(&p, &["deps", "install", "--release"]);
+    failure(&p, &frozen, "build_plugins.answer.sha256 differs");
+}
+
+fn plugin_with_private_library() -> Project {
+    let p = Project::temporary("cmake-private");
+    plugin(
+        &p,
+        "cmake",
+        include_str!("../../../plugins/easypp-build-cmake"),
+    );
+    let program = "#include <answer.h>\nint main(void) { return answer() != 42; }\n";
+    p.write("src/bin/demo.c", program)
+        .write("src/tests/check.c", program)
+        .write(
+            "easypp.conf",
+            "[dependencies]\nanswer = { path = '../vendor', build = 'cmake' }\n",
+        )
+        .write("../vendor/answer.h", "int answer(void);\n")
+        .write(
+            "../vendor/answer.c",
+            "int helper(void); int answer(void){return helper();}\n",
+        )
+        .write("../vendor/helper.c", "int helper(void){return 42;}\n")
+        .write(
+            "../vendor/CMakeLists.txt",
+            r#"cmake_minimum_required(VERSION 3.16)
+project(answer C)
+add_library(answer answer.c)
+add_library(answer_helper helper.c)
+target_link_libraries(answer PRIVATE answer_helper)
+set_target_properties(answer answer_helper PROPERTIES VERSION 1.2.3 SOVERSION 1)
+install(TARGETS answer DESTINATION lib)
+if(PRIVATE_DIRECTORY)
+    set_target_properties(answer PROPERTIES INSTALL_RPATH "$ORIGIN/private")
+    install(TARGETS answer_helper DESTINATION lib/private)
+else()
+    install(TARGETS answer_helper DESTINATION lib)
+endif()
+install(FILES answer.h DESTINATION include)
+configure_file(answer.pc.in answer.pc @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/answer.pc" DESTINATION lib/pkgconfig)
+"#,
+        )
+        .write(
+            "../vendor/answer.pc.in",
+            r#"prefix=${pcfiledir}/../..
+Name: answer
+Description: fixture
+Version: 1
+Cflags: -I${prefix}/include -DANSWER_ROOT=@CMAKE_INSTALL_PREFIX@
+Libs: -L${prefix}/lib -lanswer
+Libs.private: -lanswer_helper
+"#,
+        );
+    p
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_plugin_install_moves_with_its_versioned_and_indirect_libraries() {
+    if !have("cmake") || !have("python3") || !have("pkg-config") || !have("patchelf") {
+        return;
+    }
+    for (private, direct) in [(false, false), (true, false), (true, true)] {
+        let p = plugin_with_private_library();
+        if private {
+            p.write("easypp.conf", "[dependencies.answer]\npath='../vendor'\nbuild='cmake'\nbuild_options={PRIVATE_DIRECTORY=true}\n");
+        }
+        if direct {
+            let pc = "../vendor/answer.pc.in";
+            let template = fs::read_to_string(p.dir.join(pc)).unwrap();
+            p.write(
+                pc,
+                &template.replace("-L${prefix}/lib -lanswer", "${prefix}/lib/libanswer.so"),
+            );
+        }
+        verify_moved_install(&p);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn verify_moved_install(p: &Project) {
+    let prefix = p.dir.join("installed");
+    let moved = p.dir.join("moved");
+    assert_ok(
+        p,
+        &[
+            "install",
+            "--release",
+            "--linkage",
+            "shared",
+            "--prefix",
+            prefix.to_str().unwrap(),
+        ],
+    );
+    let rpath = |file: &Path| {
+        let out = Command::new("patchelf")
+            .arg("--print-rpath")
+            .arg(file)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let built = p.dir.join("build/shared/release/bin/demo");
+    assert!(rpath(&built).contains("install-"));
+    let out = Command::new(built)
+        .env_remove("LD_LIBRARY_PATH")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(rpath(&prefix.join("bin/demo")).trim(), "$ORIGIN/../lib");
+    assert_eq!(rpath(&prefix.join("lib/libanswer.so.1")).trim(), "$ORIGIN");
+    assert!(prefix.join("lib/libanswer_helper.so.1").is_file());
+    p.ok(&["clean"]);
+    fs::rename(&prefix, &moved).unwrap();
+    let out = Command::new(moved.join("bin/demo"))
+        .env_remove("LD_LIBRARY_PATH")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    p.ok(&["uninstall", "--prefix", moved.to_str().unwrap()]);
+    assert!(!moved.join("lib/libanswer_helper.so.1").exists());
+}

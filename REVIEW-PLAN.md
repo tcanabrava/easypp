@@ -54,7 +54,7 @@ for stable behavior. Track architecture findings and measurements in the
   counts and deferred work.
 - [ ] Compare the beginner and library author instructions with CLI help
   and error recovery. Review stable and experimental promises before
-  lifting the freeze.
+  publishing Alpha 1.
 - [ ] When access returns, repeat discovery, replay, array reuse and the INQ
   consumer on Iris and Aion. Check per-rank modulefile reads on shared storage
   and run the CUDA example on a GPU allocation.
@@ -610,5 +610,4 @@ artifact in the [candidate record](docs/1.0-plan.md#candidate-record).
 
 - Keep macOS and Windows experimental. Repeat discovery, build and Slurm launch
   on Iris and Aion before claiming stable HPC support.
-- Revisit unrelated global flags after the CLI freeze. Defer
-  installers and new platform support.
+- Revisit unrelated global flags when reviewing the CLI for 1.0.
