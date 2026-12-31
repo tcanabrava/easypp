@@ -1,0 +1,13 @@
+Source: easypp
+Section: devel
+Priority: optional
+Maintainer: Tomaz Canabrava <tcanabrava@kde.org>
+Build-Depends: debhelper-compat (= 13), cargo, rustc (>= 1.95)
+Rules-Requires-Root: no
+Homepage: https://github.com/tcanabrava/easypp
+
+Package: easypp
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, g++, pkg-config
+Description: build small C and C++ projects from their folder layout
+ Build, run and test small C and C++ projects without writing a build file.

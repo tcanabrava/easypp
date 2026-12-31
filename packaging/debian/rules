@@ -1,0 +1,22 @@
+#!/usr/bin/make -f
+
+include /usr/share/dpkg/pkg-info.mk
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build --locked --release --bin easypp --target-dir debian/build
+
+override_dh_auto_test:
+	test "$$(debian/build/release/easypp --version)" = "easypp $(DEB_VERSION_UPSTREAM)"
+
+override_dh_auto_install:
+	install -Dm755 debian/build/release/easypp debian/easypp/usr/bin/easypp
+	install -Dm644 LICENSE debian/easypp/usr/share/doc/easypp/copyright
+	install -d debian/easypp/usr/share/bash-completion/completions \
+	           debian/easypp/usr/share/fish/vendor_completions.d \
+	           debian/easypp/usr/share/zsh/vendor-completions
+	debian/build/release/easypp completions bash > debian/easypp/usr/share/bash-completion/completions/easypp
+	debian/build/release/easypp completions fish > debian/easypp/usr/share/fish/vendor_completions.d/easypp.fish
+	debian/build/release/easypp completions zsh > debian/easypp/usr/share/zsh/vendor-completions/_easypp

@@ -30,6 +30,9 @@ With `~/.local/bin` on your `PATH`, run `easypp --version` and follow the
 [getting-started guide](getting-started.md). Each archive contains the
 binary and `LICENSE`.
 
+For Homebrew, Arch Linux, Debian and RPM builds, see the
+[package recipes](../packaging/README.md).
+
 ## Preparing a release
 
 The binary and CI share the example catalog revision in
