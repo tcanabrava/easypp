@@ -20,6 +20,7 @@ use easypp_deps::{
     codegen, dependency, gettext, glib, grammar, gsettings, qt, soap, system::SysDep,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
@@ -1147,8 +1148,8 @@ fn emit_command(w: &mut String, step: &codegen::Step) {
     let outputs = cmake_arguments(step.outputs().map(|p| p.to_string_lossy()));
     let dir = step.output.parent().unwrap().display();
     let output = step.output.display();
-    let command = cmake_arguments(&step.cmd);
-    let mut dependencies = vec![step.cmd[0].clone()];
+    let command = cmake_arguments(step.cmd.iter().map(codegen::arg));
+    let mut dependencies = vec![codegen::arg(&step.cmd[0])];
     dependencies.extend(step.inputs.iter().map(codegen::arg));
     let _ = writeln!(
         w,
@@ -1333,8 +1334,8 @@ fn grammar_sources(
             let _ = writeln!(
                 w,
                 "add_custom_target({bison_prefix}{target}.{index}\n  COMMAND \"${{CMAKE_COMMAND}}\" \"-Dparser_dir={output_dir}\" \"-Dgrammar={input_path}\" \"-Dbison={}\" \"-Darguments={}\" -P \"${{PROJECT_SOURCE_DIR}}/{BISON_OUTPUTS}\"\n  BYPRODUCTS {}\n  COMMENT \"Checking Bison outputs for {input_path}\"\n  VERBATIM)",
-                step.cmd[0],
-                step.cmd[1..].join(";"),
+                step.cmd[0].display(),
+                step.cmd[1..].join(OsStr::new(";")).display(),
                 list(outputs()),
             );
             let _ = writeln!(

@@ -782,7 +782,10 @@ print(json.dumps([
 "#,
     );
     let error = project.fails(&["build", "--release"]);
-    assert!(error.contains("cycle among jobs: first, second"), "{error}");
+    assert!(
+        error.contains("cycle among jobs: easypp/generate.py (first), easypp/generate.py (second)"),
+        "{error}"
+    );
     assert!(!error.contains("Generating"), "{error}");
 }
 

@@ -4,13 +4,14 @@ use super::compile::{
     CompileClass, CompileMode, CompileUnit, base_includes, compile_class_flags, compile_command,
     compile_units, source_flags,
 };
-use super::jobs::{Job, auxiliary_outputs, run_jobs};
+use super::jobs::{Job, JobRunner, auxiliary_outputs};
 use super::{object_path, path_str};
 use crate::project::{BuildInputs, Kind, Project, Target};
 use easypp_core::{
     generated,
     layout::{BUILD_DIR, ExecutableSelection},
     options::Options,
+    parallel::TaskGraph,
     source::Lang,
     toolchain,
 };
@@ -19,7 +20,7 @@ use easypp_deps::{
     grammar, qt,
 };
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -198,8 +199,11 @@ fn component<'a>(
         }
         if moc {
             let options: Vec<_> = project.compile_options(&step.input).cloned().collect();
-            step.cmd
-                .extend(qt::moc_flags(&toolchain::expanded_compile_flags(&options)));
+            step.cmd.extend(
+                qt::moc_flags(&toolchain::expanded_compile_flags(&options))
+                    .into_iter()
+                    .map(Into::into),
+            );
         }
         inputs.insert(step.output.clone(), step.input.clone());
     }
@@ -496,24 +500,26 @@ pub(super) fn run_codegen(
     opts: &Options,
 ) -> Result<usize, String> {
     let share = super::generated_share(opts);
-    let mut project_steps: Vec<_> = project
-        .gettext
-        .iter()
-        .map(|catalog| catalog.step(&share, &project.tools))
-        .chain(
-            project
-                .gsettings
-                .iter()
-                .map(|schemas| schemas.step(&share, &project.tools)),
-        )
-        .collect();
-    if plans.iter().any(|component| component.plan.uses(Tool::Moc)) {
-        project_steps.push(moc_predefines(opts));
+    let mut shared = codegen::Plan::default();
+    for catalog in &project.gettext {
+        shared.push(catalog.step(&share, &project.tools));
     }
-    let steps = project_steps
-        .iter()
-        .chain(plans.iter().flat_map(|component| &component.plan.steps));
-    let files = plans.iter().flat_map(|component| &component.plan.files);
+    if let Some(schemas) = &project.gsettings {
+        shared.push(schemas.step(&share, &project.tools));
+    }
+    if plans.iter().any(|component| component.plan.uses(Tool::Moc)) {
+        shared.push(moc_predefines(opts));
+    }
+    let plans: Vec<_> = std::iter::once(&shared)
+        .chain(plans.iter().map(|component| &component.plan))
+        .collect();
+    Ok(project.generated.jobs_run + run_plans(&plans, opts)?)
+}
+
+/// Write the files and run the stale steps of built-in and project generators.
+pub(super) fn run_plans(plans: &[&codegen::Plan], opts: &Options) -> Result<usize, String> {
+    let steps = plans.iter().flat_map(|plan| &plan.steps);
+    let files = plans.iter().flat_map(|plan| &plan.files);
     // A component may use several generators in parallel. Check every
     // declared output, including side files, before publishing any of them.
     let mut writers = HashMap::new();
@@ -531,21 +537,101 @@ pub(super) fn run_codegen(
             ));
         }
     }
+    // Find cycles before writing anything.
+    let stages = Stage::ALL
+        .iter()
+        .map(|stage| order_stage(steps.clone().filter(move |step| step.stage == *stage)))
+        .collect::<Result<Vec<_>, _>>()?;
     for file in files {
         generated::write_if_changed(&file.path, &file.contents)
             .map_err(|e| format!("cannot write generated input {}: {e}", file.path.display()))?;
     }
-    let mut executed = project.generated.jobs_run;
-    for stage in Stage::ALL {
-        let mut freshness = super::Freshness::default();
-        let jobs = steps
-            .clone()
-            .filter(|step| step.stage == stage)
-            .filter_map(|step| generation_job(opts, step, &mut freshness))
-            .collect();
-        executed += run_jobs(jobs, opts, None)?;
+    let mut executed = 0;
+    for stage in stages {
+        executed += run_stage(&stage, opts)?;
     }
     Ok(executed)
+}
+
+/// The steps of one stage, each with the earlier steps whose outputs it reads.
+type StageSteps<'a> = Vec<(&'a CodegenStep, Vec<usize>)>;
+
+fn order_stage<'a>(
+    steps: impl Iterator<Item = &'a CodegenStep> + Clone,
+) -> Result<StageSteps<'a>, String> {
+    let producers: HashMap<_, _> = steps
+        .clone()
+        .enumerate()
+        .flat_map(|(index, step)| step.outputs().map(move |path| (path, index)))
+        .collect();
+    let ordered: Vec<_> = steps
+        .enumerate()
+        .map(|(index, step)| {
+            let earlier: BTreeSet<_> = step
+                .inputs
+                .iter()
+                .filter_map(|path| producers.get(path).copied())
+                .filter(|&producer| producer != index)
+                .collect();
+            (step, Vec::from_iter(earlier))
+        })
+        .collect();
+    let graph = TaskGraph::new(ordered.clone());
+    let blocked = graph.blocked();
+    if blocked.is_empty() {
+        return Ok(ordered);
+    }
+    let names: Vec<_> = blocked
+        .into_iter()
+        .map(|index| step_label(graph.tasks()[index]))
+        .collect();
+    Err(format!(
+        "code generation has a cycle among jobs: {}",
+        names.join(", ")
+    ))
+}
+
+fn run_stage(steps: &StageSteps, opts: &Options) -> Result<usize, String> {
+    enum Task<'a> {
+        Run(Job),
+        /// Check whether it is stale once its inputs have been generated.
+        Check(&'a CodegenStep),
+    }
+    let mut freshness = super::Freshness::default();
+    let mut positions = HashMap::new();
+    let mut tasks = Vec::new();
+    for (index, (step, earlier)) in steps.iter().enumerate() {
+        let task = if earlier.is_empty() {
+            let Some(job) = generation_job(opts, step, &mut freshness) else {
+                continue;
+            };
+            Task::Run(job)
+        } else {
+            Task::Check(step)
+        };
+        positions.insert(index, tasks.len());
+        tasks.push((task, earlier));
+    }
+    let tasks = tasks
+        .into_iter()
+        .map(|(task, earlier)| {
+            let earlier = earlier.iter().filter_map(|index| positions.get(index));
+            (task, earlier.copied().collect())
+        })
+        .collect();
+    let runner = JobRunner::new(opts, None);
+    TaskGraph::new(tasks).run(opts.jobs, |task| {
+        let job = match task {
+            Task::Run(job) => Some(job),
+            Task::Check(step) => generation_job(opts, step, &mut super::Freshness::default()),
+        };
+        job.is_none_or(|job| runner.run(job))
+    });
+    runner.finish()
+}
+
+fn step_label(step: &CodegenStep) -> String {
+    format!("{} {}", step.label, step.input.display())
 }
 
 /// Read the previous depfile when planning, and the newly written one when
@@ -594,12 +680,43 @@ fn generation_job(
     }
     Some(Job {
         verb: "Generating",
-        label: format!("{} {}", s.label, s.input.display()),
+        label: step_label(s),
         output: s.output.clone(),
         additional_outputs: s.additional_outputs.clone(),
-        cmd: s.cmd.iter().map(Into::into).collect(),
+        cmd: s.cmd.clone(),
         stdout: s.stdout,
         track_auxiliary: s.track_auxiliary,
         inputs: Some(inputs),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(name: &str, reads: &str, writes: &str) -> CodegenStep {
+        CodegenStep::command("copy", "cp", name, writes).dependencies([reads.into()])
+    }
+
+    #[test]
+    fn steps_wait_for_the_outputs_they_read() {
+        let steps = [
+            step("late", "gen/a.h", "gen/b.h"),
+            step("early", "a.txt", "gen/a.txt").also_writes("gen/a.h"),
+            // Rewriting its own input does not make a step wait for itself.
+            step("alone", "gen/c.h", "gen/c.h"),
+        ];
+        let earlier: Vec<_> = order_stage(steps.iter())
+            .unwrap()
+            .into_iter()
+            .map(|(_, earlier)| earlier)
+            .collect();
+        assert_eq!(earlier, [vec![1], vec![], vec![]]);
+
+        let cycle = [step("one", "b", "a"), step("two", "a", "b")];
+        assert_eq!(
+            order_stage(cycle.iter()).unwrap_err(),
+            "code generation has a cycle among jobs: copy one, copy two"
+        );
+    }
 }

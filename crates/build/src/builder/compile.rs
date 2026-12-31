@@ -171,7 +171,7 @@ pub(super) fn compile_units<'a>(
         let jobs = units
             .filter_map(|unit| source_job(project, opts, unit, None, &mut freshness))
             .collect();
-        return run_jobs(jobs, opts, Some(project));
+        return run_jobs(jobs, opts, project);
     }
     let compiler = module_compiler_stamp(opts)?;
     // Editor tools need every imported header, but only module providers need objects.

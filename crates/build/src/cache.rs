@@ -18,7 +18,7 @@
 
 use easypp_core::{cond::Known, cross, generated, source::Lang, toolchain};
 use easypp_deps::system::{Answers, Snapshot, System};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::future::Future;
@@ -650,6 +650,17 @@ impl Cache {
             Ok(())
         })
         .map_err(db_err)
+    }
+
+    /// Something else that is worth keeping, checked by the caller.
+    pub(crate) fn record<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+        generated::decode_cache(key, &self.meta(key).ok()??)
+    }
+
+    pub(crate) fn save_record(&self, key: &str, value: &impl Serialize) -> Result<(), String> {
+        let json = generated::encode_cache(key, value).map_err(|e| e.to_string())?;
+        block_on(self.conn.execute(SAVE_META, [key, &json])).map_err(db_err)?;
+        Ok(())
     }
 
     pub fn cuda_architecture(&self) -> Result<Option<String>, String> {

@@ -69,7 +69,9 @@ flowchart TD
    and native build can share the [host snapshot](crates/deps/src/system/discovery.rs).
    [`project::load_selected`](crates/build/src/project.rs) handles
    [project generators](crates/build/src/builder/generator_hook.rs) before
-   opening the optional discovery cache and calling `discover`. This turns
+   opening the optional discovery cache and calling `discover`. Their jobs
+   become the same steps as those of the built-in generators, and the plan of
+   the script is saved in the discovery database. Discovery turns
    `src/libs`, `src/bin`, `src/tests`, and
    `src/thirdparty` into a `Project`, classifies includes as project or
    system dependencies, and computes library order.

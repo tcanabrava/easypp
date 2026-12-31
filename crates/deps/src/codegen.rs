@@ -15,7 +15,7 @@ pub(crate) use tools::find_tool;
 pub use tools::{Need, Tool, Tools};
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// When a step runs. Every step of a stage may run in parallel, after all
@@ -93,7 +93,7 @@ pub struct Step {
     /// The input named in progress output.
     pub input: PathBuf,
     pub output: PathBuf,
-    pub cmd: Vec<String>,
+    pub cmd: Vec<OsString>,
     /// Publish standard output instead of having the command write the file.
     pub stdout: bool,
     /// Track extra files emitted beside the primary output in a private directory.
@@ -159,7 +159,7 @@ impl Step {
             inputs: vec![input.clone()],
             input,
             output: output.into(),
-            cmd: vec![arg(program)],
+            cmd: vec![program.as_ref().to_owned()],
             stdout: false,
             track_auxiliary: false,
             additional_outputs: Vec::new(),
@@ -189,7 +189,7 @@ impl Step {
     }
 
     pub fn arg(mut self, value: impl AsRef<OsStr>) -> Self {
-        self.cmd.push(arg(value));
+        self.cmd.push(value.as_ref().to_owned());
         self
     }
 
@@ -198,19 +198,20 @@ impl Step {
         I: IntoIterator,
         I::Item: AsRef<OsStr>,
     {
-        self.cmd.extend(values.into_iter().map(arg));
+        self.cmd
+            .extend(values.into_iter().map(|value| value.as_ref().to_owned()));
         self
     }
 
     /// Pass the input as the next argument.
     pub fn arg_input(mut self) -> Self {
-        self.cmd.push(arg(&self.input));
+        self.cmd.push(self.input.clone().into());
         self
     }
 
     /// Pass the output after `option`.
     pub fn arg_output(mut self, option: &str) -> Self {
-        self.cmd.extend([option.to_owned(), arg(&self.output)]);
+        self.cmd.extend([option.into(), self.output.clone().into()]);
         self
     }
 
