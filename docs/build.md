@@ -1422,10 +1422,12 @@ The rules for each entry are:
   as ordinary files. Absolute, missing, circular and out-of-tree links
   are rejected, as are directory copies containing other directory copies.
 
-Easypp builds these libraries using the usual `src/thirdparty` layout.
-It does not run upstream CMake or resolve nested `FetchContent` declarations.
-`easypp export-cmake` defines them in `cmake/thirdparty/<name>/CMakeLists.txt`
-and leaves the verified copies unchanged.
+By default Easypp builds these libraries using the usual `src/thirdparty`
+layout. It does not run upstream CMake or resolve nested `FetchContent`
+declarations. To run an upstream build explicitly, see
+[build plugins](#build-plugins).
+For the default layout, `easypp export-cmake` defines the libraries in
+`cmake/thirdparty/<name>/CMakeLists.txt` and leaves the verified copies unchanged.
 Only use sources you trust.
 
 For example, Boost.Multi includes a compatibility link from `include/multi`
@@ -1463,6 +1465,68 @@ recovery journal untouched.
 Build reports record each declaration, the resolved Git commit when applicable,
 and a SHA-256 digest of the copied tree. Batch submissions snapshot these
 copies so workers can build without access to the original checkouts.
+
+### Build plugins
+
+If a Git or local dependency needs its own build system, set `build` in
+the project's `easypp.conf`. Easypp looks up `easypp-build-<name>` on
+`PATH`. For example, a company can install `easypp-build-internal` and
+select it with `build = "internal"`. No change to Easypp is required.
+
+The [reference CMake plugin](../plugins/easypp-build-cmake) requires
+Python 3, CMake and a project that installs pkg-config metadata. From an
+Easypp checkout, install it in a directory on your `PATH` with the following command.
+
+```sh
+install -Dm755 plugins/easypp-build-cmake "$HOME/.local/bin/easypp-build-cmake"
+```
+
+In your application, declare the source as usual and select the plugin.
+
+```toml
+[dependencies.solver]
+path = "../solver"
+build = "cmake"
+
+[dependencies.solver.build_options]
+SOLVER_BUILD_TESTS = false
+```
+
+Run `easypp build` to prepare the dependency for the selected profile
+and linkage. For example, use `easypp build --release --linkage shared`
+before a shared Release build with `--no-provision`. For the default
+static linkage, `easypp deps install` also prepares the dependency.
+
+The CMake plugin passes each option as a CMake cache definition. It
+accepts strings, numbers and booleans. Easypp passes the options to
+other plugins unchanged. Use `build_options` for plugin settings.
+The `with` field is for libraries built directly by Easypp. When a plugin
+builds the library, Easypp still follows its dependencies but leaves its
+native compile rules and option macros out of the application.
+
+* Only the root project can select plugins. A dependency can reference
+  a library for which the project selected a plugin. It cannot itself
+  declare `build`. Easypp never guesses, downloads or substitutes a plugin.
+* **Trust the project, plugin and upstream sources before building.**
+  Plugins and upstream scripts run with your permissions and can access
+  files and the network. The private directories are not a sandbox.
+* By default plugin inputs include all top-level files and directories,
+  including hidden ones, except Git metadata, the source record and nested
+  Easypp dependency caches. Use `files` to restrict the copy. The usual
+  source link checks apply. Easypp skips native compilation of these sources.
+* Plugins run after package installation and in dependency order. Native
+  builds discover the installed libraries through their `.pc` files.
+  Cross targets are unsupported. `export-cmake` consumes the prepared
+  metadata. Keep the installation available and re-export after it changes.
+* Easypp checks the source digest, plugin path and contents, options,
+  compiler identities, toolchain environment and prepared package metadata.
+  It also checks the installed files before reuse. `--no-provision`,
+  `--frozen` and inspection commands never run the plugin. They need a
+  current installation and the executable on `PATH` to verify its identity.
+  Run `easypp clean` to discard old prefixes or rebuild after changing a
+  tool or runtime used internally by the plugin.
+
+See [writing a build plugin](build-plugins.md) for the versioned protocol.
 
 ### Transitive source dependencies
 

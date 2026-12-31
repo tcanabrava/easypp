@@ -1,0 +1,340 @@
+use super::*;
+use std::os::unix::fs::PermissionsExt;
+
+fn plugin(p: &Project, name: &str, body: &str) {
+    let path = format!("tools/easypp-build-{name}");
+    p.write(&path, body);
+    fs::set_permissions(p.dir.join(path), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn failure(p: &Project, args: &[&str], expected: &str) {
+    let out = invoke(p, args);
+    assert!(
+        !out.status.success() && text(&out).contains(expected),
+        "expected {expected}: {}",
+        text(&out)
+    );
+}
+
+#[test]
+fn cmake_builds_a_git_library_before_publishing_its_pin() {
+    if !have("cmake") || !have("python3") || !have("pkg-config") || !have("git") {
+        return;
+    }
+    let p = Project::temporary("cmake-plugin");
+    plugin(
+        &p,
+        "cmake",
+        include_str!("../../../plugins/easypp-build-cmake"),
+    );
+    let repo = p.dir.join("../repo");
+    p.write(
+        "../repo/CMakeLists.txt",
+        r#"cmake_minimum_required(VERSION 3.16)
+project(twice C)
+configure_file(cmake/config.h.in config.h)
+configure_file(cmake/twice.pc.in twice.pc @ONLY)
+add_library(twice impl/twice.c)
+set_target_properties(twice PROPERTIES VERSION 1.0 SOVERSION 1)
+target_include_directories(twice PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+install(TARGETS twice DESTINATION lib)
+install(FILES api/twice.h DESTINATION include)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/twice.pc" DESTINATION lib/pkgconfig)
+"#,
+    )
+    .write("../repo/api/twice.h", "int twice(int x);\n")
+    .write(
+        "../repo/impl/twice.c",
+        "#include \"config.h\"\nint twice(int x) { return x * FACTOR; }\n",
+    )
+    .write(
+        "../repo/src/unused.c",
+        "#error must not compile vendored sources\n",
+    )
+    .write("../repo/cmake/config.h.in", "#define FACTOR @MULTIPLIER@\n")
+    .write(
+        "../repo/cmake/twice.pc.in",
+        r#"prefix=@CMAKE_INSTALL_PREFIX@
+Name: twice
+Version: 1
+Description: Test library
+Cflags: -I${prefix}/include
+Libs: -L${prefix}/lib -ltwice
+"#,
+    )
+    .write(
+        "src/tests/check.c",
+        "#include <twice.h>\nint main(void) { return twice(21) != 42; }\n",
+    );
+    let git = |args: &[&str]| git_in(&repo, args);
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "good"]);
+    git(&["tag", "v1"]);
+    let manifest = "[dependencies.twice]\ngit='../repo'\ntag='v1'\nbuild='cmake'\n[dependencies.twice.build_options]\nMULTIPLIER=2\n";
+    p.write("easypp.conf", manifest);
+    let staged = command(&p, &["deps", "install", "--release"])
+        .env("DESTDIR", p.dir.join("application-stage"))
+        .output()
+        .unwrap();
+    assert!(staged.status.success(), "{}", text(&staged));
+    assert!(!p.exists("application-stage"));
+    assert_ok(&p, &["test", "--release", "--no-provision"]);
+    failure(
+        &p,
+        &["test", "--linkage", "shared", "--release", "--no-provision"],
+        "easypp build --linkage shared --release",
+    );
+    assert_ok(
+        &p,
+        &["test", "--linkage", "shared", "--release", "--report"],
+    );
+    assert_ok(
+        &p,
+        &[
+            "test",
+            "--linkage",
+            "shared",
+            "--release",
+            "--frozen",
+            "build/shared/release/test-build-report.json",
+        ],
+    );
+    // Losing the real file leaves dangling links installed by CMake.
+    let deps = p.dir.join("build/shared/release/deps/twice");
+    let library = fs::read_dir(deps)
+        .unwrap()
+        .map(|e| e.unwrap().path().join("lib/libtwice.so.1.0"))
+        .find(|path| path.is_file())
+        .unwrap();
+    fs::remove_file(library).unwrap();
+    failure(
+        &p,
+        &["test", "--linkage", "shared", "--release", "--no-provision"],
+        "plugin installation missing or stale",
+    );
+    assert_ok(&p, &["test", "--linkage", "shared", "--release"]);
+    assert_ok(&p, &["export-cmake", "--release"]);
+    assert!(!p.exists("cmake/thirdparty/twice/CMakeLists.txt"));
+    for args in [
+        &["-S", ".", "-B", "export", "-DCMAKE_BUILD_TYPE=Release"][..],
+        &["--build", "export"],
+    ] {
+        let output = Command::new("cmake")
+            .args(args)
+            .current_dir(&p.dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+    }
+    p.write(
+        "../repo/CMakeLists.txt",
+        "message(FATAL_ERROR \"broken update\")\n",
+    );
+    git(&["commit", "-qam", "broken"]);
+    git(&["tag", "v2"]);
+    failure(
+        &p,
+        &[
+            "deps",
+            "add",
+            "--git",
+            "../repo",
+            "--name",
+            "twice",
+            "--release",
+        ],
+        "broken update",
+    );
+    assert_eq!(
+        fs::read_to_string(p.dir.join("easypp.conf")).unwrap(),
+        manifest
+    );
+    assert_ok(&p, &["test", "--release", "--no-provision"]);
+}
+
+const CUSTOM: &str = r#"#!/usr/bin/env python3
+from pathlib import Path
+import json, sys
+r = json.load(sys.stdin)
+assert r['protocol'] == 1 and r['jobs'] > 0 and r['cc'] and r['cxx']
+assert Path(r['build']).is_dir()
+source = Path(r['source'])
+(source / 'generated').write_text('private')
+prefix = Path(r['prefix'])
+with open('calls', 'a') as f:
+    print(json.dumps(r), file=f)
+name = r['name']
+if name == 'alpha':
+    assert (Path(r['prefixes'][0]) / 'include/zeta.h').exists()
+inc = prefix / 'include'
+inc.mkdir()
+(inc / (name + '.h')).write_text('#define VALUE ' + (source / 'data/input').read_text())
+pc = prefix / 'share/pkgconfig'
+pc.mkdir(parents=True)
+(pc / (name + '.pc')).write_text(f'Name: {name}\nVersion: 1\nDescription: fixture\nCflags: -I{inc}\n')
+print(json.dumps({'protocol': 1, 'pkg_config': [name]}))
+"#;
+
+#[test]
+fn custom_plugin_is_cached_by_source_options_profile_and_executable() {
+    if !have("python3") || !have("pkg-config") {
+        return;
+    }
+    let p = Project::temporary("local-plugin");
+    plugin(&p, "company", CUSTOM);
+    let manifest = "[dependencies]\nexample={path='../work',build='company',build_options={enabled=true,targets=['x','y']}}\n";
+    p.write("easypp.conf", manifest)
+        .write("../work/data/input", "42")
+        .write("../work/easypp.conf", "[options]\nleaked=true\n")
+        .write(
+            "src/tests/check.c",
+            "#include <example.h>\n#ifdef WITH_LEAKED\n#error leaked native option\n#endif\nint main(void) {return VALUE != 42;}\n",
+        );
+    let calls = || {
+        fs::read_to_string(p.dir.join("calls"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_ok(&p, &["test"]);
+    let request = &calls()[0];
+    assert_eq!(
+        request["options"],
+        serde_json::json!({"enabled":true, "targets":["x","y"]})
+    );
+    assert!(!p.exists("src/thirdparty/.easypp/example/generated"));
+    assert_ok(&p, &["test"]);
+    assert_ok(&p, &["info", "--check"]);
+    assert_eq!(calls().len(), 1);
+    fs::remove_file(Path::new(request["prefix"].as_str().unwrap()).join("include/example.h"))
+        .unwrap();
+    failure(
+        &p,
+        &["build", "--no-provision"],
+        "plugin installation missing or stale",
+    );
+    assert_ok(&p, &["test"]);
+    p.write("easypp.conf", &manifest.replace("true", "false"));
+    failure(&p, &["info"], "plugin installation missing or stale");
+    assert_eq!(calls().len(), 2);
+    assert_ok(&p, &["test"]);
+    plugin(&p, "company", &format!("{CUSTOM}\n# changed\n"));
+    failure(
+        &p,
+        &["test", "--no-provision"],
+        "plugin installation missing or stale",
+    );
+    assert_ok(&p, &["test"]);
+    p.write("../work/data/input", "21 * 2");
+    assert_ok(&p, &["test"]);
+    assert_ok(&p, &["test", "--release"]);
+    assert_eq!(calls().len(), 6);
+    // Changing only an executable bit can enable an upstream configure step.
+    fs::set_permissions(
+        p.dir.join("../work/data/input"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    assert_ok(&p, &["test", "--release"]);
+    assert_eq!(calls().len(), 7);
+    let cached = p.dir.join("src/thirdparty/.easypp/example/data/input");
+    assert_ne!(
+        fs::metadata(cached).unwrap().permissions().mode() & 0o111,
+        0
+    );
+}
+
+#[test]
+fn only_root_declarations_select_plugins_and_dependencies_build_first() {
+    if !have("python3") {
+        return;
+    }
+    let p = Project::temporary("plugin-order");
+    p.write("src/bin/main.c", "int main(void) {return 0;}\n");
+    plugin(&p, "company", CUSTOM);
+    p.write("easypp.conf", "[dependencies]\nalpha={path='../alpha',build='company'}\nzeta={path='../zeta',build='company'}\n")
+        .write("../alpha/data/input", "1")
+        .write("../zeta/data/input", "2")
+        .write("../alpha/easypp.conf", "[dependencies]\nzeta={path='../zeta',build='company'}\n");
+    failure(&p, &["deps", "install"], "only the project easypp.conf");
+    p.write(
+        "../alpha/easypp.conf",
+        "[dependencies]\nzeta={path='../zeta',with=['fast']}\n",
+    );
+    failure(
+        &p,
+        &["deps", "install"],
+        "cannot use with for a build plugin",
+    );
+    assert!(!p.exists("calls"));
+    p.write(
+        "../alpha/easypp.conf",
+        "[dependencies]\nzeta={path='../zeta'}\n",
+    );
+    assert_ok(&p, &["deps", "install"]);
+}
+
+#[test]
+fn missing_invalid_or_failing_plugin_is_never_a_native_build() {
+    let p = Project::temporary("bad-plugin");
+    p.write("src/bin/main.c", "int main(void) {return 0;}\n");
+    p.write("../work/lib.h", "").write(
+        "easypp.conf",
+        "[dependencies]\nlib={path='../work',build='../bad'}\n",
+    );
+    let install = ["deps", "install"];
+    failure(&p, &install, "build must name a plugin");
+    p.write(
+        "easypp.conf",
+        "[dependencies]\nlib={path='../work',build_options={a=1}}\n",
+    );
+    failure(&p, &install, "build_options requires");
+    p.write(
+        "easypp.conf",
+        "[dependencies]\nlib={path='../work',build='fixture-invalid'}\n",
+    );
+    failure(&p, &install, "install easypp-build-fixture-invalid on PATH");
+    for (script, message) in [
+        ("exit 7", "plugin failed"),
+        ("echo nonsense", "invalid plugin response"),
+        (
+            r#"echo '{"protocol":2,"pkg_config":["lib"]}'"#,
+            "expected plugin protocol",
+        ),
+        (r#"echo '{"protocol":1,"pkg_config":["lib"]}'"#, "reported"),
+        (
+            r#"echo '{"protocol":1,"pkg_config":["../lib"]}'"#,
+            "invalid pkg-config name",
+        ),
+    ] {
+        plugin(&p, "fixture-invalid", &format!("#!/bin/sh\n{script}\n"));
+        failure(&p, &install, message);
+        assert!(!p.exists("src/thirdparty/.easypp/lib"));
+    }
+}
+
+#[test]
+fn invalid_plugin_metadata_cannot_publish_the_source() {
+    if !have("python3") {
+        return;
+    }
+    let p = Project::temporary("bad-plugin-metadata");
+    p.write("src/bin/main.c", "int main(void) {return 0;}\n")
+        .write(
+            "easypp.conf",
+            "[dependencies]\nexample={path='../work',build='company'}\n",
+        )
+        .write("../work/data/input", "1");
+    plugin(&p, "company", &CUSTOM.replace("Version: 1", "Other: field"));
+    failure(&p, &["deps", "install"], "missing Version");
+    assert!(!p.exists("src/thirdparty/.easypp/example"));
+    plugin(
+        &p,
+        "company",
+        &format!("{CUSTOM}\n(prefix / 'outside').symlink_to(source / 'generated')\n"),
+    );
+    failure(&p, &["deps", "install"], "unsupported plugin output");
+    assert!(!p.exists("src/thirdparty/.easypp/example"));
+}

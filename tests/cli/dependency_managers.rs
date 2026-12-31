@@ -1,5 +1,7 @@
 use super::support::*;
 
+mod build_plugins;
+
 fn command(project: &Project, args: &[&str]) -> Command {
     let path = std::env::join_paths(
         std::iter::once(project.dir.join("tools"))

@@ -40,6 +40,9 @@ pub struct Configuration {
     pub target: BTreeMap<String, TargetPackages>,
     #[serde(default)]
     pub dependencies: Dependencies,
+    /// Explicit build plugins in dependency-first order.
+    #[serde(skip)]
+    pub plugin_order: Vec<String>,
     #[serde(default)]
     pub soap: Vec<SoapBinding>,
     #[serde(default)]
@@ -73,6 +76,10 @@ pub struct SourceDependency {
     pub path: Option<PathBuf>,
     #[serde(default)]
     pub files: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub build_options: BTreeMap<String, serde_json::Value>,
     /// Options of the dependency. They do not identify its source, so
     /// [`Sources::resolve`] moves them to the configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -97,8 +104,9 @@ impl Configuration {
         dirs.extend(
             self.dependencies
                 .sources
-                .keys()
-                .map(|name| root.join(MANAGED_SOURCES).join(name)),
+                .iter()
+                .filter(|(_, source)| source.build.is_none())
+                .map(|(name, _)| root.join(MANAGED_SOURCES).join(name)),
         );
         dirs.retain(|dir| {
             dir.is_dir() && !excluded(&self.exclude, dir.strip_prefix(root).unwrap())
@@ -140,6 +148,16 @@ pub fn validate_git_url(url: &str) -> Result<(), &'static str> {
 pub fn validate_source(name: &str, source: &SourceDependency) -> Result<(), &'static str> {
     if !is_source_name(name) {
         return Err("expected a single library name");
+    }
+    if let Some(plugin) = &source.build {
+        if !is_source_name(plugin) {
+            return Err("build must name a plugin, without a path");
+        }
+        if !source.with.is_empty() {
+            return Err("use build_options instead of with for a build plugin");
+        }
+    } else if !source.build_options.is_empty() {
+        return Err("build_options requires a build plugin");
     }
     if source
         .files

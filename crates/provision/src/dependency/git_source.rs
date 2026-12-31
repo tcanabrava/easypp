@@ -44,6 +44,8 @@ impl Request {
             rev: self.rev,
             path: None,
             files: Default::default(),
+            build: None,
+            build_options: Default::default(),
             with: Vec::new(),
         };
         if let Some(old) = config.dependencies.sources.get(&name) {
@@ -60,6 +62,8 @@ impl Request {
                 ));
             }
             source.files = old.files.clone();
+            source.build = old.build.clone();
+            source.build_options = old.build_options.clone();
             source.with = old.with.clone();
         }
         if source.rev.is_none() {
