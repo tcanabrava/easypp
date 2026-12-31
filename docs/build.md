@@ -1180,8 +1180,8 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   include and module scans check file identity as well as time and size.
   Replacing a read-only snapshot header with another of the same size and
   timestamp refreshes the selected libraries. Native projects
-  can reuse host discovery through the user cache directory
-  (`$XDG_CACHE_HOME/easypp/toolchains` when set). Cross-target settings, Conan
+  can reuse host discovery through the [toolchain cache](#toolchain-cache) in
+  the user cache directory. Cross-target settings, Conan
   metadata, and explicit compiler flags use project-local discovery.
   Easypp refreshes discovery when the toolchain, its search paths, or
   pkg-config files change, including edits made in place.
@@ -1189,6 +1189,27 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   header inputs. Easypp checksums discovery records and generator plans.
   A checksum mismatch triggers fresh discovery or planning.
   `--no-cache` bypasses discovery caches.
+
+### Toolchain cache
+
+Native projects share the compiler search paths and installed libraries that
+easypp detected, so a new project does not have to detect them again. This is
+the only cache that easypp keeps outside your projects. `easypp clean` leaves it alone.
+
+```sh
+easypp cache          # show where it is and how much space it uses
+easypp cache clean    # remove it
+```
+
+The records are in `~/.cache/easypp/toolchains`, or `~/Library/Caches/easypp/toolchains`
+on macOS. `XDG_CACHE_HOME` replaces the user cache directory. Set `EASYPP_CACHE_DIR` to an
+absolute path to store them in its `toolchains` folder instead, for example when
+your home directory has a small quota.
+
+Each combination of compilers and search paths has its own record, usually a few
+hundred KiB. Easypp keeps the 64 most recently used and removes the others when it
+adds one. Compiler caches such as ccache and package managers such as Conan
+store their files separately, and these commands do not count them.
 
 ## Comparing build environments
 

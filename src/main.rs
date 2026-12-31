@@ -29,7 +29,7 @@ use easypp_core::{
 use easypp_deps::{
     dependency::{self, sources},
     qt,
-    system::SysDep,
+    system::{SysDep, host_cache},
 };
 #[cfg(target_os = "linux")]
 use easypp_experiments as experiment;
@@ -169,6 +169,10 @@ fn run() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let (invoked_from, project_root) = load_environment()?;
+    if let Actions::Cache { action } = action {
+        // A project can move the cache in its environment file.
+        return toolchain_cache(action.is_some());
+    }
     let mut results = match &action {
         Actions::Test(args) => args
             .results
@@ -185,6 +189,38 @@ fn run() -> Result<ExitCode, String> {
         return Err(format!("{error}\n{write_error}"));
     }
     outcome
+}
+
+fn toolchain_cache(clean: bool) -> Result<ExitCode, String> {
+    let directory = host_cache::directory().ok_or(
+        "no cache directory: set HOME, XDG_CACHE_HOME or EASYPP_CACHE_DIR to an absolute path",
+    )?;
+    let place = directory.display();
+    if clean {
+        let removed = host_cache::clear(&directory)
+            .map_err(|error| format!("cannot clean {place}: {error}"))?;
+        let size = ui::size(removed.bytes);
+        ui::status(
+            "Removed",
+            &format!(
+                "{} cached toolchains ({size}) from {place}",
+                removed.records
+            ),
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let usage =
+        host_cache::usage(&directory).map_err(|error| format!("cannot read {place}: {error}"))?;
+    println!("Toolchain cache in {place}");
+    println!("  Records  {}", usage.records);
+    println!("  Size     {}", ui::size(usage.bytes));
+    println!(
+        "\nIt stores the compiler search paths and installed libraries that easypp detected,\n\
+         so that projects can share them. Easypp keeps the {} most recently used records.\n\
+         Run `easypp cache clean` to remove them all.",
+        host_cache::LIMIT
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_action(

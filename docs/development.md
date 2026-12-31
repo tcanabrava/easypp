@@ -52,6 +52,8 @@ recorded in its manifest, so a fresh Conan cache may need network access.
 Check out the [example catalog](https://github.com/tcanabrava/easypp-examples)
 at `../easypp-examples`, or point the tests at another checkout using
 `EASYPP_EXAMPLES_DIR`.
+[Cargo's configuration](../.cargo/config.toml) sets `EASYPP_CACHE_DIR`, so tests and
+`cargo run` keep their [toolchain cache](build.md#toolchain-cache) in `target/`.
 Use `cargo test -- --include-ignored` to also run the focused integration
 tests that require additional tools.
 One test makes [random edits](../tests/cli/random_edits.rs) to a small project and

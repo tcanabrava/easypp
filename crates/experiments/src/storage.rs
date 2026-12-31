@@ -1,5 +1,6 @@
 //! Storage accounting and cleanup for project-local experiments.
 use super::*;
+use easypp_core::ui;
 use easypp_hpc::objects;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
@@ -102,7 +103,7 @@ pub(super) fn collect_if_due(history: &Path) {
     if !recent(&objects::directory(history).join(".collected"), DAY)
         && let Err(error) = remove_unused(history, false, true)
     {
-        easypp_core::ui::warn(&format!("experiment cache cleanup skipped: {error}"));
+        ui::warn(&format!("experiment cache cleanup skipped: {error}"));
     }
 }
 
@@ -315,17 +316,6 @@ fn usage_only_counts_private_trees_owned_by_the_requesting_user() {
     assert_eq!(measure(&history, user_id() ^ 1).unwrap().files, 0);
 }
 
-fn size(bytes: u64) -> String {
-    let mut value = bytes as f64;
-    for unit in ["B", "KiB", "MiB", "GiB", "TiB"] {
-        if value < 1024.0 {
-            return format!("{value:.1} {unit}");
-        }
-        value /= 1024.0;
-    }
-    format!("{value:.1} PiB")
-}
-
 pub fn usage(json: bool) -> Result<ExitCode, String> {
     let usage = measure(&project()?.join(HISTORY), user_id())
         .map_err(|e| format!("cannot measure experiment storage: {e}"))?;
@@ -333,15 +323,15 @@ pub fn usage(json: bool) -> Result<ExitCode, String> {
         println!("{}", json!(usage));
     } else {
         println!("Experiment storage in {HISTORY}/");
-        println!("  Allocated       {}", size(usage.allocated_bytes));
+        println!("  Allocated       {}", ui::size(usage.allocated_bytes));
         println!(
             "  Unique data     {} in {} files",
-            size(usage.unique_bytes),
+            ui::size(usage.unique_bytes),
             usage.unique_files
         );
         println!(
             "  Logical size    {} across {} paths",
-            size(usage.logical_bytes),
+            ui::size(usage.logical_bytes),
             usage.files
         );
     }

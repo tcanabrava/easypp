@@ -17,6 +17,7 @@
 mod discovery;
 mod exports;
 mod header_names;
+pub mod host_cache;
 mod scripts;
 
 use self::discovery::query_pkg_flags;

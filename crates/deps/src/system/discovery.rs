@@ -1,6 +1,6 @@
 //! Compiler search paths, pkg-config metadata, and the discovery cache snapshot.
 
-use super::{Flags, declared_library_names, library_search_dirs, package_include_dirs};
+use super::{Flags, declared_library_names, host_cache, library_search_dirs, package_include_dirs};
 use crate::{cmake, dependency::pc_paths};
 use easypp_core::{cond::Platform, cross, generated, process, source::Lang, toolchain};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -84,6 +84,7 @@ impl Snapshot {
         if let Some(cached) = generated::read_cache::<Cached<Self>>(&path)
             && cached.fingerprint == cached.snapshot.fingerprint()
         {
+            host_cache::mark_used(&path);
             return cached.snapshot;
         }
 
@@ -93,7 +94,7 @@ impl Snapshot {
             snapshot: &snapshot,
         };
         if let Ok(content) = generated::encode_cache(&path, &cached) {
-            let _ = generated::write_if_changed(&path, &content);
+            host_cache::write(&path, &content);
         }
         snapshot
     }
@@ -585,29 +586,12 @@ fn host_cache_path() -> Option<PathBuf> {
         return None;
     }
 
-    let root = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|home| {
-                    home.join(if cfg!(target_os = "macos") {
-                        "Library/Caches"
-                    } else {
-                        ".cache"
-                    })
-                })
-        })?;
+    let directory = host_cache::directory()?;
     let mut key = DefaultHasher::new();
     toolchain::host(Lang::C).identity().hash(&mut key);
     toolchain::host(Lang::Cpp).identity().hash(&mut key);
     toolchain::environment_identity().hash(&mut key);
-    Some(
-        root.join("easypp/toolchains")
-            .join(format!("host-v1-{:016x}.json", key.finish())),
-    )
+    Some(directory.join(format!("host-v1-{:016x}.json", key.finish())))
 }
 
 pub(crate) fn pkg_config_command() -> Command {

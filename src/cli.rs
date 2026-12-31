@@ -60,7 +60,7 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
             "easypp" => matches!(flag, "release" | "jobs" | "verbose" | "environment"),
             "new" | "jobs" => false,
             _ if group => false,
-            "uninstall" | "fmt" | "doc" => flag == "env",
+            "uninstall" | "fmt" | "doc" | "cache" => flag == "env",
             "info" | "lint" | "export-cmake" | "watch" if flag == "no_provision" => false,
             "clean" if flag == "linkage" => {
                 return arg
@@ -603,6 +603,14 @@ pub enum Actions {
         after_help = "Without a selection, clean removes the whole build directory.\nExamples\n  easypp clean --linkage static\n  easypp clean --target aarch64-linux-gnu --sysroot DIR\n  easypp clean --environment lab"
     )]
     Clean,
+    /// Show the toolchain cache shared by all projects, or clear it.
+    #[command(
+        after_help = "Examples\n  easypp cache\n  easypp cache clean\n\nSet EASYPP_CACHE_DIR to an absolute path to keep this cache elsewhere."
+    )]
+    Cache {
+        #[command(subcommand)]
+        action: Option<CacheAction>,
+    },
     /// List background jobs, inspect a job ID or manage local and Slurm runs.
     #[cfg(target_os = "linux")]
     Jobs(crate::jobs::Jobs),
@@ -685,6 +693,12 @@ Example: easypp package --format deb --format zip --release"
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
+}
+
+#[derive(Subcommand)]
+pub enum CacheAction {
+    /// Remove the cached toolchains. The next build detects its toolchain again.
+    Clean,
 }
 
 #[cfg(target_os = "linux")]

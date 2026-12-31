@@ -1,0 +1,4 @@
+# Tests create hundreds of short-lived environments. Keep their discovery
+# records out of the user's own cache, however a test starts easypp.
+[env]
+EASYPP_CACHE_DIR = { value = "target/easypp-cache", relative = true }
