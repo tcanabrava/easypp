@@ -678,7 +678,10 @@ fn discover(
     for package in &configuration.generators {
         scripts.push(scripted::Script::load(package, &system)?);
     }
-    let index = cache.as_mut().map(|c| c.take_index()).unwrap_or_default();
+    let index = cache
+        .as_mut()
+        .map(|c| c.take_index(|path| scripts[0].scans(path)))
+        .unwrap_or_default();
 
     let (mut bins, mut tests) = executable_inventory(
         &executables,
@@ -903,10 +906,6 @@ fn discover(
     )?;
     let scripted = components.flat_map(|(_, build)| &build.codegen.scripted);
     tools.add_programs(scripted.chain(&data))?;
-    let sdk_metatypes = tools
-        .find(codegen::Tool::QmlTypeRegistrar)
-        .and_then(sdk_metatypes_directory);
-    let metatypes = sdk_metatypes.as_deref();
     for name in &lib_order {
         let lib = &libs[name];
         let mode = if !opts.shared && lib.private_libs().next().is_some() {
@@ -941,7 +940,7 @@ fn discover(
         build.libs = all;
         build.compile_libs = compile;
         build.compile_system = compile_system;
-        discovery.prepare_flags(build, &lib.dir, Some(name), &lib.abi_flags, metatypes);
+        discovery.prepare_flags(build, &lib.dir, Some(name), &lib.abi_flags);
     }
     for target in bins.iter_mut().chain(&mut tests) {
         let build = &mut target.build;
@@ -954,7 +953,7 @@ fn discover(
                 &package_abi,
             )
             .map_err(|e| format!("{}: {e}", target.name))?;
-        discovery.prepare_flags(build, &target.entry, None, &abi, metatypes);
+        discovery.prepare_flags(build, &target.entry, None, &abi);
     }
 
     for build in (libs.values().map(|lib| &lib.build))
@@ -1048,7 +1047,6 @@ impl Discovery<'_> {
         entry: &Path,
         library: Option<&str>,
         abi: &[String],
-        sdk_metatypes: Option<&Path>,
     ) {
         // Sort compiler inputs, preserving first-use order for the linker.
         let visible = build.compile_system.iter().cloned().collect();
@@ -1060,10 +1058,10 @@ impl Discovery<'_> {
         }
 
         let link = library.is_none() || self.opts.shared;
-        let qml = sdk_metatypes.filter(|_| build.codegen.qml_module().is_some());
+        let qml = build.codegen.qml_module().is_some();
         let deps = if link {
             build.linked_system(self.opts.shared)
-        } else if qml.is_some() {
+        } else if qml {
             // Static QML archives still need Qt module names for qmltyperegistrar.
             &build.compile_system
         } else {
@@ -1076,8 +1074,8 @@ impl Discovery<'_> {
                 flags.push(export.into());
             }
         }
-        if let Some(directory) = qml {
-            build.codegen.sdk_metatypes = linked_metatypes(directory, &flags);
+        if qml {
+            build.codegen.link_flags.clone_from(&flags);
         }
         if link {
             build.link_flags = flags;
@@ -1181,29 +1179,6 @@ impl Discovery<'_> {
         }
         Ok((scan.libs, packages))
     }
-}
-
-/// Find the SDK's metatype directory relative to the Qt installation's registrar.
-fn sdk_metatypes_directory(registrar: &Path) -> Option<PathBuf> {
-    let tools = registrar.parent()?;
-    let prefix = tools.parent()?;
-    [
-        tools.join("metatypes"),
-        prefix.join("metatypes"),
-        prefix.join("lib/metatypes"),
-    ]
-    .into_iter()
-    .find(|dir| dir.is_dir())
-}
-
-/// The Qt modules' own metadata, for those that a QML module links.
-fn linked_metatypes(directory: &Path, link_flags: &[String]) -> Vec<PathBuf> {
-    link_flags
-        .iter()
-        .filter_map(|flag| flag.strip_prefix("-lQt6"))
-        .map(|module| directory.join(format!("qt6{}_metatypes.json", module.to_lowercase())))
-        .filter(|file| file.is_file())
-        .collect()
 }
 
 /// Suggest a library prefix only for a visible, included project file.

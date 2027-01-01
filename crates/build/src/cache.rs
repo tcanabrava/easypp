@@ -383,11 +383,6 @@ fn decode_path(text: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)))
 }
 
-/// The index has the includes of the header that uic generates for a form.
-fn is_form(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext == "ui")
-}
-
 impl IncludeIndex {
     pub(crate) fn presence_tests(&self, path: &Path) -> &[String] {
         self.entries.get(path).map_or(&[], |scan| &scan.presence)
@@ -430,12 +425,13 @@ impl IncludeIndex {
         paths
     }
 
-    /// The includes of `path`, from the index if the file is unchanged.
+    /// The includes of `path`, from the index if the file is unchanged. `read`
+    /// returns the text that has them.
     pub fn includes(
         &mut self,
         path: &Path,
         known: &Known,
-        cross: Option<&cross::Target>,
+        read: impl FnOnce(&Path) -> Option<String>,
     ) -> Vec<String> {
         let key = path.to_path_buf();
         let Some(stamp) = Stamp::read(path) else {
@@ -449,14 +445,7 @@ impl IncludeIndex {
         {
             return scan.includes.clone();
         }
-        let text = if is_form(path) {
-            easypp_deps::codegen::form_header(path, cross)
-        } else {
-            fs::read(path)
-                .ok()
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        };
-        let Some(text) = text else {
+        let Some(text) = read(path) else {
             return Vec::new();
         };
         let includes = easypp_core::source::include_tokens(&text, known);
@@ -698,11 +687,12 @@ impl Cache {
         })
     }
 
-    /// Call this after [`Self::system`]: an update of Qt can change what uic writes.
-    pub fn take_index(&mut self) -> IncludeIndex {
+    /// Call this after [`Self::system`]: an update of Qt can change what uic
+    /// writes. So the index forgets the files that are `scanned` with a program.
+    pub fn take_index(&mut self, scanned: impl Fn(&Path) -> bool) -> IncludeIndex {
         let mut index = std::mem::take(&mut self.index);
         if self.redetected {
-            index.entries.retain(|path, _| !is_form(path));
+            index.entries.retain(|path, _| !scanned(path));
         }
         index
     }
@@ -903,7 +893,11 @@ mod tests {
         let source = dir.path().join("main.c");
         fs::write(&source, "#include <demo.h>").unwrap();
         let mut index = IncludeIndex::default();
-        index.includes(&source, &easypp_core::cond::Platform::Linux.into(), None);
+        index.includes(
+            &source,
+            &easypp_core::cond::Platform::Linux.into(),
+            |path| fs::read_to_string(path).ok(),
+        );
         let snapshot = Snapshot {
             packages: vec![Package {
                 name: "demo".into(),
@@ -932,7 +926,7 @@ mod tests {
         let mut cache = Cache::open(dir.path()).unwrap();
         assert!(cache.stored.is_some());
         assert!(cache.answers.0.is_empty());
-        assert!(cache.take_index().entries.is_empty());
+        assert!(cache.take_index(|_| false).entries.is_empty());
         assert_eq!(cache.cuda_architecture().unwrap().as_deref(), Some("sm_70"));
     }
 
@@ -1036,7 +1030,7 @@ mod tests {
             cache.save_cuda_architecture("sm_70").unwrap();
         }
         let mut cache = Cache::open(dir.path()).unwrap();
-        assert!(cache.take_index().entries.is_empty());
+        assert!(cache.take_index(|_| false).entries.is_empty());
         assert_eq!(cache.cuda_architecture().unwrap().as_deref(), Some("sm_70"));
     }
 }

@@ -264,9 +264,12 @@ impl Discovery<'_> {
     }
 
     pub(super) fn file_includes(&self, canonical: &Path) -> Vec<String> {
-        self.index
-            .borrow_mut()
-            .includes(canonical, self.opts.known(), self.opts.cross.as_ref())
+        let read = |path: &Path| {
+            let scanned = self.scripts[0].scan(path, self.opts.cross.as_ref());
+            scanned.unwrap_or_else(|| Some(String::from_utf8_lossy(&fs::read(path).ok()?).into()))
+        };
+        let mut index = self.index.borrow_mut();
+        index.includes(canonical, self.opts.known(), read)
     }
 
     /// A path relative to the project root, for messages.
@@ -491,7 +494,7 @@ impl Discovery<'_> {
                 };
                 // The file generated from this one is in another folder.
                 if search_here
-                    && (source.extension() == Some(OsStr::new("ui"))
+                    && (self.scripts[0].scans(source)
                         || scripted::language(&self.scripts, source).is_some())
                     && let Some(dir) = source.parent()
                     && dir.join(include).is_file()

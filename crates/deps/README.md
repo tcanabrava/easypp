@@ -9,7 +9,7 @@ It focuses on
 - **Libraries.** `system` maps headers to pkg-config packages or to libraries
   on the linker's search path. `cmake` reads the targets of installed CMake
   packages without running CMake.
-- **Code generators.** `codegen` defines the steps, stages and output roles
+- **Code generators.** `codegen` defines the steps, their order and output roles
   that all generators share, and locates their tools. The `Host` trait lets a
   native build and a CMake export share the same commands. `scripted` runs the
   Lua scripts that describe the generators. Those of easypp are in

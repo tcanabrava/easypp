@@ -5,10 +5,10 @@ use super::Host;
 use crate::scripted;
 use easypp_core::{cross, process};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, PoisonError};
 
 /// Where a tool is installed.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -199,20 +199,23 @@ impl Host for Tools {
     }
 }
 
-/// The header that uic generates for a Qt Designer form. Empty for other
-/// `.ui` files, such as GTK's. None if uic is missing or rejects the form,
-/// which the build reports when it runs uic itself.
-pub fn form_header(form: &Path, target: Option<&cross::Target>) -> Option<String> {
-    static UIC: OnceLock<Option<PathBuf>> = OnceLock::new();
-    if scripted::xml_root(form).as_deref() != Some("ui") {
-        return Some(String::new());
-    }
-    let uic = UIC
-        .get_or_init(|| locate(Tool::Uic, &mut None, target).ok().flatten())
-        .as_ref()?;
-    let output = Command::new(uic).arg(form).output().ok()?;
-    let header = String::from_utf8_lossy(&output.stdout).into_owned();
-    output.status.success().then_some(header)
+/// What `tool` prints. None if it is missing or fails, which the build reports
+/// when it runs the tool itself.
+pub(crate) fn output_of(
+    tool: Tool,
+    args: &[OsString],
+    target: Option<&cross::Target>,
+) -> Option<String> {
+    static FOUND: Mutex<BTreeMap<Tool, Option<PathBuf>>> = Mutex::new(BTreeMap::new());
+    let program = FOUND
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(tool)
+        .or_insert_with(|| locate(tool, &mut None, target).ok().flatten())
+        .clone()?;
+    let output = Command::new(program).args(args).output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    output.status.success().then_some(text)
 }
 
 fn locate(

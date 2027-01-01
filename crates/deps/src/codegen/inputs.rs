@@ -1,6 +1,6 @@
 //! The code-generation inputs of one library or program.
 
-use super::{Host, Moc, Need, Package, Plan, Role, Tool, Tools};
+use super::{Build, Host, Need, Package, Plan, Role, Tool, Tools};
 use crate::scripted::{self, CMakeUse, QmlModule, QmlResources};
 use crate::system::{SysDep, System};
 use easypp_core::{process, source::Lang};
@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 pub struct Inputs {
     /// The commands that Lua scripts describe, in the order their objects are linked.
     pub scripted: Vec<scripted::Input>,
-    /// What moc found in the Qt libraries that a QML module links.
-    pub sdk_metatypes: Vec<PathBuf>,
+    /// Linker flags for the libraries of a QML module.
+    pub link_flags: Vec<String>,
     /// Project folders with headers that generated files name without a folder.
     pub quote_dirs: BTreeSet<PathBuf>,
     /// Folders of the component with headers that its files include as <config.h>.
@@ -26,7 +26,7 @@ pub struct Context<'a> {
     pub tools: &'a Tools,
     /// The component's private output directory.
     pub gen_dir: &'a Path,
-    pub moc: Moc<'a>,
+    pub build: Build<'a>,
 }
 
 impl Host for Context<'_> {
@@ -34,8 +34,8 @@ impl Host for Context<'_> {
         self.tools.path(tool).to_owned()
     }
 
-    fn moc(&self) -> Moc<'_> {
-        self.moc
+    fn build(&self) -> Option<&Build<'_>> {
+        Some(&self.build)
     }
 
     fn include(&self, dir: &Path, path: &Path) -> String {
@@ -246,7 +246,7 @@ impl Inputs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codegen::Stage;
+    use crate::codegen::HEADERS;
 
     #[test]
     fn plans_the_files_that_moc_generates() {
@@ -279,26 +279,52 @@ mod tests {
             scripted: scripted::discover(&scripts, &component, &mut includes).unwrap(),
             ..Inputs::default()
         };
+        let flags = [
+            "-isystem",
+            "/q",
+            "-DA=1",
+            "-fPIC",
+            "-Isrc/libs",
+            "-UA",
+            "-D",
+            "B",
+            "-include",
+            "config.h",
+            "--define-macro=WITH_QT",
+            "--undefine-macro",
+            "B",
+            "-Fframework",
+            "--imacros=build.h",
+        ]
+        .map(String::from);
         let ctx = Context {
             release: true,
             tools: &tools,
             gen_dir: Path::new("gen"),
-            moc: Moc {
-                flags: &["-DX".into()],
+            build: Build {
+                flags: &flags,
+                link_flags: &[],
                 predefines: Path::new("gen/moc_predefs.h"),
-                ..Moc::default()
+                metatypes: true,
+                collect: false,
+                library_metatypes: &[],
+                options: &|path| {
+                    let rule = path.ends_with("a/window.hpp");
+                    rule.then(|| "-DRULE".to_owned()).into_iter().collect()
+                },
+                table: Default::default(),
             },
         };
         assert!(includes.is_empty());
         let plan = inputs.plan(&ctx);
-        let outputs = |stage| -> Vec<_> {
-            let steps = plan.stage(stage);
+        let after = |names: &[&str]| -> Vec<_> {
+            let steps = plan.steps.iter().filter(|step| step.waits_for == names);
             steps
                 .map(|step| (step.input.clone(), step.output.clone()))
                 .collect()
         };
         assert_eq!(
-            outputs(Stage::Generate),
+            after(&[HEADERS]),
             [
                 ("c/window.hpp", "gen/moc_window.cpp"),
                 ("a/window.hpp", "gen/moc_window_2.cpp"),
@@ -310,11 +336,9 @@ mod tests {
         // main.cpp can include moc_window.cpp. Writing both at once would leave
         // main.moc older than its input, and the next build would repeat it.
         assert_eq!(
-            outputs(Stage::MocSource),
+            after(&[HEADERS, "moc"]),
             [(path("a/main.cpp"), PathBuf::from("gen/main.moc"))]
         );
-        let order = |stage| Stage::ALL.iter().position(|other| *other == stage);
-        assert!(order(Stage::Generate) < order(Stage::MocSource));
         // Sources include the first one and main.moc.
         assert_eq!(
             plan.sources().collect::<Vec<_>>(),
@@ -325,12 +349,25 @@ mod tests {
             ]
             .map(Path::new)
         );
-        let step = plan.stage(Stage::Generate).nth(1).unwrap();
+        let steps = &mut plan.steps.iter();
+        let step = steps.find(|step| step.input.ends_with("a/window.hpp"));
+        let step = step.unwrap();
         assert_eq!(
             step.cmd,
             [
                 "/qt/moc",
-                "-DX",
+                "-I/q",
+                "-DA=1",
+                "-Isrc/libs",
+                "-UA",
+                "-DB",
+                "--include",
+                "config.h",
+                "-DWITH_QT",
+                "-UB",
+                "-Fframework",
+                "--include",
+                "build.h",
                 "--include",
                 "gen/moc_predefs.h",
                 "--output-dep-file",
@@ -338,8 +375,14 @@ mod tests {
                 "gen/moc_window_2.cpp.d",
                 path("a/window.hpp").to_str().unwrap(),
                 "-o",
-                "gen/moc_window_2.cpp"
+                "gen/moc_window_2.cpp",
+                "--output-json",
+                "-DRULE",
             ]
+        );
+        assert_eq!(
+            step.additional_outputs,
+            ["gen/moc_window_2.cpp.d", "gen/moc_window_2.cpp.json"].map(Path::new)
         );
         assert_eq!(
             step.inputs,

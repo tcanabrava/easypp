@@ -3,52 +3,24 @@
 //!
 //! A generator only decides which inputs it owns and which commands turn them
 //! into files. The build engine runs, tracks and prunes every step the same
-//! way, using the [`Stage`] and [`Role`] recorded here.
+//! way, using the dependencies and the [`Role`] recorded here.
 
 mod generator;
 mod inputs;
 mod tools;
 
-pub use generator::{Host, Moc, Package, moc_flags};
+pub use generator::{Build, Host, Package};
 pub use inputs::{Context, Inputs};
-pub use tools::{Need, Tool, Tools, form_header};
+pub(crate) use tools::output_of;
+pub use tools::{Need, Tool, Tools};
 
+use easypp_core::source::Lang;
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-/// When a step runs. Every step of a stage may run in parallel, after all
-/// steps of the stages before it.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Stage {
-    /// Intermediate inputs for source generators.
-    Input,
-    /// Headers and translation units that later generators read or include,
-    /// and generators nothing else depends on.
-    Prepare,
-    /// moc, rcc and catalogs, which can need the headers of [`Stage::Prepare`].
-    Generate,
-    /// moc for source files, which can include the moc output of their headers.
-    MocSource,
-    /// Collect moc metadata that other components' generators consume.
-    Collect,
-    /// QML type registration, which reads moc's metatype JSON.
-    Register,
-    /// Resource bundles that embed the outputs of earlier stages.
-    Bundle,
-}
-
-impl Stage {
-    pub const ALL: [Self; 7] = [
-        Self::Input,
-        Self::Prepare,
-        Self::Generate,
-        Self::MocSource,
-        Self::Collect,
-        Self::Register,
-        Self::Bundle,
-    ];
-}
+/// In [`Step::waits_for`], all steps that write a file which others can include.
+pub const HEADERS: &str = "headers";
 
 /// What the primary output of a step is used for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -98,7 +70,9 @@ pub struct Step {
     pub tool: Option<Tool>,
     /// Label shown while generating, such as `moc` or `rcc (QML)`.
     pub label: Cow<'static, str>,
-    pub stage: Stage,
+    /// The steps that have to run first although this one names none of their
+    /// outputs: those with such a label, or [`HEADERS`].
+    pub waits_for: Vec<String>,
     pub role: Role,
     /// The input named in progress output.
     pub input: PathBuf,
@@ -125,7 +99,7 @@ pub fn arg(value: impl AsRef<OsStr>) -> String {
 
 impl Step {
     /// Run `program` on `input` to write `output`. The input is also the first
-    /// dependency; the step defaults to [`Stage::Prepare`] and [`Role::Other`].
+    /// dependency; the step defaults to [`Role::Other`].
     pub fn new(
         tool: Tool,
         program: impl AsRef<OsStr>,
@@ -147,7 +121,7 @@ impl Step {
         Self {
             tool: None,
             label: label.into(),
-            stage: Stage::Prepare,
+            waits_for: Vec::new(),
             role: Role::Other,
             inputs: vec![input.clone()],
             input,
@@ -178,9 +152,16 @@ impl Step {
         self
     }
 
-    pub fn stage(mut self, stage: Stage) -> Self {
-        self.stage = stage;
+    pub fn waits_for(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.waits_for.extend(names);
         self
+    }
+
+    /// Whether `name` in the `waits_for` of another step means this one.
+    pub fn is_called(&self, name: &str) -> bool {
+        let header =
+            |path: &PathBuf| Lang::of(path).is_none() && self.depfile.as_ref() != Some(path);
+        self.label == name || (name == HEADERS && self.outputs().any(header))
     }
 
     pub fn role(mut self, role: Role) -> Self {
@@ -289,10 +270,6 @@ impl Plan {
         self.steps.iter().any(|step| step.tool == Some(tool))
     }
 
-    pub fn stage(&self, stage: Stage) -> impl Iterator<Item = &Step> {
-        self.steps.iter().filter(move |step| step.stage == stage)
-    }
-
     fn outputs(&self, role: Role) -> impl Iterator<Item = &Path> + Clone {
         self.steps
             .iter()
@@ -370,7 +347,7 @@ mod tests {
         plan.push(
             Step::new(Tool::Moc, "/qt/moc", Path::new("a/w.hpp"), "gen/moc_w.cpp")
                 .label("header metadata")
-                .stage(Stage::Generate)
+                .waits_for([HEADERS.to_owned()])
                 .role(Role::Source)
                 .depends_on("gen/predefs.h"),
         );
@@ -391,7 +368,10 @@ mod tests {
             plan.resources().collect::<Vec<_>>(),
             [Path::new("gen/loader.cpp")]
         );
-        assert_eq!(plan.stage(Stage::Generate).count(), 1);
+        // A command can read any file that is not a source as a header.
+        let called = |name| plan.steps.iter().map(move |step| step.is_called(name));
+        assert_eq!(called(HEADERS).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(called("uic").collect::<Vec<_>>(), [true, false]);
         assert_eq!(plan.steps[1].label, "header metadata");
         assert!(plan.uses(Tool::Moc) && !plan.uses(Tool::Rcc));
     }

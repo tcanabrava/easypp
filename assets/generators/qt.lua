@@ -141,10 +141,10 @@ local function moc_files(component)
   return files
 end
 
--- The files for moc, with the name of its output.
+-- The files for moc, with the `name` of its output, which is `output` in fields.
 local function moc_outputs(component)
   local names, found = {}, {}
-  local function add(file, output) table.insert(found, { file = file, output = plain(output) }) end
+  local function add(file, name) table.insert(found, { file = file, name = name, output = plain(name) }) end
   local files = moc_files(component)
   -- Reserve the exact names that sources include before giving out others.
   for _, file in ipairs(files) do
@@ -160,6 +160,15 @@ local function moc_outputs(component)
     end
   end
   return found
+end
+
+-- moc also describes the types in a file if a QML module needs that. It adds
+-- .json to the name of its output.
+local function write_metatypes(name)
+  return function(build, command)
+    if not build.metatypes then return nil end
+    return { "--output-json", writes = command.output_dir .. "/" .. name }
+  end
 end
 
 -- A file with Q_OBJECT, Q_GADGET or Q_NAMESPACE goes through moc. A header a.hpp
@@ -179,10 +188,10 @@ generator {
       local command = moc(output, { input = file.path, included = file.included_as ~= nil })
       if file.source then
         -- It can include the output for a header.
-        command.stage = "moc source"
+        command.depends_on = { "headers", "moc" }
       else
         command.cmake = "source"
-        table.insert(command.command, { "--output-json", metatypes = output .. ".json" })
+        table.insert(command.command, #command.command, write_metatypes(found.name .. ".json"))
         table.insert(metatypes, output .. ".json")
       end
       table.insert(commands, command)
@@ -196,7 +205,6 @@ generator {
         from = metatypes[1],
         reads = { table.unpack(metatypes, 2) },
         outputs = "easypp_metatypes.json",
-        stage = "collect",
         cmake = "skip",
         collects = true,
         command = command,
@@ -206,12 +214,15 @@ generator {
   end,
 }
 
--- form.ui gives ui_form.h. Files of GTK have the same extension.
+-- form.ui gives ui_form.h. Files of GTK have the same extension. The header
+-- includes those of the widgets, which can need other libraries. So uic already
+-- runs when easypp looks for libraries.
 generator {
   files = "*.ui",
   together = true,
   qt = true,
   cmake = "source",
+  scan_output = function(file) return file.root() == "ui" and { "uic", "{input}" } or nil end,
   describe = function(files)
     local names, commands = {}, {}
     for _, file in ipairs(files) do
@@ -311,6 +322,26 @@ local function qml_files(component, folder, module)
   return files
 end
 
+-- What moc found in the libraries of a QML module. Qt's own are in a folder
+-- near its tools.
+local function foreign_types(build, command)
+  local tools = command.program:match("^(.*)[/\\][^/\\]*$") or "."
+  local prefix = tools:match("^(.*)[/\\][^/\\]*$") or "."
+  local folder
+  for _, path in ipairs({ tools .. "/metatypes", prefix .. "/metatypes", prefix .. "/lib/metatypes" }) do
+    folder = folder or canonical(path) and path
+  end
+  local files = {}
+  for _, flag in ipairs(folder and build.link_flags or {}) do
+    local module = flag:match("^%-lQt6(.*)")
+    local path = module and folder .. "/qt6" .. module:lower() .. "_metatypes.json"
+    if path and canonical(path) then table.insert(files, path) end
+  end
+  table.move(build.library_metatypes, 1, #build.library_metatypes, #files + 1, files)
+  if #files == 0 then return nil end
+  return { "--foreign-types", table.concat(files, ","), reads = files }
+end
+
 -- QML files become resources. Those of a module also register its C++ types.
 generator {
   files = { "*.qml", "qmldir" },
@@ -351,13 +382,12 @@ generator {
           table.insert(command, "{output_dir}/" .. found.output .. ".json")
         end
       end
-      table.insert(command, { "--foreign-types", "{foreign_types}" })
+      table.insert(command, foreign_types)
       table.insert(commands, {
         name = "qmltyperegistrar",
         input = module.qmldir,
         reads = metatypes,
         outputs = { "easypp_qml_registration.cpp", typeinfo },
-        stage = "register",
         command = command,
       })
       add(typeinfo, typeinfo)
@@ -375,7 +405,6 @@ generator {
       reads = module and typeinfo,
       imports = paths,
       outputs = "qrc_easypp_qml.cpp",
-      stage = "bundle",
       packages = "Qt6Qml",
       command = { "rcc", "--name", "easypp_qml_{component_id}", "{input}", "-o", "{output1}" },
       writes = { ["easypp_qml.qrc"] = manifest },

@@ -1,7 +1,7 @@
 //! What generated code needs, and where the commands for it run.
 
 use super::{Tool, arg};
-use crate::scripted::Only;
+use crate::scripted::{BuildTable, Only};
 use crate::system::{SysDep, System};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -31,57 +31,34 @@ impl Package<'_> {
     }
 }
 
-/// What moc needs from a build.
-#[derive(Clone, Copy)]
-pub struct Moc<'a> {
-    /// The component's -I/-D flags, so moc sees macros and base classes.
+/// What a native build knows about a component once its libraries are found.
+pub struct Build<'a> {
+    /// The component's compiler flags, so moc sees macros and base classes.
     pub flags: &'a [String],
+    /// Linker flags for its libraries. Only with a QML module, since easypp does
+    /// not need those of static libraries otherwise.
+    pub link_flags: &'a [String],
     /// A header with the macros that the compiler defines.
     pub predefines: &'a Path,
     /// Whether a QML module needs what moc finds in the component.
     pub metatypes: bool,
     /// Whether one of another component does.
     pub collect: bool,
-    /// What moc found in the libraries of the component's QML module.
-    pub foreign: &'a [PathBuf],
-}
-
-impl Default for Moc<'_> {
-    fn default() -> Self {
-        Self {
-            flags: &[],
-            predefines: Path::new(""),
-            metatypes: false,
-            collect: false,
-            foreign: &[],
-        }
-    }
-}
-
-/// The preprocessor flags among `compile_flags`, in the spelling moc accepts.
-pub fn moc_flags(compile_flags: &[String]) -> Vec<String> {
-    use easypp_core::toolchain::{Flag, compile_args};
-    let mut out = Vec::new();
-    for (kind, value) in compile_args(compile_flags) {
-        match kind {
-            Flag::Include | Flag::System | Flag::Search => out.push(format!("-I{value}")),
-            Flag::Framework => out.push(format!("-F{value}")),
-            Flag::Define => out.push(format!("-D{value}")),
-            Flag::Undefine => out.push(format!("-U{value}")),
-            Flag::Header | Flag::Macros => out.extend(["--include".into(), value.into()]),
-            Flag::Other | Flag::Sysroot => {}
-        }
-    }
-    out
+    /// What moc found in the project's libraries that its QML module uses.
+    pub library_metatypes: &'a [PathBuf],
+    /// The options of the compile rules for a file.
+    pub options: &'a dyn Fn(&Path) -> Vec<String>,
+    /// All this for scripts, which share it between the commands.
+    pub table: BuildTable,
 }
 
 /// Where generator commands run: in this build, or in an exported CMake project.
 pub trait Host {
     fn tool(&self, tool: Tool) -> PathBuf;
 
-    /// What moc needs, unless the host runs it in another way.
-    fn moc(&self) -> Moc<'_> {
-        Moc::default()
+    /// What the functions in commands learn. Only native builds know the flags.
+    fn build(&self) -> Option<&Build<'_>> {
+        None
     }
 
     /// A project file, as commands name it.
@@ -140,48 +117,5 @@ pub trait Host {
     /// Whether commands have to name all files whose changes run them again.
     fn tracks(&self) -> bool {
         false
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn converts_flags_for_moc() {
-        let flags = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        assert_eq!(
-            moc_flags(&flags(&[
-                "-isystem",
-                "/q",
-                "-DA=1",
-                "-fPIC",
-                "-Isrc/libs",
-                "-UA",
-                "-D",
-                "B",
-                "-include",
-                "config.h",
-                "--define-macro=WITH_QT",
-                "--undefine-macro",
-                "B",
-                "-Fframework",
-                "--imacros=build.h",
-            ])),
-            [
-                "-I/q",
-                "-DA=1",
-                "-Isrc/libs",
-                "-UA",
-                "-DB",
-                "--include",
-                "config.h",
-                "-DWITH_QT",
-                "-UB",
-                "-Fframework",
-                "--include",
-                "build.h",
-            ]
-        );
     }
 }

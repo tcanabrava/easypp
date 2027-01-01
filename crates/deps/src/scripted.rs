@@ -4,24 +4,26 @@
 //! the commands for them. Easypp plans these and runs them in order.
 
 use crate::codegen::{
-    DepfileFormat, Host, Package, Plan, Role, Stage, Step, Tool, component_identifier,
+    Build, DepfileFormat, Host, Package, Plan, Role, Step, Tool, component_identifier, output_of,
 };
 use crate::system::System;
 use easypp_core::{
     cond::Known,
-    layout, process,
+    cross, layout, process,
     project_config::{SoapBackend, SoapBinding},
     source::{Lang, has_header_extension, include_target, include_tokens},
+    toolchain::{Flag, compile_args},
 };
 use glob::Pattern;
 use mlua::{Error, FromLua, Function, Lua, LuaOptions, StdLib, Table, Value, chunk::ChunkMode};
 use quick_xml::{Reader, XmlVersion, events::Event};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{self, Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The output folder for the generators of installed libraries.
 pub const LIBRARY_DIR: &str = "library-generators";
@@ -41,7 +43,7 @@ const LIBRARY_FIELDS: [&str; 9] = [
 ];
 
 /// Those that easypp's own scripts can also use.
-const OWN_FIELDS: [&str; 36] = [
+const OWN_FIELDS: [&str; 37] = [
     // What CMake builds do instead of running the command. "source": list the
     // file with the sources, so that CMake runs the tool itself. "skip": nothing.
     "cmake",
@@ -57,6 +59,10 @@ const OWN_FIELDS: [&str; 36] = [
     // For `easypp info`: a program and what to call its inputs. It then prints
     // their number instead of a line for each.
     "counted",
+    // Commands that have to run before this one, although it names none of their
+    // files: the `name` of a generator, or "headers" for all that write one.
+    // Those that wait for the same, or for a command that does, do not count.
+    "depends_on",
     // The program that wrote the depfile, if it has a format of its own.
     "depfile_format",
     // The output folder of the component. Without it, the component's own.
@@ -111,14 +117,15 @@ const OWN_FIELDS: [&str; 36] = [
     // The folder that inputs name each other from. Outputs can then use the
     // path from there, as `{relative}`, and are included by that path.
     "root",
+    // A function of a file whose includes only a command knows. It returns this
+    // command, and discovery reads its standard output instead of the file.
+    "scan_output",
     // The table in easypp.conf with settings for `component.settings`.
     "settings",
     // Files that the program's installation has in `share`, as placeholders. A
     // name that ends in a slash is a folder. A list inside `command` is left
     // out if one of its files is missing.
     "share",
-    // When the command runs, if what it reads does not tell. See `stage_named`.
-    "stage",
     // The program writes the output to its standard output.
     "stdout",
     // What easypp calls the inputs. `counted` counts those with another title
@@ -165,6 +172,7 @@ struct Rule {
     /// Whether it describes components with Q_OBJECT or similar macros.
     meta_objects: bool,
     within: Option<String>,
+    scan_output: Option<Function>,
     table: Table,
 }
 
@@ -193,24 +201,43 @@ enum Piece {
     Include(usize),
     /// A file from the program's `share` folder.
     Share(String),
-    /// All flags that moc needs, as an argument of its own.
-    MocFlags,
-    /// What moc found in the libraries of a QML module, separated by commas.
-    ForeignTypes,
     /// The project folder, from the output folder.
     Project,
 }
 
-/// An argument of a command.
+/// A part of a command.
 #[derive(Clone, Debug)]
-struct Word {
-    pieces: Vec<Piece>,
-    /// What it needs from `share` or other libraries. Without, it is left out.
-    needs: Vec<Piece>,
-    only: Option<Only>,
-    /// The file that moc writes because of it, if a QML module needs that.
-    metatypes: Option<PathBuf>,
+enum Word {
+    Argument {
+        pieces: Vec<Piece>,
+        /// The files from `share` without which it is left out.
+        needs: Vec<String>,
+        only: Option<Only>,
+    },
+    /// Arguments that depend on the flags of the component.
+    Call(Call),
 }
+
+/// A function of a script. It is only valid as long as its state.
+#[derive(Clone, Debug)]
+struct Call {
+    function: Function,
+    lua: Lua,
+}
+
+/// What a function adds to a command.
+#[derive(Default)]
+struct Called {
+    words: Vec<String>,
+    /// Files whose changes run the command again.
+    reads: Vec<String>,
+    /// Other files that the command writes.
+    writes: Vec<String>,
+}
+
+/// A [`Build`] as the functions of scripts see it.
+#[derive(Default)]
+pub struct BuildTable(OnceCell<Table>);
 
 /// The builds that an argument is for.
 #[derive(Clone, Debug)]
@@ -274,9 +301,7 @@ pub struct Input {
     reads: Vec<PathBuf>,
     /// Other files whose changes run it again.
     tracks: Vec<PathBuf>,
-    stage: Stage,
-    /// Whether the script chose the stage.
-    staged: bool,
+    depends_on: Vec<String>,
     from_project: bool,
     included: bool,
     collects: bool,
@@ -442,6 +467,37 @@ impl Script {
         })
     }
 
+    /// The output of the command from `scan_output`, which has the includes that
+    /// count for this file. None for files without one. The inner None means that
+    /// the command failed, which the build reports when it runs it again.
+    pub fn scan(&self, path: &Path, target: Option<&cross::Target>) -> Option<Option<String>> {
+        let scan = self.scanner(path)?;
+        let words = file_table(&self.lua, path).and_then(|file| scan.call(file));
+        let words: Option<Vec<String>> = words.expect("a valid `scan_output`");
+        let Some((program, args)) = words.as_deref().and_then(<[_]>::split_first) else {
+            return Some(Some(String::new()));
+        };
+        let tool = Tool::named(program).expect("a tool that easypp looks up");
+        let args = args.iter().map(|word| match word.as_str() {
+            "{input}" => path.into(),
+            word => word.into(),
+        });
+        Some(output_of(tool, &args.collect::<Vec<_>>(), target))
+    }
+
+    /// Whether [`Self::scan`] can run a command for this file.
+    pub fn scans(&self, path: &Path) -> bool {
+        self.scanner(path).is_some()
+    }
+
+    fn scanner(&self, path: &Path) -> Option<&Function> {
+        let mut rules = self.rules.iter().filter(|rule| rule.scan_output.is_some());
+        rules
+            .find(|rule| rule.matches_path(path))?
+            .scan_output
+            .as_ref()
+    }
+
     fn rules_for(&self, path: &Path) -> impl Iterator<Item = &Rule> {
         self.rules.iter().filter(|rule| rule.recognizes(path))
     }
@@ -487,7 +543,7 @@ impl Script {
         rule: &Rule,
         of: &Component,
         unresolved: &BTreeSet<String>,
-        missing: &Rc<BTreeSet<String>>,
+        missing: &Arc<BTreeSet<String>>,
     ) -> mlua::Result<Table> {
         let component = self.lua.create_table()?;
         component.set("folder", slashes(of.base))?;
@@ -581,23 +637,6 @@ impl Script {
                 }
             }
         }
-        // Commands that read an output run in a later stage than its command.
-        let unstaged = commands.iter().filter(|command| !command.staged);
-        let read: BTreeSet<_> = unstaged.flat_map(Input::generated).cloned().collect();
-        let mut made = BTreeMap::new();
-        for command in commands.iter_mut().filter(|command| !command.staged) {
-            if command.outputs.iter().any(|path| read.contains(path)) {
-                command.stage = Stage::Input;
-            }
-            let after = command.generated().filter_map(|path| made.get(path)).max();
-            command.stage = command.stage.max(match after {
-                None => Stage::Input,
-                Some(Stage::Input) => Stage::Prepare,
-                Some(_) => Stage::Generate,
-            });
-            let outputs = command.outputs.iter().cloned();
-            made.extend(outputs.map(|path| (path, command.stage)));
-        }
         Ok(commands)
     }
 
@@ -688,30 +727,30 @@ impl Script {
         let mut command = Vec::new();
         for words in self.words(get("command")?)? {
             let group = matches!(words, Words::Group { .. });
-            let (words, only, metatypes) = match words {
-                Words::One(word) => (vec![word], None, None),
-                Words::Group {
-                    words,
-                    only,
-                    metatypes,
-                } => (words, only, metatypes),
+            let (words, only) = match words {
+                Words::One(word) => (vec![word], None),
+                Words::Group { words, only } => (words, only),
+                Words::Call(call) => {
+                    command.push(Word::Call(call));
+                    continue;
+                }
             };
-            let metatypes = metatypes.map(|path| templates.output(&path)).transpose()?;
             let words = words
                 .iter()
                 .map(|word| templates.word(word, outputs.len(), depfile.is_some()))
                 .collect::<mlua::Result<Vec<_>>>()?;
-            let optional =
-                |piece: &&Piece| group && matches!(piece, Piece::Share(_) | Piece::ForeignTypes);
-            let needs: Vec<_> = words.iter().flatten().filter(optional).cloned().collect();
-            command.extend(words.into_iter().map(|pieces| Word {
+            let optional = |piece: &Piece| match piece {
+                Piece::Share(name) if group => Some(name.clone()),
+                _ => None,
+            };
+            let needs: Vec<_> = words.iter().flatten().filter_map(optional).collect();
+            command.extend(words.into_iter().map(|pieces| Word::Argument {
                 pieces,
                 needs: needs.clone(),
                 only: only.clone(),
-                metatypes: metatypes.clone(),
             }));
         }
-        let mut executable = executable(command.first().map(|word| &word.pieces))?;
+        let mut executable = executable(command.first().and_then(Word::pieces))?;
         let tool = match self.package {
             Some(_) => None,
             None => executable.to_str().and_then(Tool::named),
@@ -733,8 +772,28 @@ impl Script {
             (None, Value::Boolean(true)) => Exact::Yes,
             _ => Exact::No,
         };
-        let stage = optional("stage")?;
-        let stage = stage.as_deref().map(stage_named).transpose()?;
+        let cmake = match optional("cmake")?.as_deref() {
+            Some("source") => CMakeUse::Source,
+            Some("skip") => CMakeUse::Skip,
+            Some(other) => {
+                return Err(Error::runtime(format!("unknown cmake use \"{other}\"")));
+            }
+            None => CMakeUse::Run,
+        };
+        let cmake_function = match list("cmake_function")?.as_slice() {
+            [package, name, options @ ..] => Some(CMakeFunction {
+                package: package.clone(),
+                name: name.clone(),
+                options: options.to_vec(),
+            }),
+            _ => None,
+        };
+        let calls = command.iter().any(|word| matches!(word, Word::Call(_)));
+        if calls && cmake == CMakeUse::Run && cmake_function.is_none() {
+            return Err(Error::runtime(
+                "a command with functions needs `cmake`, because only easypp can call them",
+            ));
+        }
         let writes = match get("writes")? {
             Value::Table(writes) => writes
                 .pairs::<String, Value>()
@@ -771,23 +830,9 @@ impl Script {
             install: optional("install")?,
             tool,
             counted: pair("counted")?,
-            cmake: match optional("cmake")?.as_deref() {
-                Some("source") => CMakeUse::Source,
-                Some("skip") => CMakeUse::Skip,
-                Some(other) => {
-                    return Err(Error::runtime(format!("unknown cmake use \"{other}\"")));
-                }
-                None => CMakeUse::Run,
-            },
+            cmake,
             cmake_directory: optional("cmake_directory")?,
-            cmake_function: match list("cmake_function")?.as_slice() {
-                [package, name, options @ ..] => Some(CMakeFunction {
-                    package: package.clone(),
-                    name: name.clone(),
-                    options: options.to_vec(),
-                }),
-                _ => None,
-            },
+            cmake_function,
             qt: flag("qt")?,
             imports,
             from: output("from")?,
@@ -796,11 +841,7 @@ impl Script {
                 .map(|path| templates.output(path))
                 .collect::<mlua::Result<_>>()?,
             tracks: list("tracks")?.into_iter().map(PathBuf::from).collect(),
-            stage: stage.unwrap_or(match rule.resource {
-                true => Stage::Generate,
-                false => Stage::Prepare,
-            }),
-            staged: stage.is_some(),
+            depends_on: list("depends_on")?,
             from_project: flag("from_project")?,
             included: flag("included")?,
             collects: flag("collects")?,
@@ -837,8 +878,8 @@ impl Script {
 
     /// The words of a command. Easypp's own scripts can group some in a list.
     /// With `build` as "debug" or "release", only such builds pass them, and
-    /// with `program` only if that one is on PATH too. `metatypes` names the file
-    /// that moc writes because of them, and passes them if a QML module needs it.
+    /// with `program` only if that one is on PATH too. They can also have
+    /// functions, see [`Input::call`].
     fn words(&self, command: Value) -> mlua::Result<Vec<Words>> {
         match command {
             Value::Table(list) if self.package.is_none() => list
@@ -859,10 +900,13 @@ impl Script {
                         };
                         Ok(Words::Group {
                             only,
-                            metatypes: words.get("metatypes")?,
                             words: strings("command", Value::Table(words))?,
                         })
                     }
+                    Value::Function(function) => Ok(Words::Call(Call {
+                        function,
+                        lua: self.lua.clone(),
+                    })),
                     word => string("command", word).map(Words::One),
                 })
                 .collect(),
@@ -880,21 +924,58 @@ enum Words {
     Group {
         words: Vec<String>,
         only: Option<Only>,
-        metatypes: Option<String>,
     },
+    Call(Call),
 }
 
-/// For commands that depend on more than the outputs they name: moc reads the
-/// headers of all other generators.
-fn stage_named(name: &str) -> mlua::Result<Stage> {
-    Ok(match name {
-        "generate" => Stage::Generate,
-        "moc source" => Stage::MocSource,
-        "collect" => Stage::Collect,
-        "register" => Stage::Register,
-        "bundle" => Stage::Bundle,
-        _ => return Err(Error::runtime(format!("unknown stage \"{name}\""))),
-    })
+impl Word {
+    /// None for a function, whose arguments are not known yet.
+    fn pieces(&self) -> Option<&Vec<Piece>> {
+        match self {
+            Self::Argument { pieces, .. } => Some(pieces),
+            Self::Call(_) => None,
+        }
+    }
+}
+
+impl BuildTable {
+    /// `flags` has the compiler flags with their `kind` and `value`.
+    fn get(&self, lua: &Lua, build: &Build) -> mlua::Result<&Table> {
+        if let Some(table) = self.0.get() {
+            return Ok(table);
+        }
+        let paths = |paths: &[PathBuf]| -> Vec<_> {
+            let paths = paths.iter().map(|path| path.to_string_lossy());
+            paths.map(String::from).collect()
+        };
+        let table = lua.create_table()?;
+        table.set("flags", flags_table(lua, build.flags)?)?;
+        table.set("link_flags", build.link_flags)?;
+        table.set("predefines", build.predefines.to_string_lossy())?;
+        table.set("metatypes", build.metatypes)?;
+        table.set("library_metatypes", paths(build.library_metatypes))?;
+        Ok(self.0.get_or_init(|| table))
+    }
+}
+
+/// Compiler flags with their `kind`, and a `value` even if that is the next one.
+fn flags_table(lua: &Lua, flags: &[String]) -> mlua::Result<Table> {
+    let flags = compile_args(flags).map(|(kind, value)| {
+        let kind = match kind {
+            Flag::Include => "include",
+            Flag::System => "system",
+            Flag::Search => "search",
+            Flag::Framework => "framework",
+            Flag::Header => "header",
+            Flag::Macros => "macros",
+            Flag::Sysroot => "sysroot",
+            Flag::Define => "define",
+            Flag::Undefine => "undefine",
+            Flag::Other => "other",
+        };
+        lua.create_table_from([("kind", kind), ("value", value)])
+    });
+    lua.create_sequence_from(flags.collect::<mlua::Result<Vec<_>>>()?)
 }
 
 fn qml_resources(table: Table) -> mlua::Result<QmlResources> {
@@ -1090,6 +1171,7 @@ fn run(chunks: &[(&str, &str)], fields: Vec<&'static str>) -> mlua::Result<(Lua,
                 resource: table.get("resource")?,
                 meta_objects: table.get("meta_objects")?,
                 within: table.get("within")?,
+                scan_output: table.get("scan_output")?,
                 table,
             })
         })
@@ -1408,8 +1490,6 @@ impl Templates<'_> {
             "root" => self.has_root.then_some(Piece::Root),
             "output_dir" => Some(Piece::OutputDir),
             "depfile" => depfile.then_some(Piece::Depfile),
-            "moc_flags" if self.script.package.is_none() => Some(Piece::MocFlags),
-            "foreign_types" if self.script.package.is_none() => Some(Piece::ForeignTypes),
             "project" if self.script.package.is_none() => Some(Piece::Project),
             _ => {
                 if let Some(index) = name.strip_prefix("output").and_then(|n| n.parse().ok()) {
@@ -1480,7 +1560,7 @@ pub fn discover(
     unresolved: &mut BTreeSet<String>,
 ) -> Result<Vec<Input>, String> {
     let files = component.files;
-    let missing = Rc::new(unresolved.clone());
+    let missing = Arc::new(unresolved.clone());
     let mut inputs = Vec::new();
     let mut names = BTreeSet::new();
     let mut add = |input: &Input, unresolved: &mut BTreeSet<String>| {
@@ -1597,14 +1677,15 @@ pub(crate) fn include_dirs(inputs: &[Input], gen_dir: &Path) -> Vec<PathBuf> {
 impl Input {
     /// The name of a program that has to be found on PATH.
     pub fn program(&self) -> Option<&str> {
-        bare_name(&self.command.first()?.pieces)
+        bare_name(self.command.first()?.pieces()?)
     }
 
     /// The pkg-config package of the generator and the variables it uses.
     pub fn variables(&self) -> impl Iterator<Item = (&str, &str)> {
         self.command
             .iter()
-            .flat_map(|word| &word.pieces)
+            .filter_map(Word::pieces)
+            .flatten()
             .filter_map(|piece| match piece {
                 Piece::Variable { name, .. } => Some((self.package()?, name.as_str())),
                 _ => None,
@@ -1683,7 +1764,10 @@ impl Input {
 
     /// The arguments that are only for some builds.
     pub fn only(&self) -> impl Iterator<Item = &Only> {
-        self.command.iter().filter_map(|word| word.only.as_ref())
+        self.command.iter().filter_map(|word| match word {
+            Word::Argument { only, .. } => only.as_ref(),
+            Word::Call(_) => None,
+        })
     }
 
     pub fn depfile_format(&self) -> DepfileFormat {
@@ -1750,11 +1834,6 @@ impl Input {
     /// project folder.
     pub(crate) fn is_from_project(&self) -> bool {
         self.from_project
-    }
-
-    /// The generated files that the command reads.
-    fn generated(&self) -> impl Iterator<Item = &PathBuf> {
-        self.from.iter().chain(&self.reads)
     }
 
     /// What `easypp info` calls the input, if it counts them.
@@ -1836,7 +1915,7 @@ impl Input {
 
     /// The command and everything that goes with it, with outputs in `dir`.
     pub fn plan(&self, plan: &mut Plan, dir: &Path, host: &dyn Host, component: &str) {
-        if self.collects && !host.moc().collect {
+        if self.collects && !host.build().is_some_and(|build| build.collect) {
             return;
         }
         plan.push(self.step(dir, host, component));
@@ -1857,6 +1936,41 @@ impl Input {
             Some(_) if self.is_resource() => Role::Resource,
             Some(_) => Role::Source,
         }
+    }
+
+    /// The arguments from a function in the command, and in its `reads` and
+    /// `writes` the files that come with them. It learns what the build knows
+    /// about the component, and about the command: the path of its `program`, the
+    /// `output_dir`, and the `flags` that compile rules set for its input.
+    fn call(
+        &self,
+        call: &Call,
+        host: &dyn Host,
+        input: &Path,
+        program: &Path,
+        dir: &Path,
+    ) -> mlua::Result<Called> {
+        let Some(build) = host.build() else {
+            return Err(Error::runtime(format!("{}: no flags", self.name)));
+        };
+        let lua = &call.lua;
+        let command = lua.create_table()?;
+        command.set("program", program.to_string_lossy())?;
+        command.set("output_dir", dir.to_string_lossy())?;
+        command.set("flags", flags_table(lua, &(build.options)(input))?)?;
+        let build = build.table.get(lua, build)?;
+        let Some(result) = call.function.call::<Option<Table>>((build, command))? else {
+            return Ok(Called::default());
+        };
+        let list = |field: &str| match result.get(field)? {
+            Value::Nil => Ok(Vec::new()),
+            value => strings(field, value),
+        };
+        Ok(Called {
+            reads: list("reads")?,
+            writes: list("writes")?,
+            words: strings("command", Value::Table(result.clone()))?,
+        })
     }
 
     /// The command, with outputs in `dir`.
@@ -1886,10 +2000,7 @@ impl Input {
             })
             .collect();
         let imports: Vec<_> = self.imports.iter().map(|path| host.source(path)).collect();
-        let moc = host.moc();
-        let foreign: Vec<_> = moc.foreign.iter().map(|path| path.as_os_str()).collect();
-        let expand = |word: &Word| {
-            let pieces = &word.pieces;
+        let expand = |pieces: &Vec<Piece>| {
             let mut word = OsString::new();
             for piece in pieces {
                 match piece {
@@ -1919,42 +2030,48 @@ impl Input {
                     Piece::Output(index) => word.push(&outputs[*index]),
                     Piece::OutputDir => word.push(dir),
                     Piece::Depfile => word.extend(depfile.iter().map(|path| path.as_os_str())),
-                    Piece::ForeignTypes => word.push(foreign.join(OsStr::new(","))),
                     Piece::Project => word.push(host.include(dir, Path::new(""))),
-                    Piece::MocFlags => unreachable!("an argument of its own"),
                 }
             }
             word
         };
-        let passed = |word: &&Word| {
-            let found = |piece: &Piece| match piece {
-                Piece::Share(name) => share.contains_key(name),
-                _ => !foreign.is_empty(),
-            };
-            word.needs.iter().all(found) && (word.metatypes.is_none() || moc.metatypes)
-        };
-        let words: Vec<_> = self.command[1..].iter().filter(passed).collect();
-        let has = |piece: Piece| words.iter().any(|word| word.pieces.contains(&piece));
         let program = match (self.tool, self.program()) {
             (Some(tool), _) => host.tool(tool).into(),
             (None, Some(name)) => host.program(name, &self.executable).into(),
-            (None, None) => expand(&self.command[0]),
+            (None, None) => expand(self.command[0].pieces().expect("a program")),
         };
         let compiled = |path: &PathBuf| Lang::of(path).is_some();
         let (first, others) = outputs.split_first().expect("a described output");
-        let mut step = Step::command(self.name.clone(), program, &input, first)
+        let mut step = Step::command(self.name.clone(), &program, &input, first)
             .track_auxiliary(private.is_some())
             .role(self.role_of(&self.outputs[0]))
-            .stage(self.stage);
-        for word in &words {
-            step = match (&word.only, &word.pieces[..]) {
-                (_, [Piece::MocFlags]) => step.args(moc.flags).arg("--include").arg(moc.predefines),
-                (Some(only), _) => step.args(host.only(only, expand(word))),
-                (None, _) => step.arg(expand(word)),
+            .waits_for(self.depends_on.iter().cloned());
+        let mut called = Vec::new();
+        for word in &self.command[1..] {
+            let (pieces, needs, only) = match word {
+                Word::Argument {
+                    pieces,
+                    needs,
+                    only,
+                } => (pieces, needs, only),
+                Word::Call(call) => {
+                    let result = self.call(call, host, &input, Path::new(&program), dir);
+                    let result = result.expect("a valid function in a command");
+                    step = step.args(&result.words);
+                    called.push(result);
+                    continue;
+                }
+            };
+            if !needs.iter().all(|name| share.contains_key(name)) {
+                continue;
+            }
+            step = match only {
+                Some(only) => step.args(host.only(only, expand(pieces))),
+                None => step.arg(expand(pieces)),
             };
         }
-        if has(Piece::MocFlags) {
-            step = step.depends_on(moc.predefines);
+        for path in called.iter().flat_map(|called| &called.reads) {
+            step = step.depends_on(path);
         }
         let share = share.values().filter(|(_, folder)| !folder);
         for path in share.map(|(path, _)| path) {
@@ -1966,11 +2083,6 @@ impl Input {
         for path in &imports {
             step = step.depends_on(path);
         }
-        if has(Piece::ForeignTypes) {
-            for path in moc.foreign {
-                step = step.depends_on(path);
-            }
-        }
         for output in others {
             step = if compiled(output) {
                 step.also_compiles(output.clone())
@@ -1981,8 +2093,8 @@ impl Input {
         if let Some(depfile) = &depfile {
             step = step.writes_depfile(depfile.clone(), self.depfile_format);
         }
-        for path in words.iter().filter_map(|word| word.metatypes.as_ref()) {
-            step = step.also_writes(place(path));
+        for path in called.iter().flat_map(|called| &called.writes) {
+            step = step.also_writes(path);
         }
         for path in self.tracks.iter().filter(|_| host.tracks()) {
             step = step.depends_on(path);

@@ -16,7 +16,7 @@ use easypp_core::{
     toolchain,
 };
 use easypp_deps::{
-    codegen::{self, DepfileFormat, Stage, Step as CodegenStep, Tool},
+    codegen::{self, DepfileFormat, Step as CodegenStep, Tool},
     scripted::QmlModule,
 };
 use std::borrow::Cow;
@@ -154,7 +154,7 @@ fn component<'a>(
     cflags.extend(inputs.include_flags(&gen_dir));
     // Headers of used libraries may include their generated headers.
     let qml = inputs.qml_module().is_some();
-    let mut foreign_metatypes = inputs.sdk_metatypes.clone();
+    let mut library_metatypes = Vec::new();
     for name in &build.compile_libs {
         let lib = &project.libs[name];
         let dir = self::gen_dir(opts, &lib_key(name));
@@ -162,31 +162,31 @@ fn component<'a>(
         cflags.extend(project.generated.include_flag(&lib.dir));
         cflags.extend(codegen.public_include_flags(&dir));
         if qml && let Some(metatypes) = codegen.metatypes() {
-            foreign_metatypes.push(dir.join(metatypes));
+            library_metatypes.push(dir.join(metatypes));
         }
     }
-    let mut moc_flags = base_includes();
-    moc_flags.extend(cflags.iter().cloned());
-    // moc gets explicit compiler flags but has no compiler default include paths.
-    let mut moc_flags = codegen::moc_flags(&moc_flags);
-    if inputs.uses(Tool::Moc) {
-        moc_flags.extend(
-            project
-                .compiler_include_dirs
-                .iter()
-                .map(|dir| format!("-I{}", dir.display())),
-        );
-    }
+    let mut flags = base_includes();
+    flags.extend(cflags.iter().cloned());
+    // Generators get these flags, but have none of the compiler's own folders.
+    let dirs = project.compiler_include_dirs.iter();
+    flags.extend(dirs.map(|dir| format!("-I{}", dir.display())));
+    let options = |source: &Path| {
+        let options: Vec<_> = project.compile_options(source).cloned().collect();
+        toolchain::expanded_compile_flags(&options).into_owned()
+    };
     let mut plan = inputs.plan(&codegen::Context {
         release: opts.release,
         tools: &project.tools,
         gen_dir: &gen_dir,
-        moc: codegen::Moc {
-            flags: &moc_flags,
+        build: codegen::Build {
+            flags: &flags,
+            link_flags: &inputs.link_flags,
             predefines: &moc_predefines_path(opts),
             metatypes: qml || collect_qml_metatypes,
             collect: collect_qml_metatypes,
-            foreign: &foreign_metatypes,
+            library_metatypes: &library_metatypes,
+            options: &options,
+            table: Default::default(),
         },
     });
     if let Some(runner) = &build.unity {
@@ -196,22 +196,15 @@ fn component<'a>(
             codegen::Role::Source,
         );
     }
-    // moc has to see the same declarations as the compiler, and its output
-    // includes the header it was made from. Grammars contain code of their own.
-    let mut inputs = HashMap::new();
-    for step in plan.steps.iter_mut() {
-        let moc = step.tool == Some(Tool::Moc) && step.stage != Stage::Collect;
-        if !moc {
-            continue;
-        }
-        let options: Vec<_> = project.compile_options(&step.input).cloned().collect();
-        step.cmd.extend(
-            codegen::moc_flags(&toolchain::expanded_compile_flags(&options))
-                .into_iter()
-                .map(Into::into),
-        );
-        inputs.insert(step.output.clone(), step.input.clone());
-    }
+    // The output of moc includes the header it was made from, and grammars
+    // contain code of their own.
+    let moc = plan
+        .steps
+        .iter()
+        .filter(|step| step.tool == Some(Tool::Moc));
+    let mut inputs: HashMap<_, _> = moc
+        .map(|step| (step.output.clone(), step.input.clone()))
+        .collect();
     let mut script_flags = HashMap::new();
     for input in &build.codegen.scripted {
         for source in input.sources(&gen_dir) {
@@ -550,9 +543,13 @@ pub(super) fn run_plans(plans: &[&codegen::Plan], opts: &Options) -> Result<usiz
         }
     }
     // Find cycles before writing anything.
-    let stages = Stage::ALL
-        .iter()
-        .map(|stage| order_stage(steps.clone().filter(move |step| step.stage == *stage)))
+    let steps: Vec<_> = steps.collect();
+    let levels = levels(&steps)?;
+    let stages = (0..=levels.iter().copied().max().unwrap_or(0))
+        .map(|stage| {
+            let steps = steps.iter().zip(&levels);
+            order_stage(steps.filter_map(move |(step, level)| (*level == stage).then_some(*step)))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     for file in files {
         generated::write_if_changed(&file.path, &file.contents)
@@ -565,42 +562,94 @@ pub(super) fn run_plans(plans: &[&codegen::Plan], opts: &Options) -> Result<usiz
     Ok(executed)
 }
 
+/// For each step, the earlier ones whose outputs it reads.
+fn read_steps<'a>(
+    steps: impl Iterator<Item = &'a CodegenStep> + Clone,
+) -> impl Iterator<Item = BTreeSet<usize>> {
+    let producers: HashMap<_, _> = steps
+        .clone()
+        .enumerate()
+        .flat_map(|(index, step)| step.outputs().map(move |path| (path, index)))
+        .collect();
+    steps.enumerate().map(move |(index, step)| {
+        step.inputs
+            .iter()
+            .filter_map(|path| producers.get(path).copied())
+            .filter(|&producer| producer != index)
+            .collect()
+    })
+}
+
+/// The stage of each step. It is later than those of the steps that it waits for
+/// by name, and not earlier than those of the steps whose outputs it reads.
+fn levels(steps: &[&CodegenStep]) -> Result<Vec<usize>, String> {
+    let names: BTreeSet<_> = steps.iter().flat_map(|step| &step.waits_for).collect();
+    let mut levels = vec![0; steps.len()];
+    if names.is_empty() {
+        return Ok(levels);
+    }
+    let read: Vec<_> = read_steps(steps.iter().copied()).collect();
+    // The steps with each name, except those that come after a step that waits
+    // for it: a command can wait for others of its own kind.
+    let called = names.iter().map(|name| {
+        let mut waiting: Vec<_> = (steps.iter())
+            .map(|step| step.waits_for.contains(name))
+            .collect();
+        while let Some(index) =
+            (0..steps.len()).find(|&i| !waiting[i] && read[i].iter().any(|&j| waiting[j]))
+        {
+            waiting[index] = true;
+        }
+        let called = (0..steps.len()).filter(|&i| !waiting[i] && steps[i].is_called(name));
+        (*name, called.collect::<Vec<_>>())
+    });
+    let called: BTreeMap<_, _> = called.collect();
+    loop {
+        let previous = levels.clone();
+        let ends: BTreeMap<_, _> = (called.iter())
+            .map(|(name, steps)| (*name, steps.iter().map(|&i| levels[i] + 1).max()))
+            .collect();
+        for (index, step) in steps.iter().enumerate() {
+            let named = step.waits_for.iter().filter_map(|name| ends[name]);
+            let read = read[index].iter().map(|&i| levels[i]);
+            levels[index] = named.chain(read).fold(levels[index], usize::max);
+        }
+        if levels == previous {
+            return Ok(levels);
+        }
+        // Without a cycle, each name adds at most one stage.
+        let blocked = steps.iter().zip(&levels);
+        let blocked = blocked.filter(|(_, level)| **level > names.len());
+        let blocked: Vec<_> = blocked.map(|(step, _)| *step).collect();
+        if !blocked.is_empty() {
+            return Err(cycle(&blocked));
+        }
+    }
+}
+
+fn cycle(steps: &[&CodegenStep]) -> String {
+    let names: Vec<_> = steps.iter().map(|step| step_label(step)).collect();
+    format!(
+        "code generation has a cycle among jobs: {}",
+        names.join(", ")
+    )
+}
+
 /// The steps of one stage, each with the earlier steps whose outputs it reads.
 type StageSteps<'a> = Vec<(&'a CodegenStep, Vec<usize>)>;
 
 fn order_stage<'a>(
     steps: impl Iterator<Item = &'a CodegenStep> + Clone,
 ) -> Result<StageSteps<'a>, String> {
-    let producers: HashMap<_, _> = steps
-        .clone()
-        .enumerate()
-        .flat_map(|(index, step)| step.outputs().map(move |path| (path, index)))
-        .collect();
-    let ordered: Vec<_> = steps
-        .enumerate()
-        .map(|(index, step)| {
-            let earlier: BTreeSet<_> = step
-                .inputs
-                .iter()
-                .filter_map(|path| producers.get(path).copied())
-                .filter(|&producer| producer != index)
-                .collect();
-            (step, Vec::from_iter(earlier))
-        })
-        .collect();
+    let read = read_steps(steps.clone()).map(Vec::from_iter);
+    let ordered: Vec<_> = steps.zip(read).collect();
     let graph = TaskGraph::new(ordered.clone());
     let blocked = graph.blocked();
     if blocked.is_empty() {
         return Ok(ordered);
     }
-    let names: Vec<_> = blocked
-        .into_iter()
-        .map(|index| step_label(graph.tasks()[index]))
-        .collect();
-    Err(format!(
-        "code generation has a cycle among jobs: {}",
-        names.join(", ")
-    ))
+    let blocked = blocked.into_iter().map(|index| graph.tasks()[index]);
+    Err(cycle(&blocked.collect::<Vec<_>>()))
 }
 
 fn run_stage(steps: &StageSteps, opts: &Options) -> Result<usize, String> {
@@ -613,7 +662,9 @@ fn run_stage(steps: &StageSteps, opts: &Options) -> Result<usize, String> {
     let mut positions = HashMap::new();
     let mut tasks = Vec::new();
     for (index, (step, earlier)) in steps.iter().enumerate() {
-        let task = if earlier.is_empty() {
+        // Nothing changes the inputs if all earlier steps are up to date.
+        let ready = |i: &usize| *i < index && !positions.contains_key(i);
+        let task = if earlier.iter().all(ready) {
             let Some(job) = generation_job(opts, step, &mut freshness) else {
                 continue;
             };
@@ -731,6 +782,36 @@ mod tests {
         assert_eq!(
             order_stage(cycle.iter()).unwrap_err(),
             "code generation has a cycle among jobs: copy one, copy two"
+        );
+    }
+
+    #[test]
+    fn steps_wait_for_others_by_name() {
+        let named = |name: &str, reads: &str, writes: &str, after: &[&str]| {
+            CodegenStep::command(name.to_owned(), "cp", name, writes)
+                .dependencies([reads.into()])
+                .waits_for(after.iter().map(|name| (*name).to_owned()))
+        };
+        let steps = [
+            named("moc", "main.cpp", "gen/main.moc", &["headers", "moc"]),
+            named("moc", "a.h", "gen/moc_a.cpp", &["headers"]).also_writes("gen/a.json"),
+            // It writes more than sources, but reads what moc wrote.
+            named("collect", "gen/a.json", "gen/all.json", &[]),
+            named("uic", "a.ui", "gen/ui_a.h", &[]),
+            // Only a source, and no command has this name.
+            named("rcc", "a.qrc", "gen/qrc_a.cpp", &["unused"]),
+        ];
+        let levels = |steps: &[CodegenStep]| levels(&steps.iter().collect::<Vec<_>>());
+        assert_eq!(levels(&steps).unwrap(), [2, 1, 1, 0, 0]);
+
+        let cycle = [
+            named("one", "a", "b", &["two"]),
+            named("two", "c", "d", &["one"]),
+            named("other", "e", "f", &[]),
+        ];
+        assert_eq!(
+            levels(&cycle).unwrap_err(),
+            "code generation has a cycle among jobs: one one, two two"
         );
     }
 }
