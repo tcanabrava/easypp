@@ -13,7 +13,7 @@ It focuses on
   that all generators share, and locates their tools. The `Host` trait lets a
   native build and a CMake export share the same commands. `scripted` runs the
   Lua scripts that describe the generators. Those of easypp are in
-  [`src`](src): Flex and Bison
+  [`assets/generators`](../../assets/generators): Flex and Bison
   (`grammar.lua`), GLib (`glib.lua`), gettext (`gettext.lua`), Protobuf and
   gRPC (`protobuf.lua`), Wayland (`wayland.lua`), KConfig (`kconfig.lua`), SOAP
   (`soap.lua`), moc, uic, rcc and QML (`qt.lua`), Qt D-Bus (`dbus.lua`), Qt

@@ -726,7 +726,7 @@ and no archive for a library containing only a Designer form. The native
 plan check caught one more case during development. A vendor example with
 its own main function included its moc output, so that output could not
 contribute a separate object. The planner and classifier now use the same
-[Qt rule](../crates/deps/src/qt.lua).
+[Qt rule](../assets/generators/qt.lua).
 
 The [installation tests](../tests/cli/desktop.rs) also exercise a shared
 library containing only a GLib resource and an inline API. The installed
@@ -823,7 +823,7 @@ remain outstanding.
 
 ### Qt resource manifests after `ec1c253`
 
-[Qt discovery](../crates/deps/src/qt.lua) uses the existing XML reader to
+[Qt discovery](../assets/generators/qt.lua) uses the existing XML reader to
 identify resource paths for automatic QML bundles and native rebuilds.
 In two Linux CMake exports, a commented-out entry removed `Main.qml`
 from the automatic bundle, and CDATA left `Legacy.qml` in both bundles.

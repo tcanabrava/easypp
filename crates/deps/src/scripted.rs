@@ -367,19 +367,27 @@ impl Script {
     /// The generators that easypp supports itself.
     pub fn built_in() -> Self {
         // Their commands run, and their objects are linked, in this order.
+        macro_rules! script {
+            ($name:literal) => {
+                (
+                    $name,
+                    include_str!(concat!("../../../assets/generators/", $name)),
+                )
+            };
+        }
         let chunks = [
-            ("common.lua", include_str!("common.lua")),
-            ("wayland.lua", include_str!("wayland.lua")),
-            ("kconfig.lua", include_str!("kconfig.lua")),
-            ("dbus.lua", include_str!("dbus.lua")),
-            ("qt.lua", include_str!("qt.lua")),
-            ("translations.lua", include_str!("translations.lua")),
-            ("shaders.lua", include_str!("shaders.lua")),
-            ("gettext.lua", include_str!("gettext.lua")),
-            ("grammar.lua", include_str!("grammar.lua")),
-            ("glib.lua", include_str!("glib.lua")),
-            ("protobuf.lua", include_str!("protobuf.lua")),
-            ("soap.lua", include_str!("soap.lua")),
+            script!("common.lua"),
+            script!("wayland.lua"),
+            script!("kconfig.lua"),
+            script!("dbus.lua"),
+            script!("qt.lua"),
+            script!("translations.lua"),
+            script!("shaders.lua"),
+            script!("gettext.lua"),
+            script!("grammar.lua"),
+            script!("glib.lua"),
+            script!("protobuf.lua"),
+            script!("soap.lua"),
         ];
         let fields = [&LIBRARY_FIELDS[..], &OWN_FIELDS].concat();
         let (lua, rules) = run(&chunks, fields.clone()).expect("valid built-in scripts");

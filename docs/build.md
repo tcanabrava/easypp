@@ -371,7 +371,7 @@ generator {
 
 A script can declare several generators. It has Lua's `string` and `table` libraries but
 cannot open other files or start programs. For a longer example, see
-[easypp's own script for Flex and Bison](../crates/deps/src/grammar.lua). Easypp's scripts
+[easypp's own script for Flex and Bison](../assets/generators/grammar.lua). Easypp's scripts
 also use fields that libraries cannot. Build reports record the script and its programs,
 so `--frozen` detects when either changes.
 
