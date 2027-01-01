@@ -44,8 +44,9 @@ const OWN_FIELDS: [&str; 35] = [
     "cmake",
     // The output folder in CMake builds, if it has another name there.
     "cmake_directory",
-    // A CMake package and its function that adds the generated sources to a
-    // variable. CMake builds then use it instead of the command.
+    // A CMake package, its function that adds the generated sources to a
+    // variable, and options for that. CMake builds then use it instead of the
+    // command.
     "cmake_function",
     // Run the command only if the QML module of another component needs what moc
     // found in this one.
@@ -220,6 +221,14 @@ pub enum CMakeUse {
     Skip,
 }
 
+/// A function that adds generated sources to a variable.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct CMakeFunction {
+    pub package: String,
+    pub name: String,
+    pub options: Vec<String>,
+}
+
 /// A program that has to be on PATH.
 #[derive(Clone, Debug)]
 struct Program {
@@ -245,7 +254,7 @@ pub struct Input {
     counted: Option<(String, String)>,
     cmake: CMakeUse,
     cmake_directory: Option<String>,
-    cmake_function: Option<(String, String)>,
+    cmake_function: Option<CMakeFunction>,
     /// Whether it belongs to the generators of Qt.
     qt: bool,
     /// Other project files that the command reads.
@@ -732,7 +741,14 @@ impl Script {
                 None => CMakeUse::Run,
             },
             cmake_directory: optional("cmake_directory")?,
-            cmake_function: pair("cmake_function")?,
+            cmake_function: match list("cmake_function")?.as_slice() {
+                [package, name, options @ ..] => Some(CMakeFunction {
+                    package: package.clone(),
+                    name: name.clone(),
+                    options: options.to_vec(),
+                }),
+                _ => None,
+            },
             qt: flag("qt")?,
             imports,
             from: output("from")?,
@@ -1638,8 +1654,8 @@ impl Input {
         self.title.as_deref()
     }
 
-    /// The CMake package and function that CMake builds use instead.
-    pub fn cmake_function(&self) -> Option<&(String, String)> {
+    /// What CMake builds call instead.
+    pub fn cmake_function(&self) -> Option<&CMakeFunction> {
         self.cmake_function.as_ref()
     }
 

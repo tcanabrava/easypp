@@ -16,7 +16,8 @@ generator {
             outputs = { "{stem}.cpp", "{stem}.h" },
             command = { "kconfig_compiler_kf6", "{import1}", "{input}", "-d", "{output_dir}" },
             packages = "<KConfigSkeleton>",
-            cmake_function = { "KF6Config", "kconfig_add_kcfg_files" },
+            -- Without the option, AUTOMOC skips the generated files.
+            cmake_function = { "KF6Config", "kconfig_add_kcfg_files", "GENERATE_MOC" },
           },
           -- The generated source includes this if the class has a Q_OBJECT.
           moc("moc_{stem}.cpp", { from = "{stem}.h", included = true }),

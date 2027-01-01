@@ -1087,12 +1087,13 @@ fn component_sources(
             functions.entry(function).or_default().push(path);
         }
     }
-    for ((package, function), paths) in functions {
+    for (function, paths) in functions {
+        let (package, name) = (&function.package, &function.name);
         let var = format!("EASYPP_{}_{target}", package.to_ascii_uppercase());
-        let paths = list(paths);
+        let arguments = list(function.options.iter().cloned().chain(paths));
         let _ = writeln!(
             w,
-            "find_package({package} REQUIRED)\n{function}({var} {paths})"
+            "find_package({package} REQUIRED)\n{name}({var} {arguments})"
         );
         files.push(format!("${{{var}}}"));
     }

@@ -2359,7 +2359,7 @@ fn qt_translation_errors_name_the_catalog() {
 /// transitive library headers, schema edits and recovery of either output.
 
 #[test]
-#[ignore = "requires Qt6 and KDE Frameworks 6 development tools"]
+#[ignore = "requires Qt6, KDE Frameworks 6 development tools, CMake and Ninja"]
 fn kde_kconfig_incremental_build() {
     let p = Project::new("kconfig");
     p.write(
@@ -2372,13 +2372,18 @@ fn kde_kconfig_incremental_build() {
         )
     };
     p.write("src/libs/prefs/options.kcfg", &schema(7));
+    // This one has no Q_OBJECT.
+    p.write(
+        "src/libs/prefs/plain.kcfgc",
+        "File=options.kcfg\nClassName=Plain\n",
+    );
     p.write(
         "src/libs/prefs/prefs.h",
         "#pragma once\n#include \"options.h\"\nint count();\n",
     );
     p.write(
         "src/libs/prefs/prefs.cpp",
-        "#include \"prefs.h\"\nint count() { return Options::count(); }\n",
+        "#include \"prefs.h\"\n#include \"plain.h\"\nint count() { return Plain().count() == Options::count() ? Options::count() : -1; }\n",
     );
     p.write("src/bin/check.cpp", "#include <QCoreApplication>\n#include <cstdlib>\n#include \"prefs/prefs.h\"\nint main(int argc, char **argv) { QCoreApplication app(argc, argv); return count() == std::atoi(argv[1]) ? 0 : 1; }\n");
     let first = p.ok(&["run", "check", "--", "7"]);
@@ -2390,6 +2395,14 @@ fn kde_kconfig_incremental_build() {
     assert!(p.ok(&["run", "check", "--", "9"]).contains("Generating"));
     p.remove("build/debug/gen/libs/prefs/options.cpp");
     assert!(p.ok(&["run", "check", "--", "9"]).contains("Generating"));
+    p.ok(&["export-cmake"]);
+    run_cmake(&p, &["-S", ".", "-B", "build-cmake", "-G", "Ninja"]);
+    run_cmake(&p, &["--build", "build-cmake"]);
+    let exported = Command::new(p.dir.join("build-cmake/check"))
+        .arg("9")
+        .output()
+        .unwrap();
+    assert!(exported.status.success(), "{}", text(&exported));
     p.write(
         "src/libs/prefs/options.kcfgc",
         "File=missing.kcfg\nClassName=Options\n",
