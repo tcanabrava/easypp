@@ -163,7 +163,8 @@ impl Tools {
         self.programs.iter().map(PathBuf::as_path)
     }
 
-    /// Tools at known paths, for tests.
+    /// Tools at known paths.
+    #[cfg(test)]
     pub fn from_paths(paths: impl IntoIterator<Item = (Tool, PathBuf)>) -> Self {
         Self {
             found: paths.into_iter().collect(),

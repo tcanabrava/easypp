@@ -8,9 +8,7 @@ The [original checklist](#work-in-priority-order) is complete. Resume at
 
 ## Phase two. Structural simplification
 
-**Resume here — 10, dead code and duplication.** Check the unused
-[`built_in_boards` wrapper](../crates/platforms/src/firmware.rs) against
-board selection, shell completions and platform variants. Then compare
+**Resume here — 10, dead code and duplication.** Compare
 the two places where [option selection](../crates/core/src/options.rs)
 copies macros into `Known`. Check repeated option changes in watch mode
 and cross builds before sharing any logic. Reconcile the final counts,

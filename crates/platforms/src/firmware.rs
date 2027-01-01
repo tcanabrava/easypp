@@ -31,10 +31,6 @@ fn image_path(board: &Board, opts: &Options) -> PathBuf {
         .join("firmware.elf")
 }
 
-pub fn built_in_boards() -> impl Iterator<Item = &'static str> {
-    board::built_in()
-}
-
 pub fn build(project: &Project, opts: &Options) -> Result<(), String> {
     for name in boards(&project.root, opts)? {
         build_board(project, &board(&project.root, &name)?, opts)?;

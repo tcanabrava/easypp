@@ -100,17 +100,6 @@ pub fn arg(value: impl AsRef<OsStr>) -> String {
 impl Step {
     /// Run `program` on `input` to write `output`. The input is also the first
     /// dependency; the step defaults to [`Role::Other`].
-    pub fn new(
-        tool: Tool,
-        program: impl AsRef<OsStr>,
-        input: impl Into<PathBuf>,
-        output: impl Into<PathBuf>,
-    ) -> Self {
-        let mut step = Self::command(tool.name(), program, input, output);
-        step.tool = Some(tool);
-        step
-    }
-
     pub fn command(
         label: impl Into<Cow<'static, str>>,
         program: impl AsRef<OsStr>,
@@ -144,12 +133,6 @@ impl Step {
     pub fn sources(&self) -> impl Iterator<Item = &PathBuf> {
         let output = (self.role == Role::Source).then_some(&self.output);
         output.into_iter().chain(&self.additional_sources)
-    }
-
-    /// Show another name than the tool's while generating.
-    pub fn label(mut self, label: &'static str) -> Self {
-        self.label = label.into();
-        self
     }
 
     pub fn waits_for(mut self, names: impl IntoIterator<Item = String>) -> Self {
@@ -213,11 +196,6 @@ impl Step {
         self.depfile_format = format;
         self.additional_outputs.push(path.clone());
         self.depfile = Some(path);
-        self
-    }
-
-    pub fn capture_stdout(mut self) -> Self {
-        self.stdout = true;
         self
     }
 
@@ -340,13 +318,12 @@ mod tests {
     fn builds_commands_and_classifies_outputs() {
         let mut plan = Plan::default();
         plan.push(
-            Step::new(Tool::Uic, "/qt/uic", "a/form.ui", "gen/ui_form.h")
+            Step::command("uic", "/qt/uic", "a/form.ui", "gen/ui_form.h")
                 .arg("a/form.ui")
                 .args(["-o", "gen/ui_form.h"]),
         );
         plan.push(
-            Step::new(Tool::Moc, "/qt/moc", Path::new("a/w.hpp"), "gen/moc_w.cpp")
-                .label("header metadata")
+            Step::command("moc", "/qt/moc", "a/w.hpp", "gen/moc_w.cpp")
                 .waits_for([HEADERS.to_owned()])
                 .role(Role::Source)
                 .depends_on("gen/predefs.h"),
@@ -372,7 +349,7 @@ mod tests {
         let called = |name| plan.steps.iter().map(move |step| step.is_called(name));
         assert_eq!(called(HEADERS).collect::<Vec<_>>(), [true, false]);
         assert_eq!(called("uic").collect::<Vec<_>>(), [true, false]);
-        assert_eq!(plan.steps[1].label, "header metadata");
+        plan.steps[1].tool = Some(Tool::Moc);
         assert!(plan.uses(Tool::Moc) && !plan.uses(Tool::Rcc));
     }
 }

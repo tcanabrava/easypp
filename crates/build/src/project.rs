@@ -459,12 +459,8 @@ impl Project {
 }
 
 /// Discovers the project at `root` (the current directory), using the cache
-/// unless disabled. The cache is released before returning.
-pub fn load(root: &Path, opts: &Options) -> Result<Project, String> {
-    load_selected(root, opts, &BuildSelection::USERSPACE, Generation::Skip)
-}
-
-/// Run the selected generators once, before any backend discovers its sources.
+/// unless disabled. The cache is released before returning. The selected
+/// generators run once, before any backend discovers its sources.
 pub fn load_selected(
     root: &Path,
     opts: &Options,
