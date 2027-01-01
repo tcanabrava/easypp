@@ -15,7 +15,6 @@ pub(crate) use tools::find_tool;
 pub use tools::{Need, Tool, Tools};
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -122,20 +121,6 @@ pub struct Step {
 
 pub(crate) fn has_extension(path: &Path, extension: &str) -> bool {
     path.extension().is_some_and(|ext| ext == extension)
-}
-
-/// Files that generated headers select by name, such as `echo.xml` for `echo_proxy.h`.
-pub(crate) fn by_stem<'a>(
-    files: impl IntoIterator<Item = &'a PathBuf>,
-    extension: &str,
-) -> BTreeMap<&'a str, Vec<&'a PathBuf>> {
-    let mut stems = BTreeMap::<_, Vec<_>>::new();
-    for file in files.into_iter().filter(|f| has_extension(f, extension)) {
-        if let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) {
-            stems.entry(stem).or_default().push(file);
-        }
-    }
-    stems
 }
 
 /// Command-line text for a path or argument.

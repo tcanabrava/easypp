@@ -10,7 +10,6 @@ generator {
   describe = function(file)
     local locale = (file.folder or ""):match("^po/([^/]+)$")
     if not locale then error("should be in po/<locale>/<domain>.po", 0) end
-    locale = locale:gsub("[{}]", "%0%0") -- plain braces
-    return { outputs = "locale/" .. locale .. "/LC_MESSAGES/{stem}.mo" }
+    return { outputs = "locale/" .. plain(locale) .. "/LC_MESSAGES/{stem}.mo" }
   end,
 }

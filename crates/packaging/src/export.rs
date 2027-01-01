@@ -1061,7 +1061,6 @@ fn component_sources(
         }
     }
     script_sources(w, project, inputs, target, &mut sources, names);
-    dbus_sources(w, project, inputs, target, &mut sources);
     let files = &mut sources.files;
     let mut functions = BTreeMap::<_, Vec<_>>::new();
     for input in &inputs.scripted {
@@ -1100,7 +1099,7 @@ fn component_sources(
         .into_iter()
         .chain(inherited.clone())
         .flat_map(|i| &i.scripted)
-        .filter(|input| input.is_resource());
+        .filter(|input| input.is_resource() && !input.is_qt());
     for (i, resource) in manifests.enumerate() {
         let dir = binding_directory("resources", target);
         let dir = Path::new(&dir).join(i.to_string());
@@ -1278,16 +1277,11 @@ fn qt_resource_sources(
 ) {
     let mut plan = codegen::Plan::default();
     let host = CMake(project);
-    if !inputs.translations.is_empty() {
-        let dir = binding_directory("qt-translations", target);
-        let output = Path::new(&dir).join(format!("{index}/qrc_easypp_translations.cpp"));
-        qt::translations::plan(
-            &mut plan,
-            &inputs.translations,
-            &output,
-            format!("easypp_translations_{id}"),
-            &host,
-        );
+    let scripted = inputs.scripted.iter();
+    for input in scripted.filter(|input| input.is_resource() && input.is_qt()) {
+        let dir = binding_directory(input.cmake_directory(), target);
+        let dir = Path::new(&dir).join(index.to_string());
+        input.plan(&mut plan, &dir, &host, &format!("{target}_{index}"));
     }
     if !inputs.shaders.is_empty() {
         let dir = binding_directory("qt-shaders", target);
@@ -1309,29 +1303,6 @@ fn qt_resource_sources(
     }
     emit_plan(w, &plan);
     sources.extend(plan.resources().map(|p| format!("\"{}\"", p.display())));
-}
-
-fn dbus_sources(
-    w: &mut String,
-    project: &Project,
-    inputs: &codegen::Inputs,
-    target: &str,
-    sources: &mut Sources,
-) {
-    if inputs.dbus.is_empty() {
-        return;
-    }
-    let dir = binding_directory("qt-dbus", target);
-    let mut plan = codegen::Plan::default();
-    for input in &inputs.dbus {
-        input.plan(&mut plan, &Path::new(&dir).join("dbus"), &CMake(project));
-    }
-    emit_plan(w, &plan);
-    let written = plan.written_files();
-    sources
-        .files
-        .extend(written.map(|p| format!("\"{}\"", p.display())));
-    sources.include_dirs.push(dir);
 }
 
 /// Everything that Lua scripts describe, except resources.

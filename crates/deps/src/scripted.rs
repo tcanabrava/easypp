@@ -1,9 +1,11 @@
 //! Code generators that a Lua script describes: easypp's own for Flex, Bison,
-//! GLib, gettext, Protocol Buffers, Wayland, KConfig and SOAP, and those that
-//! installed libraries ship. A script names the files it recognizes and the
-//! commands for them. Easypp plans and runs these like its other generators.
+//! GLib, gettext, Protocol Buffers, Wayland, KConfig, SOAP, Qt D-Bus and Qt
+//! translations, and those that installed libraries ship. A script names the
+//! files it recognizes and the commands for them. Easypp plans and runs these
+//! like its other generators.
 
 use crate::codegen::{self, DepfileFormat, Host, Package, Plan, Role, Stage, Step, Tool};
+use crate::qt;
 use crate::system::System;
 use easypp_core::{
     layout, process,
@@ -37,7 +39,7 @@ const LIBRARY_FIELDS: [&str; 9] = [
 ];
 
 /// Those that easypp's own scripts can also use.
-const OWN_FIELDS: [&str; 28] = [
+const OWN_FIELDS: [&str; 30] = [
     // The output folder in CMake builds, if it has another name there.
     "cmake_directory",
     // A CMake package and its function that adds the generated sources to a
@@ -56,9 +58,13 @@ const OWN_FIELDS: [&str; 28] = [
     // Project folders to search instead of a component's. `/**` includes the
     // folders inside. The outputs are data files, relative to `share`.
     "folders",
-    // An output of an earlier command that this one reads instead of `input`.
+    // An output of an earlier command, or a file from `writes`, that this one
+    // reads instead of `input`.
     "from",
-    // Other project files that the command reads, as `{import1}` and so on.
+    // The generated source includes files by their path from the project folder.
+    "from_project",
+    // Other project files that the command reads, as `{import1}` and so on. A
+    // generated source includes them as `{include1}`.
     "imports",
     // Describe `files` together, even without any, if the component includes a
     // header with such a name.
@@ -82,10 +88,12 @@ const OWN_FIELDS: [&str; 28] = [
     // The generated code belongs to Qt's. It is made and linked before that of
     // the other scripts.
     "qt",
+    // Other outputs of earlier commands that this one also reads.
+    "reads",
     // Run the program by its full path.
     "resolve",
     // The output registers itself when a program starts, so programs link it
-    // even from a static library.
+    // even from a static library. The other commands of a `together` belong to it.
     "resource",
     // The folder that inputs name each other from. Outputs can then use the
     // path from there, as `{relative}`, and are included by that path.
@@ -98,7 +106,8 @@ const OWN_FIELDS: [&str; 28] = [
     "share",
     // The program writes the output to its standard output.
     "stdout",
-    // What easypp calls the inputs.
+    // What easypp calls the inputs. `counted` counts those with another title
+    // separately, even for the same file.
     "title",
     // `describe` gets a list of all files, and what the component includes. It
     // returns one command or a list of them.
@@ -151,9 +160,13 @@ enum Piece {
     /// A C identifier for the component, and the number of the resource in it.
     Component,
     Index,
+    /// A longer identifier that no other component can have.
+    ComponentId,
     Plugin,
     Root,
     Import(usize),
+    /// An import, as the generated source includes it.
+    Include(usize),
     /// A file from the program's `share` folder.
     Share(String),
 }
@@ -195,10 +208,12 @@ pub struct Input {
     qt: bool,
     /// Other project files that the command reads.
     imports: Vec<PathBuf>,
-    /// The output of an earlier command that it reads instead of `path`.
+    /// The generated file that it reads instead of `path`.
     from: Option<PathBuf>,
-    /// Whether another command reads its output.
-    intermediate: bool,
+    /// Other generated files that it reads.
+    reads: Vec<PathBuf>,
+    stage: Stage,
+    from_project: bool,
     moc: Option<PathBuf>,
     includes_moc: bool,
     provides: Vec<String>,
@@ -269,6 +284,8 @@ impl Script {
             ("common.lua", include_str!("common.lua")),
             ("wayland.lua", include_str!("wayland.lua")),
             ("kconfig.lua", include_str!("kconfig.lua")),
+            ("dbus.lua", include_str!("dbus.lua")),
+            ("translations.lua", include_str!("translations.lua")),
             ("gettext.lua", include_str!("gettext.lua")),
             ("grammar.lua", include_str!("grammar.lua")),
             ("glib.lua", include_str!("glib.lua")),
@@ -347,8 +364,8 @@ impl Script {
 
     /// What `describe` learns about a component: its folder, and the headers it
     /// includes that the project does not have. Of those that the rule asks for,
-    /// `installed` has the ones of a library. `files()` lists its files, and
-    /// `settings` those from easypp.conf.
+    /// `installed` has the ones of a library. `files()` lists all files of the
+    /// component, and `settings` has its settings from easypp.conf.
     fn component(
         &self,
         rule: &Rule,
@@ -377,21 +394,24 @@ impl Script {
                 Ok(table)
             });
             component.set("settings", settings.collect::<mlua::Result<Vec<_>>>()?)?;
-            let files = of.files.to_vec();
-            let files = self.lua.create_function(move |lua, ()| {
-                let files = files.iter().filter_map(|path| {
-                    let name = path.file_name()?.to_str()?;
-                    let language = match Lang::of(path) {
-                        Some(Lang::C) => Some("c"),
-                        Some(Lang::Cpp) => Some("c++"),
-                        _ => None,
-                    };
-                    Some(lua.create_table_from([("name", Some(name)), ("language", language)]))
-                });
-                files.collect::<mlua::Result<Vec<_>>>()
-            })?;
-            component.set("files", files)?;
         }
+        let files = of.files.to_vec();
+        let files = self.lua.create_function(move |lua, ()| {
+            let files = files.iter().filter(|path| path.to_str().is_some());
+            let tables = files.map(|path| {
+                let file = file_table(lua, path)?;
+                let language = match Lang::of(path) {
+                    Some(Lang::C) => Some("c"),
+                    Some(Lang::Cpp) => Some("c++"),
+                    _ => None,
+                };
+                file.set("language", language)?;
+                file.set("header", has_header_extension(path))?;
+                Ok(file)
+            });
+            tables.collect::<mlua::Result<Vec<_>>>()
+        })?;
+        component.set("files", files)?;
         Ok(component)
     }
 
@@ -424,9 +444,22 @@ impl Script {
         let mut commands = commands
             .map(|table| self.input(rule, Some(table), files, 0))
             .collect::<mlua::Result<Vec<_>>>()?;
-        let read: BTreeSet<_> = commands.iter().filter_map(|c| c.from.clone()).collect();
+        // Commands that read an output run in a later stage than its command.
+        let read = commands.iter().flat_map(Input::generated).cloned();
+        let read: BTreeSet<_> = read.collect();
+        let mut made = BTreeMap::new();
         for command in &mut commands {
-            command.intermediate = command.outputs.iter().any(|path| read.contains(path));
+            if command.outputs.iter().any(|path| read.contains(path)) {
+                command.stage = Stage::Input;
+            }
+            let after = command.generated().filter_map(|path| made.get(path)).max();
+            command.stage = command.stage.max(match after {
+                None => Stage::Input,
+                Some(Stage::Input) => Stage::Prepare,
+                Some(_) => Stage::Generate,
+            });
+            let outputs = command.outputs.iter().cloned();
+            made.extend(outputs.map(|path| (path, command.stage)));
         }
         Ok(commands)
     }
@@ -580,7 +613,15 @@ impl Script {
             qt: flag("qt")?,
             imports,
             from: output("from")?,
-            intermediate: false,
+            reads: list("reads")?
+                .iter()
+                .map(|path| templates.output(path))
+                .collect::<mlua::Result<_>>()?,
+            stage: match rule.resource {
+                true => Stage::Generate,
+                false => Stage::Prepare,
+            },
+            from_project: flag("from_project")?,
             moc: output("moc")?,
             includes_moc: flag("includes_moc")?,
             provides: list("provides")?,
@@ -1036,6 +1077,7 @@ impl Templates<'_> {
             "input" => Some(Piece::Input),
             "input_dir" => Some(Piece::InputDir),
             "component" => self.index.map(|_| Piece::Component),
+            "component_id" => self.index.map(|_| Piece::ComponentId),
             "index" => self.index.map(|_| Piece::Index),
             "plugin" => self.has_plugin.then_some(Piece::Plugin),
             "root" => self.has_root.then_some(Piece::Root),
@@ -1047,10 +1089,15 @@ impl Templates<'_> {
                         .contains(&index)
                         .then_some(Piece::Output(index - 1));
                 }
-                if let Some(index) = name.strip_prefix("import").and_then(|n| n.parse().ok()) {
-                    return (1..=self.imports)
-                        .contains(&index)
-                        .then_some(Piece::Import(index - 1));
+                for (prefix, piece) in [
+                    ("import", Piece::Import as fn(usize) -> Piece),
+                    ("include", Piece::Include),
+                ] {
+                    if let Some(index) = name.strip_prefix(prefix).and_then(|n| n.parse().ok()) {
+                        return (1..=self.imports)
+                            .contains(&index)
+                            .then(|| piece(index - 1));
+                    }
                 }
                 if self.share.iter().any(|file| file == name) {
                     return Some(Piece::Share(name.to_owned()));
@@ -1132,8 +1179,8 @@ pub fn discover(
     for (script, rules) in groups {
         for path in files {
             for rule in rules.iter().filter(|rule| rule.recognizes(path)) {
-                let index = inputs.iter().filter(|input: &&Input| input.is_resource());
-                let index = index.count();
+                let resource = |input: &&Input| input.is_resource() && !input.is_qt();
+                let index = inputs.iter().filter(resource).count();
                 let input = script.describe(rule, path, index).map_err(|error| {
                     let (path, error) = (path.display(), message(&error));
                     match script.package {
@@ -1340,6 +1387,22 @@ impl Input {
         self.from.is_some()
     }
 
+    /// Whether the generated source includes files by their path from the
+    /// project folder.
+    pub(crate) fn is_from_project(&self) -> bool {
+        self.from_project
+    }
+
+    /// The generated files that the command reads.
+    fn generated(&self) -> impl Iterator<Item = &PathBuf> {
+        self.from.iter().chain(&self.reads)
+    }
+
+    /// What `easypp info` calls the input, if it counts them.
+    pub(crate) fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
     /// The CMake package and function that CMake builds use instead.
     pub fn cmake_function(&self) -> Option<&(String, String)> {
         self.cmake_function.as_ref()
@@ -1426,7 +1489,15 @@ impl Input {
         plan.push(step);
         plan.steps.extend(moc);
         for (path, text) in &self.writes {
-            plan.write(dir.join(path), text.clone(), Role::Other);
+            plan.write(dir.join(path), text.clone(), self.role_of(path));
+        }
+    }
+
+    fn role_of(&self, output: &Path) -> Role {
+        match Lang::of(output) {
+            None => Role::Other,
+            Some(_) if self.is_resource() => Role::Resource,
+            Some(_) => Role::Source,
         }
     }
 
@@ -1475,7 +1546,12 @@ impl Input {
                     }
                     Piece::Plugin => word.extend(plugin.iter().map(|path| path.as_os_str())),
                     Piece::Root => word.extend(root.iter().map(|path| path.as_os_str())),
+                    Piece::ComponentId => word.push(qt::component_identifier(Path::new(component))),
                     Piece::Import(index) => word.push(&imports[*index]),
+                    Piece::Include(index) => {
+                        let from = outputs[0].parent().unwrap_or(dir);
+                        word.push(host.include(from, &self.imports[*index]));
+                    }
                     Piece::Share(name) => {
                         word.extend(share.get(name).iter().map(|(path, _)| path.as_os_str()));
                     }
@@ -1496,13 +1572,8 @@ impl Input {
         let (first, others) = outputs.split_first().expect("a described output");
         let mut step = Step::command(self.name.clone(), program, &input, first)
             .track_auxiliary(private.is_some())
-            .role(if self.is_resource() {
-                Role::Resource
-            } else if compiled(first) {
-                Role::Source
-            } else {
-                Role::Other
-            })
+            .role(self.role_of(&self.outputs[0]))
+            .stage(self.stage)
             .args(
                 self.command[1..]
                     .iter()
@@ -1512,6 +1583,9 @@ impl Input {
         let share = share.values().filter(|(_, folder)| !folder);
         for path in share.map(|(path, _)| path).chain(&imports) {
             step = step.depends_on(path);
+        }
+        for path in &self.reads {
+            step = step.depends_on(place(path));
         }
         for output in others {
             step = if compiled(output) {
@@ -1527,11 +1601,6 @@ impl Input {
         step.stdout = self.stdout;
         if let Some(plugin) = plugin {
             step = step.depends_on(plugin);
-        }
-        if self.is_resource() {
-            step = step.stage(Stage::Generate);
-        } else if self.intermediate {
-            step = step.stage(Stage::Input);
         }
         if !self.files.is_empty() {
             // The folder itself changes when a file is added or removed.

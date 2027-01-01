@@ -1,7 +1,7 @@
 //! The code-generation inputs of one library or program.
 
 use super::{Generator, Host, Input, Need, Package, Plan, Role, Step, Tool, Tools};
-use crate::qt::{self, QtFiles, dbus, shaders, translations};
+use crate::qt::{self, QtFiles, shaders};
 use crate::scripted;
 use crate::system::{SysDep, System};
 use easypp_core::cond::Known;
@@ -12,10 +12,8 @@ use std::path::{Path, PathBuf};
 pub struct Inputs {
     /// moc, uic, rcc and QML inputs.
     pub qt: QtFiles,
-    pub dbus: Vec<dbus::Input>,
-    pub translations: Vec<translations::Input>,
     pub shaders: Vec<shaders::Input>,
-    /// Files for Flex, Bison, GLib and the generators of installed libraries.
+    /// Files for the generators that Lua scripts describe.
     pub scripted: Vec<scripted::Input>,
     /// Project folders with headers that generated files name without a folder.
     pub quote_dirs: BTreeSet<PathBuf>,
@@ -51,6 +49,14 @@ impl Host for Context<'_> {
     }
 }
 
+/// When the commands of a script run and its objects are linked.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Turn {
+    BeforeQt,
+    AfterQt,
+    Last,
+}
+
 fn include_flag(dir: impl AsRef<Path>) -> String {
     format!("-I{}", dir.as_ref().display())
 }
@@ -78,22 +84,14 @@ impl Inputs {
             quote_dirs: BTreeSet::new(),
             angle_dirs: BTreeSet::new(),
             qt: QtFiles::from_files(base, files, moc, unresolved, known)?,
-            dbus: dbus::discover(base, files, known)?,
-            translations: translations::discover(base, files)?,
             shaders: shaders::discover(base, files),
             scripted: Vec::new(),
         })
     }
 
-    /// Every generator with inputs, in the order their packages are linked.
+    /// Every generator with inputs.
     fn generators(&self) -> impl DoubleEndedIterator<Item = &dyn Generator> {
-        used([
-            &self.dbus,
-            &self.qt,
-            &self.translations,
-            &self.shaders,
-            &self.scripted,
-        ])
+        used([&self.qt, &self.shaders, &self.scripted])
     }
 
     pub fn is_empty(&self) -> bool {
@@ -133,11 +131,16 @@ impl Inputs {
     pub fn packages(&self, system: &System) -> Result<Vec<SysDep>, String> {
         let mut seen = BTreeSet::new();
         let mut packages = Vec::new();
+        let scripted = |turn| {
+            let inputs = self.scripted(turn);
+            inputs.flat_map(|i| Input::packages(i).map(|p| (p, i.path())))
+        };
         // Libraries that are only known by a header come last.
-        let all = self.scripted(true);
-        let all = all.flat_map(|i| Input::packages(i).map(|p| (p, i.path())));
-        let (headers, names): (Vec<_>, Vec<_>) = all
-            .chain(self.generators().flat_map(Generator::packages))
+        let (headers, names): (Vec<_>, Vec<_>) = scripted(Turn::BeforeQt)
+            .chain(Generator::packages(&self.qt))
+            .chain(scripted(Turn::AfterQt))
+            .chain(Generator::packages(&self.shaders))
+            .chain(scripted(Turn::Last))
             .partition(|(package, _)| matches!(package, Package::OfHeader(_)));
         for (package, path) in names.into_iter().chain(headers) {
             if seen.insert(package) {
@@ -179,8 +182,7 @@ impl Inputs {
     pub fn include_flags(&self, gen_dir: &Path) -> Vec<String> {
         let mut flags = self.public_include_flags(gen_dir);
         flags.extend(self.angle_dirs.iter().map(include_flag));
-        if !self.dbus.is_empty() {
-            // qdbusxml2cpp names its generated header relative to the project root.
+        if self.scripted.iter().any(scripted::Input::is_from_project) {
             flags.extend(["-iquote".into(), ".".into()]);
         }
         if self.qt.qml_module().is_some() {
@@ -191,28 +193,29 @@ impl Inputs {
 
     pub fn plan(&self, ctx: &Context) -> Plan {
         let mut plan = Plan::default();
-        self.plan_scripted(&mut plan, true, ctx);
-        for input in &self.dbus {
-            input.plan(&mut plan, &ctx.gen_dir.join("dbus"), ctx);
-        }
-        qt::plan(&mut plan, &self.qt, &self.translations, ctx);
+        self.plan_scripted(&mut plan, Turn::BeforeQt, ctx);
+        qt::plan(&mut plan, &self.qt, ctx);
+        self.plan_scripted(&mut plan, Turn::AfterQt, ctx);
         if !self.shaders.is_empty() {
             shaders::plan(&mut plan, self, ctx);
         }
-        self.plan_scripted(&mut plan, false, ctx);
+        self.plan_scripted(&mut plan, Turn::Last, ctx);
         plan
     }
 
-    /// The inputs of scripts that belong to the generators of Qt, or the others.
-    fn scripted(&self, qt: bool) -> impl Iterator<Item = &scripted::Input> {
-        self.scripted
-            .iter()
-            .filter(move |input| input.is_qt() == qt)
+    fn scripted(&self, turn: Turn) -> impl Iterator<Item = &scripted::Input> {
+        self.scripted.iter().filter(move |input| {
+            turn == match (input.is_qt(), input.is_resource()) {
+                (true, false) => Turn::BeforeQt,
+                (true, true) => Turn::AfterQt,
+                (false, _) => Turn::Last,
+            }
+        })
     }
 
-    fn plan_scripted(&self, plan: &mut Plan, qt: bool, ctx: &Context) {
+    fn plan_scripted(&self, plan: &mut Plan, turn: Turn, ctx: &Context) {
         let component = ctx.gen_dir.to_string_lossy();
-        for input in self.scripted(qt) {
+        for input in self.scripted(turn) {
             // Joining an empty folder would add a separator.
             let dir = match input.directory() {
                 "" => ctx.gen_dir.to_owned(),
@@ -224,26 +227,29 @@ impl Inputs {
 
     /// One line per generator, for `easypp info`.
     pub fn summary(&self) -> Vec<String> {
-        let listed = |input: &&scripted::Input| input.counted().is_none() && !input.follows();
-        let mut qt: Vec<_> = used([&self.qt])
-            .flat_map(Generator::summary)
-            .chain(self.scripted(true).filter(listed).map(Input::label))
-            .chain(used([&self.dbus, &self.translations]).flat_map(Generator::summary))
-            .collect();
+        let listed = |qt| {
+            let inputs = self.scripted.iter().filter(move |i| i.is_qt() == qt);
+            inputs
+                .filter(|i| i.counted().is_none() && !i.follows())
+                .map(Input::label)
+        };
+        let mut qt = Generator::summary(&self.qt);
+        qt.extend(listed(true));
         let mut counted = BTreeMap::<_, BTreeSet<_>>::new();
         for input in &self.scripted {
             if let Some(names) = input.counted() {
-                counted.entry(names).or_default().insert(input.path());
+                let counted = counted.entry(names).or_default();
+                counted.insert((input.path(), input.title()));
             }
         }
-        for ((program, inputs), paths) in counted {
-            qt.push(format!("{program}: {} {inputs}", paths.len()));
+        for ((program, name), inputs) in counted {
+            qt.push(format!("{program}: {} {name}", inputs.len()));
         }
         (!qt.is_empty())
             .then(|| format!("qt: {}", qt.join("; ")))
             .into_iter()
             .chain(used([&self.shaders]).flat_map(Generator::summary))
-            .chain(self.scripted(false).filter(listed).map(Input::label))
+            .chain(listed(false))
             .collect()
     }
 }

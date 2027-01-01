@@ -50,9 +50,7 @@ pub const QML_MANIFEST: &str = "easypp_qml.qrc";
 pub const QML_TYPEINFO: &str = "easypp.qmltypes";
 pub const QML_METATYPES: &str = "easypp_metatypes.json";
 
-pub mod dbus;
 pub mod shaders;
-pub mod translations;
 
 /// Find the SDK's metatype directory relative to the Qt installation's registrar.
 pub fn sdk_metatypes_directory(registrar: &Path) -> Option<PathBuf> {
@@ -393,7 +391,7 @@ fn qml_module(base: &Path) -> Result<Option<QmlModule>, String> {
         return Ok(None);
     };
     let uri = words.next().unwrap_or_default();
-    let valid = uri.split('.').all(dbus::cpp_identifier);
+    let valid = uri.split('.').all(cpp_identifier);
     if !valid || words.next().is_some() || directives.next().is_some() {
         return Err(format!(
             "{}: expected one valid QML module URI",
@@ -439,6 +437,14 @@ fn is_qt_ui(path: &Path) -> bool {
             _ => buffer.clear(),
         }
     }
+}
+
+fn cpp_identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == b'_')
+        && bytes.all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
 }
 
 /// The header that uic generates for a Qt Designer form. Empty for other
@@ -616,15 +622,11 @@ impl Manifest {
     }
 }
 
-/// Plans uic, moc, rcc, QML registration and translation bundles.
-pub(crate) fn plan(
-    plan: &mut Plan,
-    files: &QtFiles,
-    translations: &[translations::Input],
-    ctx: &Context,
-) {
+/// Plans uic, moc, rcc and QML registration.
+pub(crate) fn plan(plan: &mut Plan, files: &QtFiles, ctx: &Context) {
     let gen_dir = ctx.gen_dir;
-    let mut names = HashSet::new();
+    // Another part of easypp writes this one.
+    let mut names = HashSet::from(["qrc_easypp_translations.cpp".to_owned()]);
     // moc_a.cpp, or moc_a_2.cpp when two inputs share a stem.
     let mut unique = |stem: String, ext: &str| {
         let mut name = format!("{stem}{ext}");
@@ -762,11 +764,6 @@ pub(crate) fn plan(
         }
         manifest.compile(plan, ctx, "rcc (QML)", name, &output);
     }
-    if !translations.is_empty() {
-        let output = unique("qrc_easypp_translations".into(), ".cpp");
-        let name = format!("easypp_translations_{}", component_identifier(gen_dir));
-        translations::plan(plan, translations, &output, name, ctx);
-    }
 }
 
 pub fn component_identifier(gen_dir: &Path) -> String {
@@ -897,7 +894,7 @@ mod tests {
             moc_predefines: Path::new("gen/moc_predefs.h"),
         };
         let mut generated = Plan::default();
-        plan(&mut generated, &files, &[], &ctx);
+        plan(&mut generated, &files, &ctx);
         let ui: Vec<_> = generated.stage(Stage::Prepare).collect();
         assert_eq!(ui[0].output, PathBuf::from("gen/ui_window.h"));
         let moc: Vec<_> = generated.stage(Stage::Generate).collect();

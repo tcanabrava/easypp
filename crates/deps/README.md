@@ -16,7 +16,8 @@ It focuses on
   commands. `scripted` runs the Lua scripts that describe Flex and Bison
   (`grammar.lua`), GLib (`glib.lua`), gettext (`gettext.lua`), Protobuf and
   gRPC (`protobuf.lua`), Wayland (`wayland.lua`), KConfig (`kconfig.lua`), SOAP
-  (`soap.lua`) and the generators of installed libraries.
+  (`soap.lua`), Qt D-Bus (`dbus.lua`), Qt translations (`translations.lua`) and
+  the generators of installed libraries.
 - **Requirements.** `requirements` lists the headers and tools a project needs,
   for environments that supply them through modules.
 

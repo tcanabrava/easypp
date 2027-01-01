@@ -15,3 +15,6 @@ function by_stem(files)
   end
   return stems
 end
+
+-- `name` for a field with {placeholders}.
+function plain(name) return (name:gsub("[{}]", "%0%0")) end

@@ -2231,6 +2231,50 @@ fn kconfig_errors_name_the_configuration_and_the_schema() {
     );
 }
 
+#[test]
+fn qt_dbus_errors_name_the_xml_and_the_missing_header() {
+    let p = Project::temporary("qt-dbus-errors");
+    let includes = |header: &str| format!("#include \"dbus/{header}\"\nint main() {{}}\n");
+    p.write("src/bin/demo/main.cpp", &includes("echo_adaptor.h"))
+        .write("src/bin/demo/dbus/echo.xml", "<node/>\n");
+    let fails = |expected: &str| {
+        let error = p.fails(&["build"]);
+        assert!(error.contains(expected), "{error}");
+    };
+    fails("src/bin/demo/dbus/echo.xml: put adaptor XML under dbus/<ParentClass>/");
+    p.remove("src/bin/demo/dbus/echo.xml");
+    p.write("src/bin/demo/dbus/Receiver/echo.xml", "<node/>\n");
+    fails(
+        "src/bin/demo/dbus/Receiver/echo.xml: expected one header for D-Bus adaptor parent Receiver next to the dbus directory",
+    );
+    p.write("src/bin/demo/main.cpp", &includes("echo_proxy.h"))
+        .write("src/bin/demo/dbus/echo.xml", "<node/>\n");
+    fails(
+        "multiple D-Bus XML files match dbus/echo_proxy.h: src/bin/demo/dbus/Receiver/echo.xml, src/bin/demo/dbus/echo.xml",
+    );
+}
+
+#[test]
+fn qt_translation_errors_name_the_catalog() {
+    let p = Project::temporary("qt-translation-errors");
+    p.write("src/bin/demo/main.cpp", "int main() {}\n");
+    let fails = |catalog: &str, expected: &str| {
+        let catalog = format!("src/bin/demo/i18n/{catalog}");
+        p.write(&catalog, "<TS/>\n");
+        let error = p.fails(&["build"]);
+        assert!(error.contains(&format!("{catalog} {expected}")), "{error}");
+        p.remove(&catalog);
+    };
+    for misplaced in ["demo.ts", "fr/old/demo.po"] {
+        fails(misplaced, "should be in i18n/<locale>/<catalog>.po or .ts");
+    }
+    for invalid in ["fr/a.b.ts", "f r/demo.ts"] {
+        fails(invalid, "has an invalid Qt catalog or locale name");
+    }
+    p.write("src/bin/demo/i18n/pt-BR/demo.ts", "<TS/>\n");
+    fails("pt_BR/demo.po", "duplicates Qt catalog demo for pt_BR");
+}
+
 /// Exercises real KConfig output, including its generated Q_OBJECT class,
 /// transitive library headers, schema edits and recovery of either output.
 
