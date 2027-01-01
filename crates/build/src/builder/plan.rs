@@ -16,7 +16,7 @@ use easypp_core::{
     toolchain,
 };
 use easypp_deps::{
-    codegen::{self, DepfileFormat, Input, Stage, Step as CodegenStep, Tool},
+    codegen::{self, DepfileFormat, Stage, Step as CodegenStep, Tool},
     qt,
 };
 use std::borrow::Cow;
@@ -153,15 +153,16 @@ fn component<'a>(
     let mut cflags = build.cflags.clone();
     cflags.extend(inputs.include_flags(&gen_dir));
     // Headers of used libraries may include their generated headers.
-    let mut foreign_qml_metatypes = Vec::new();
+    let qml = inputs.qml_module().is_some();
+    let mut foreign_metatypes = inputs.sdk_metatypes.clone();
     for name in &build.compile_libs {
         let lib = &project.libs[name];
         let dir = self::gen_dir(opts, &lib_key(name));
         let codegen = &lib.build.codegen;
         cflags.extend(project.generated.include_flag(&lib.dir));
         cflags.extend(codegen.public_include_flags(&dir));
-        if inputs.qt.qml_module().is_some() && codegen.qt.has_moc_headers() {
-            foreign_qml_metatypes.push(dir.join(qt::QML_METATYPES));
+        if qml && codegen.moc_headers().next().is_some() {
+            foreign_metatypes.push(dir.join(qt::QML_METATYPES));
         }
     }
     let mut moc_flags = base_includes();
@@ -180,10 +181,13 @@ fn component<'a>(
         release: opts.release,
         tools: &project.tools,
         gen_dir: &gen_dir,
-        moc_flags: &moc_flags,
-        moc_predefines: &moc_predefines_path(opts),
-        collect_qml_metatypes,
-        foreign_qml_metatypes: &foreign_qml_metatypes,
+        moc: codegen::Moc {
+            flags: &moc_flags,
+            predefines: &moc_predefines_path(opts),
+            metatypes: qml || collect_qml_metatypes,
+            collect: collect_qml_metatypes,
+            foreign: &foreign_metatypes,
+        },
     });
     if let Some(runner) = &build.unity {
         plan.write(

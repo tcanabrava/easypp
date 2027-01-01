@@ -34,8 +34,9 @@ generator {
       })
     end
     local prefix = "/shaders"
-    if component.qml_module then
-      prefix = "/qt/qml/" .. component.qml_module:gsub("%.", "/") .. "/shaders"
+    local module = qml_module(component)
+    if module then
+      prefix = "/qt/qml/" .. module.uri:gsub("%.", "/") .. "/shaders"
     end
     table.insert(commands, {
       name = "rcc (shaders)",

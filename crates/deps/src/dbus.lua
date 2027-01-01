@@ -49,9 +49,13 @@ local function generate(xml, output, component)
     title = adaptor and "adaptor" or "proxy",
     imports = imports,
     outputs = { base .. ".cpp", base .. ".h" },
-    moc = "dbus/moc_" .. plain(output) .. ".cpp",
     command = command,
-  }
+  }, moc("dbus/moc_" .. plain(output) .. ".cpp", {
+    input = xml.path,
+    title = adaptor and "adaptor" or "proxy",
+    from = base .. ".h",
+    included = true,
+  })
 end
 
 generator {
@@ -63,7 +67,6 @@ generator {
   qt = true,
   counted = { "qdbusxml2cpp", "outputs" },
   cmake_directory = "qt-dbus",
-  includes_moc = true,
   from_project = true,
   describe = function(files, component)
     local owned = {}
@@ -84,7 +87,9 @@ generator {
         for i, file in ipairs(found) do paths[i] = file.path end
         error("multiple D-Bus XML files match " .. header .. ": " .. table.concat(paths, ", "), 0)
       elseif found then
-        table.insert(commands, generate(found[1], output, component))
+        local bindings, metadata = generate(found[1], output, component)
+        table.insert(commands, bindings)
+        table.insert(commands, metadata)
       end
     end
     return commands

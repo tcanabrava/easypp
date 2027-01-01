@@ -9,7 +9,7 @@ mod generator;
 mod inputs;
 mod tools;
 
-pub use generator::{Generator, Host, Input, Package};
+pub use generator::{Host, Moc, Package};
 pub use inputs::{Context, Inputs};
 pub(crate) use tools::find_tool;
 pub use tools::{Need, Tool, Tools};
@@ -119,10 +119,6 @@ pub struct Step {
     pub depfile_format: DepfileFormat,
 }
 
-pub(crate) fn has_extension(path: &Path, extension: &str) -> bool {
-    path.extension().is_some_and(|ext| ext == extension)
-}
-
 /// Command-line text for a path or argument.
 pub fn arg(value: impl AsRef<OsStr>) -> String {
     value.as_ref().to_string_lossy().into_owned()
@@ -205,18 +201,6 @@ impl Step {
     {
         self.cmd
             .extend(values.into_iter().map(|value| value.as_ref().to_owned()));
-        self
-    }
-
-    /// Pass the input as the next argument.
-    pub fn arg_input(mut self) -> Self {
-        self.cmd.push(self.input.clone().into());
-        self
-    }
-
-    /// Pass the output after `option`.
-    pub fn arg_output(mut self, option: &str) -> Self {
-        self.cmd.extend([option.into(), self.output.clone().into()]);
         self
     }
 

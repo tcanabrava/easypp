@@ -15,10 +15,10 @@ use easypp_core::{
     source::Lang,
     toolchain,
 };
-use easypp_deps::codegen::{DepfileFormat, Host, Input, Step, Tool};
+use easypp_deps::codegen::{DepfileFormat, Host, Tool};
 use easypp_deps::{
     codegen, dependency, glib, gsettings, qt,
-    scripted::{self, Only},
+    scripted::{self, CMakeUse, Only},
     system::SysDep,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -159,7 +159,7 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
         for source in sources.iter().map(PathBuf::as_path).chain(inputs.files()) {
             check_path(source)?;
         }
-        if let Some(qml) = &inputs.qt.qml {
+        if let Some(qml) = inputs.qml() {
             check_literal(&qml.prefix)?;
             check_path(&qml.base)?;
         }
@@ -187,11 +187,6 @@ struct CMake<'a>(&'a Project);
 impl Host for CMake<'_> {
     fn tool(&self, tool: Tool) -> PathBuf {
         program_reference(tool).into()
-    }
-
-    /// AUTOMOC runs moc on the headers among a target's sources.
-    fn moc(&self, _header: &Path, _output: PathBuf) -> Option<Step> {
-        None
     }
 
     fn source(&self, path: &Path) -> PathBuf {
@@ -435,7 +430,7 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
         qml_interfaces: lib_target
             .iter()
             .filter(|&(&name, _)| {
-                !shared && project.libs[name].build.codegen.qt.qml_module().is_some()
+                !shared && project.libs[name].build.codegen.qml_module().is_some()
             })
             .map(|(&name, target)| (name, format!("{qml_prefix}{target}")))
             .collect(),
@@ -837,8 +832,7 @@ fn install_library(
         bindings,
     )?;
     let inputs = &lib.build.codegen;
-    let registration =
-        inputs.qt.qml_module().is_some() || (targets.shared && inputs.has_resources());
+    let registration = inputs.qml_module().is_some() || (targets.shared && inputs.has_resources());
     let includes = if headers.is_empty() {
         String::new()
     } else {
@@ -1001,11 +995,11 @@ impl Sources {
 /// AUTOMOC only reads the definitions of a target, so repeat there the ones
 /// that compile rules give to all of its files.
 fn moc_definitions(project: &Project, build: &BuildInputs) -> Vec<String> {
-    let moc = &build.codegen.qt.moc;
+    let moc: Vec<_> = build.codegen.moc_files().collect();
     if moc.is_empty() {
         return Vec::new();
     }
-    let definitions = |source: &PathBuf| {
+    let definitions = |source: &Path| {
         let options: Vec<_> = project.compile_options(source).cloned().collect();
         let expanded = toolchain::expanded_compile_flags(&options);
         let mut out: Vec<&str> = Vec::new();
@@ -1023,7 +1017,8 @@ fn moc_definitions(project: &Project, build: &BuildInputs) -> Vec<String> {
             .map(|value| format!("-D{value}"))
             .collect::<Vec<_>>()
     };
-    let mut files = moc.iter().chain(&build.sources).map(definitions);
+    let sources = build.sources.iter().map(PathBuf::as_path);
+    let mut files = moc.into_iter().chain(sources).map(definitions);
     let mut common = files.next().unwrap_or_default();
     for other in files {
         common.retain(|flag| other.contains(flag));
@@ -1045,10 +1040,10 @@ fn component_sources(
         // AUTOUIC looks for a form only next to the source that uses it.
         form_dirs: build
             .codegen
-            .qt
-            .ui
+            .scripted
             .iter()
-            .filter_map(|form| form.parent())
+            .filter(|input| input.tool() == Some(Tool::Uic))
+            .filter_map(|form| form.path().parent())
             .map(|dir| format!("\"{}\"", build_source_body(project, dir)))
             .collect(),
         quote_dirs: build
@@ -1101,14 +1096,16 @@ fn component_sources(
         );
         files.push(format!("${{{var}}}"));
     }
-    // List Q_OBJECT headers and .ui forms for AUTOMOC and AUTOUIC.
-    files.extend(
+    // List Q_OBJECT headers, .ui forms and resources for AUTOMOC, AUTOUIC and
+    // AUTORCC.
+    let listed = |inputs: &codegen::Inputs, resource| -> Vec<_> {
+        let inputs = inputs.scripted.iter();
         inputs
-            .qt
-            .moc_headers()
-            .chain(inputs.qt.ui.iter().map(PathBuf::as_path))
-            .map(|p| source_path(project, dir, p)),
-    );
+            .filter(|input| input.cmake() == CMakeUse::Source && input.is_resource() == resource)
+            .map(|input| source_path(project, dir, input.path()))
+            .collect()
+    };
+    files.extend(listed(inputs, false));
     // Shared libraries own their resources. Static programs collect them from
     // all linked libraries, except Qt resources owned by a named QML module.
     let own = program || names.shared;
@@ -1131,15 +1128,15 @@ fn component_sources(
         generated_options(w, &step.output, builder::generated_c_flags(&step.output));
         files.push(format!("\"{}\"", step.output.display()));
     }
-    let qt_inputs = (own || inputs.qt.qml_module().is_some())
+    let qt_inputs = (own || inputs.qml_module().is_some())
         .then_some(inputs)
         .into_iter()
-        .chain(inherited.filter(|i| i.qt.qml_module().is_none()));
+        .chain(inherited.filter(|i| i.qml_module().is_none()));
     for (index, inputs) in qt_inputs.filter(|i| i.uses(Tool::Rcc)).enumerate() {
         let id = format!("{}_{index}", qt::component_identifier(Path::new(target)));
         qt_resource_sources(w, project, inputs, target, index, files);
-        files.extend(inputs.qt.qrc.iter().map(|p| source_path(project, dir, p)));
-        qml_resources(&mut sources.qml, project, target, dir, &inputs.qt, &id);
+        files.extend(listed(inputs, true));
+        qml_resources(&mut sources.qml, project, target, dir, inputs, &id);
     }
     sources
 }
@@ -1300,6 +1297,7 @@ fn qt_resource_sources(
     let mut plan = codegen::Plan::default();
     let host = CMake(project);
     let scripted = inputs.scripted.iter();
+    let scripted = scripted.filter(|input| input.cmake() == CMakeUse::Run);
     let resources = || scripted.clone().filter(|i| i.is_resource() && i.is_qt());
     // Commands that differ between builds write to a folder for each.
     let differing: BTreeSet<_> = resources()
@@ -1332,7 +1330,8 @@ fn script_sources(
     let own = inputs
         .scripted
         .iter()
-        .filter(|input| !input.is_resource() && input.cmake_function().is_none());
+        .filter(|input| input.cmake() == CMakeUse::Run && !input.is_resource())
+        .filter(|input| input.cmake_function().is_none());
     let mut found = None;
     for (index, input) in own.enumerate() {
         let dir = binding_directory(input.cmake_directory(), target);
@@ -1461,12 +1460,12 @@ fn qml_resources(
     project: &Project,
     target: &str,
     dir: &Path,
-    files: &qt::QtFiles,
+    inputs: &codegen::Inputs,
     id: &str,
 ) {
-    let Some(qml) = &files.qml else { return };
+    let Some(qml) = inputs.qml() else { return };
     let args = if let Some(module) = &qml.module {
-        for header_dir in files.qml_header_dirs() {
+        for header_dir in inputs.qml_header_dirs() {
             let _ = writeln!(
                 w,
                 "target_include_directories({target} PRIVATE {})",
@@ -1526,7 +1525,7 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &TargetNames
     let shared = names.shared;
     let inputs = &lib.build.codegen;
     let target = &names.build[lib.name.as_str()];
-    let named_qml = inputs.qt.qml_module().is_some();
+    let named_qml = inputs.qml_module().is_some();
     let dir = &lib.dir;
     let generator = generator_commands(w, project, dir, target, &names.generator_prefix);
     let cmake_dir = library_cmake_dir(lib);
@@ -1579,7 +1578,8 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &TargetNames
                     "add_library({interface} INTERFACE)\ntarget_link_libraries({interface} INTERFACE\n  \"$<BUILD_INTERFACE:$<LINK_LIBRARY:WHOLE_ARCHIVE,{target}>>\"\n  \"$<INSTALL_INTERFACE:$<LINK_LIBRARY:WHOLE_ARCHIVE,${{PROJECT_NAME}}::{interface}>>\")"
                 );
             }
-        } else if names.foreign_metatypes.contains(lib.name.as_str()) && inputs.qt.has_moc_headers()
+        } else if names.foreign_metatypes.contains(lib.name.as_str())
+            && inputs.moc_headers().next().is_some()
         {
             let _ = writeln!(w, "qt6_extract_metatypes({target})");
         }

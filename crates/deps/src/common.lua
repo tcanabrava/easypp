@@ -24,3 +24,19 @@ function escape(text)
   local names = { ["<"] = "&lt;", [">"] = "&gt;", ["&"] = "&amp;", ["'"] = "&apos;", ['"'] = "&quot;" }
   return (text:gsub("[<>&'\"]", names))
 end
+
+-- moc for a file, or for the header `from` that another command generates.
+function moc(output, fields)
+  local command = {
+    name = "moc",
+    stage = "generate",
+    cmake = "skip",
+    outputs = output,
+    depfile = output .. ".d",
+    command = {
+      "moc", "{moc_flags}", "--output-dep-file", "--dep-file-path", "{depfile}", "{input}", "-o", "{output1}",
+    },
+  }
+  for name, value in pairs(fields) do command[name] = value end
+  return command
+end

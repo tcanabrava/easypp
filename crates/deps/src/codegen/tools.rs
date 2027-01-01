@@ -1,7 +1,7 @@
 //! Every external code generator easypp runs, where to find it, and what to
 //! install when it is missing.
 
-use super::{Host, Step};
+use super::Host;
 use crate::scripted;
 use easypp_core::{cross, process};
 use std::collections::{BTreeMap, BTreeSet};
@@ -195,10 +195,6 @@ impl Tools {
 impl Host for Tools {
     fn tool(&self, tool: Tool) -> PathBuf {
         self.path(tool).to_owned()
-    }
-
-    fn moc(&self, _header: &Path, _output: PathBuf) -> Option<Step> {
-        None
     }
 }
 

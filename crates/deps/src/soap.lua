@@ -138,7 +138,6 @@ local function kdsoap_command(wsdl, header, component)
     name = "kdwsdl2cpp",
     input = wsdl,
     outputs = { base .. ".cpp", header },
-    moc = "moc_" .. base .. ".cpp",
     command = {
       "kdwsdl2cpp", "--use-local-files-only", server and { "--server" } or {},
       "--both", "{output_dir}/" .. base, "{input}",
@@ -148,7 +147,7 @@ local function kdsoap_command(wsdl, header, component)
       server and "KDSoap::kdsoap" or "Qt6Core",
       server and "Qt6Core" or nil,
     },
-  }
+  }, moc("moc_" .. base .. ".cpp", { input = wsdl, from = header })
 end
 
 local function gsoap_commands(wsdl, binding)
@@ -219,9 +218,10 @@ generator {
         table.insert(commands, interface)
         table.insert(commands, sources)
       else
-        local command = kdsoap_command(wsdl, binding.headers[1], component)
-        command.imports = schemas
-        table.insert(commands, command)
+        local bindings, metadata = kdsoap_command(wsdl, binding.headers[1], component)
+        bindings.imports = schemas
+        table.insert(commands, bindings)
+        table.insert(commands, metadata)
       end
     end
     return commands

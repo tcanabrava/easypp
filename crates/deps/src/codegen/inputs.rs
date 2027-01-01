@@ -1,20 +1,20 @@
 //! The code-generation inputs of one library or program.
 
-use super::{Generator, Host, Input, Need, Package, Plan, Role, Step, Tool, Tools};
-use crate::qt::{self, QtFiles};
-use crate::scripted;
+use super::{Host, Moc, Need, Package, Plan, Role, Tool, Tools};
+use crate::qt::{self, QmlModule, QmlResources};
+use crate::scripted::{self, CMakeUse};
 use crate::system::{SysDep, System};
-use easypp_core::{cond::Known, process};
+use easypp_core::{process, source::Lang};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, Clone)]
 pub struct Inputs {
-    /// moc, uic, rcc and QML inputs.
-    pub qt: QtFiles,
-    /// Files for the generators that Lua scripts describe.
+    /// The commands that Lua scripts describe, in the order their objects are linked.
     pub scripted: Vec<scripted::Input>,
+    /// What moc found in the Qt libraries that a QML module links.
+    pub sdk_metatypes: Vec<PathBuf>,
     /// Project folders with headers that generated files name without a folder.
     pub quote_dirs: BTreeSet<PathBuf>,
     /// Folders of the component with headers that its files include as <config.h>.
@@ -27,11 +27,7 @@ pub struct Context<'a> {
     pub tools: &'a Tools,
     /// The component's private output directory.
     pub gen_dir: &'a Path,
-    /// The component's -I/-D flags, so moc sees macros and base classes.
-    pub moc_flags: &'a [String],
-    pub moc_predefines: &'a Path,
-    pub collect_qml_metatypes: bool,
-    pub foreign_qml_metatypes: &'a [PathBuf],
+    pub moc: Moc<'a>,
 }
 
 impl Host for Context<'_> {
@@ -39,8 +35,8 @@ impl Host for Context<'_> {
         self.tools.path(tool).to_owned()
     }
 
-    fn moc(&self, header: &Path, output: PathBuf) -> Option<Step> {
-        Some(qt::moc_step(self, header, &output))
+    fn moc(&self) -> Moc<'_> {
+        self.moc
     }
 
     fn include(&self, dir: &Path, path: &Path) -> String {
@@ -58,62 +54,55 @@ impl Host for Context<'_> {
     }
 }
 
-/// When the commands of a script run and its objects are linked.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Turn {
-    BeforeQt,
-    AfterQt,
-    Last,
-}
-
 fn include_flag(dir: impl AsRef<Path>) -> String {
     format!("-I{}", dir.as_ref().display())
 }
 
-/// The generators among these that have inputs.
-fn used<const N: usize>(
-    generators: [&dyn Generator; N],
-) -> impl DoubleEndedIterator<Item = &dyn Generator> {
-    generators
-        .into_iter()
-        .filter(|generator| !generator.is_empty())
-}
-
 impl Inputs {
-    /// `files` are the files the component owns under `base`. Headers that
-    /// code generation provides are removed from `unresolved`.
-    pub fn discover(
-        base: &Path,
-        files: &[PathBuf],
-        moc: Vec<PathBuf>,
-        unresolved: &mut BTreeSet<String>,
-        known: &Known,
-    ) -> Result<Self, String> {
-        Ok(Self {
-            quote_dirs: BTreeSet::new(),
-            angle_dirs: BTreeSet::new(),
-            qt: QtFiles::from_files(base, files, moc, unresolved, known)?,
-            scripted: Vec::new(),
-        })
-    }
-
-    /// Every generator with inputs.
-    fn generators(&self) -> impl DoubleEndedIterator<Item = &dyn Generator> {
-        used([&self.qt, &self.scripted])
-    }
-
     pub fn is_empty(&self) -> bool {
-        self.generators().next().is_none()
+        self.scripted.is_empty()
     }
 
-    /// Project files that the generators read.
+    /// Project files that the generators read. Qt's CMake functions find those
+    /// that their sources name.
     pub fn files(&self) -> impl Iterator<Item = &Path> {
-        self.generators().flat_map(Generator::files)
+        self.scripted.iter().flat_map(|input| {
+            let imports = match input.cmake() {
+                CMakeUse::Source => &[],
+                CMakeUse::Run | CMakeUse::Skip => input.imports(),
+            };
+            std::iter::once(input.path()).chain(imports.iter().map(PathBuf::as_path))
+        })
     }
 
     /// Generators these inputs run, in discovery order.
     pub fn needs(&self) -> impl Iterator<Item = Need<'_>> {
-        self.generators().flat_map(Generator::needs)
+        let inputs = self.scripted.iter();
+        inputs.filter_map(|input| Some(Need::new(input.tool()?, input.path())))
+    }
+
+    /// Project files that moc reads.
+    pub fn moc_files(&self) -> impl Iterator<Item = &Path> {
+        let moc = |input: &&scripted::Input| input.tool() == Some(Tool::Moc) && !input.follows();
+        self.scripted.iter().filter(moc).map(scripted::Input::path)
+    }
+
+    /// Those that give a source of their own, unless another one includes it.
+    pub fn moc_headers(&self) -> impl Iterator<Item = &Path> {
+        self.moc_files().filter(|path| Lang::of(path).is_none())
+    }
+
+    pub fn qml(&self) -> Option<&QmlResources> {
+        self.scripted.iter().find_map(scripted::Input::qml)
+    }
+
+    pub fn qml_module(&self) -> Option<&QmlModule> {
+        self.qml()?.module.as_ref()
+    }
+
+    /// Folders with the headers that the registration of QML types includes.
+    pub fn qml_header_dirs(&self) -> BTreeSet<&Path> {
+        self.moc_headers().filter_map(Path::parent).collect()
     }
 
     pub fn uses(&self, tool: Tool) -> bool {
@@ -127,27 +116,23 @@ impl Inputs {
 
     /// Sources that contribute objects even to static archives.
     pub fn generates_sources(&self) -> bool {
-        self.generators().any(|g| g.produces(Role::Source))
+        self.scripted
+            .iter()
+            .any(|input| input.role() == Role::Source)
     }
 
     /// Generated resources register at startup even without a symbol reference.
     pub fn has_resources(&self) -> bool {
-        self.generators().any(|g| g.produces(Role::Resource))
+        self.scripted.iter().any(scripted::Input::is_resource)
     }
 
     /// Libraries the generated code uses, even when no source includes them.
     pub fn packages(&self, system: &System) -> Result<Vec<SysDep>, String> {
         let mut seen = BTreeSet::new();
         let mut packages = Vec::new();
-        let scripted = |turn| {
-            let inputs = self.scripted(turn);
-            inputs.flat_map(|i| Input::packages(i).map(|p| (p, i.path())))
-        };
         // Libraries that are only known by a header come last.
-        let (headers, names): (Vec<_>, Vec<_>) = scripted(Turn::BeforeQt)
-            .chain(Generator::packages(&self.qt))
-            .chain(scripted(Turn::AfterQt))
-            .chain(scripted(Turn::Last))
+        let (headers, names): (Vec<_>, Vec<_>) = (self.scripted.iter())
+            .flat_map(|input| input.packages().map(|package| (package, input.path())))
             .partition(|(package, _)| matches!(package, Package::OfHeader(_)));
         for (package, path) in names.into_iter().chain(headers) {
             if seen.insert(package) {
@@ -192,53 +177,50 @@ impl Inputs {
         if self.scripted.iter().any(scripted::Input::is_from_project) {
             flags.extend(["-iquote".into(), ".".into()]);
         }
-        if self.qt.qml_module().is_some() {
-            flags.extend(self.qt.qml_header_dirs().iter().map(include_flag));
+        if self.qml_module().is_some() {
+            flags.extend(self.qml_header_dirs().iter().map(include_flag));
         }
         flags
     }
 
     pub fn plan(&self, ctx: &Context) -> Plan {
         let mut plan = Plan::default();
-        self.plan_scripted(&mut plan, Turn::BeforeQt, ctx);
-        qt::plan(&mut plan, &self.qt, ctx);
-        self.plan_scripted(&mut plan, Turn::AfterQt, ctx);
-        self.plan_scripted(&mut plan, Turn::Last, ctx);
-        plan
-    }
-
-    fn scripted(&self, turn: Turn) -> impl Iterator<Item = &scripted::Input> {
-        self.scripted.iter().filter(move |input| {
-            turn == match (input.is_qt(), input.is_resource()) {
-                (true, false) => Turn::BeforeQt,
-                (true, true) => Turn::AfterQt,
-                (false, _) => Turn::Last,
-            }
-        })
-    }
-
-    fn plan_scripted(&self, plan: &mut Plan, turn: Turn, ctx: &Context) {
         let component = ctx.gen_dir.to_string_lossy();
-        for input in self.scripted(turn) {
+        for input in &self.scripted {
             // Joining an empty folder would add a separator.
             let dir = match input.directory() {
                 "" => ctx.gen_dir.to_owned(),
                 name => ctx.gen_dir.join(name),
             };
-            input.plan(plan, &dir, ctx, &component);
+            input.plan(&mut plan, &dir, ctx, &component);
         }
+        plan
     }
 
     /// One line per generator, for `easypp info`.
     pub fn summary(&self) -> Vec<String> {
         let listed = |qt| {
             let inputs = self.scripted.iter().filter(move |i| i.is_qt() == qt);
-            inputs
-                .filter(|i| i.counted().is_none() && !i.follows())
-                .map(Input::label)
+            inputs.filter(|i| i.counted().is_none() && !i.follows())
         };
-        let mut qt = Generator::summary(&self.qt);
-        qt.extend(listed(true));
+        let mut qt = Vec::new();
+        // These usually have many files.
+        for tool in [Tool::Moc, Tool::Uic, Tool::Rcc] {
+            let inputs = listed(true).filter(|input| input.tool() == Some(tool));
+            let names = inputs.filter_map(|input| input.path().file_name());
+            let names: Vec<_> = names.map(|name| name.to_string_lossy()).collect();
+            if !names.is_empty() {
+                qt.push(format!("{} {}", tool.name(), names.join(" ")));
+            }
+        }
+        if let Some(qml) = self.qml() {
+            qt.push(format!("qml: {} files", qml.files.len()));
+        }
+        let others = listed(true).filter(|input| {
+            use Tool::{Moc, QmlTypeRegistrar, Rcc, Uic};
+            !matches!(input.tool(), Some(Moc | Uic | Rcc | QmlTypeRegistrar))
+        });
+        qt.extend(others.map(scripted::Input::label));
         let mut counted = BTreeMap::<_, BTreeSet<_>>::new();
         for input in &self.scripted {
             if let Some(names) = input.counted() {
@@ -252,7 +234,7 @@ impl Inputs {
         (!qt.is_empty())
             .then(|| format!("qt: {}", qt.join("; ")))
             .into_iter()
-            .chain(listed(false))
+            .chain(listed(false).map(scripted::Input::label))
             .collect()
     }
 }
@@ -260,6 +242,87 @@ impl Inputs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codegen::Stage;
+
+    #[test]
+    fn plans_the_files_that_moc_generates() {
+        let tools = Tools::from_paths([(Tool::Moc, "/qt/moc".into())]);
+        let meta_objects: Vec<_> = ["a/main.cpp", "a/window.hpp", "b/window.hpp", "c/w.hpp"]
+            .map(|path| scripted::MetaObjects {
+                path: path.into(),
+                included_as: path.starts_with('c').then(|| "moc_window.cpp".into()),
+            })
+            .into();
+        let component = scripted::Component {
+            base: Path::new("src/bin/app"),
+            files: &[],
+            installed: &|_| false,
+            soap: &[],
+            meta_objects: &meta_objects,
+        };
+        let scripts = [scripted::Script::built_in()];
+        let inputs = Inputs {
+            scripted: scripted::discover(&scripts, &component, &mut BTreeSet::new()).unwrap(),
+            ..Inputs::default()
+        };
+        let ctx = Context {
+            release: true,
+            tools: &tools,
+            gen_dir: Path::new("gen"),
+            moc: Moc {
+                flags: &["-DX".into()],
+                predefines: Path::new("gen/moc_predefs.h"),
+                ..Moc::default()
+            },
+        };
+        let plan = inputs.plan(&ctx);
+        let outputs = |stage| -> Vec<_> {
+            let steps = plan.stage(stage);
+            steps.map(|step| (&*step.input, &*step.output)).collect()
+        };
+        assert_eq!(
+            outputs(Stage::Generate),
+            [
+                ("c/w.hpp", "gen/moc_window.cpp"),
+                ("a/window.hpp", "gen/moc_window_2.cpp"),
+                ("b/window.hpp", "gen/moc_window_3.cpp"),
+            ]
+            .map(|(input, output)| (Path::new(input), Path::new(output)))
+        );
+        // main.cpp can include moc_window.cpp. Writing both at once would leave
+        // main.moc older than its input, and the next build would repeat it.
+        assert_eq!(
+            outputs(Stage::MocSource),
+            [(Path::new("a/main.cpp"), Path::new("gen/main.moc"))]
+        );
+        let order = |stage| Stage::ALL.iter().position(|other| *other == stage);
+        assert!(order(Stage::Generate) < order(Stage::MocSource));
+        // Sources include the other two.
+        assert_eq!(
+            plan.sources().collect::<Vec<_>>(),
+            ["gen/moc_window_2.cpp", "gen/moc_window_3.cpp"].map(Path::new)
+        );
+        let step = plan.stage(Stage::Generate).nth(1).unwrap();
+        assert_eq!(
+            step.cmd,
+            [
+                "/qt/moc",
+                "-DX",
+                "--include",
+                "gen/moc_predefs.h",
+                "--output-dep-file",
+                "--dep-file-path",
+                "gen/moc_window_2.cpp.d",
+                "a/window.hpp",
+                "-o",
+                "gen/moc_window_2.cpp"
+            ]
+        );
+        assert_eq!(
+            step.inputs,
+            [Path::new("a/window.hpp"), Path::new("gen/moc_predefs.h")]
+        );
+    }
 
     #[test]
     fn schemas_need_the_programs_of_the_bindings_that_are_included() {
@@ -275,7 +338,7 @@ mod tests {
                         files: &files,
                         installed: &|_| false,
                         soap: &[],
-                        qml_module: None,
+                        meta_objects: &[],
                     },
                     &mut includes,
                 )

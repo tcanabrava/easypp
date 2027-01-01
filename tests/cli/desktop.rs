@@ -2177,21 +2177,24 @@ int main(int argc, char **argv) {
 
 #[test]
 #[cfg(target_os = "linux")]
-fn only_shader_names_must_be_utf8() {
+fn generators_ignore_unused_files_in_other_encodings() {
     use std::os::unix::ffi::OsStrExt;
-    let project = Project::temporary("qt shader encoding");
+    let project = Project::temporary("generator encoding");
     project.write("src/bin/check/main.cpp", "int main() {}\n");
-    let add = |folder: &[u8], name: &[u8]| {
+    let add = |folder: &[u8], name: &[u8], text: &str| {
         let base = project.dir.join("src/bin/check");
         let folder = base.join(std::ffi::OsStr::from_bytes(folder));
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join(std::ffi::OsStr::from_bytes(name)), "").unwrap();
+        fs::write(folder.join(std::ffi::OsStr::from_bytes(name)), text).unwrap();
     };
-    add(b"other/\xff", b"a.frag");
+    for name in ["a.frag", "a.proto", "a.ts", "a.js"] {
+        add(b"other/\xff", name.as_bytes(), "");
+    }
+    add(b"other", b"\xff.ui", "<interface/>");
     project.ok(&["build"]);
-    add(b"shaders", b"\xff.frag");
+    // Qt's tools cannot open such a file, and it is not left out silently.
+    add(b"shaders", b"\xff.frag", "");
     let error = project.fails(&["build"]);
-    assert!(error.contains("is not valid UTF-8"), "{error}");
     assert!(error.contains("src/bin/check/shaders/"), "{error}");
 }
 

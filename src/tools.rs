@@ -356,7 +356,7 @@ pub fn lint(project: &Project, opts: &Options) -> Result<bool, String> {
 fn lint_qml_modules(project: &Project, opts: &Options) -> Result<bool, String> {
     let mut ok = true;
     for target in project.targets() {
-        let Some(resources) = &target.build.codegen.qt.qml else {
+        let Some(resources) = target.build.codegen.qml() else {
             continue;
         };
         let Some(module) = &resources.module else {

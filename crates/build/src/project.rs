@@ -32,8 +32,7 @@ use easypp_core::{
     toolchain, ui,
 };
 use easypp_deps::{
-    codegen::{self, Input},
-    dependency, glib, gsettings, qt, scripted,
+    codegen, dependency, glib, gsettings, qt, scripted,
     system::{Flags, SysDep, System},
 };
 use std::cell::{OnceCell, RefCell};
@@ -132,7 +131,7 @@ impl BuildInputs {
                 };
                 (src.as_path(), lang)
             })
-            .chain(self.codegen.qt.moc_headers().map(|path| (path, Lang::Cpp)))
+            .chain(self.codegen.moc_headers().map(|path| (path, Lang::Cpp)))
             .chain(
                 self.codegen
                     .scripted
@@ -423,7 +422,7 @@ impl Project {
     /// Libraries whose metatypes must be available to a named QML module.
     pub fn qml_dependencies(&self) -> BTreeSet<&str> {
         self.build_inputs()
-            .filter(|build| build.codegen.qt.qml_module().is_some())
+            .filter(|build| build.codegen.qml_module().is_some())
             .flat_map(|build| &build.libs)
             .map(String::as_str)
             .collect()
@@ -1061,7 +1060,7 @@ impl Discovery<'_> {
         }
 
         let link = library.is_none() || self.opts.shared;
-        let qml = sdk_metatypes.filter(|_| build.codegen.qt.qml_module().is_some());
+        let qml = sdk_metatypes.filter(|_| build.codegen.qml_module().is_some());
         let deps = if link {
             build.linked_system(self.opts.shared)
         } else if qml.is_some() {
@@ -1078,7 +1077,7 @@ impl Discovery<'_> {
             }
         }
         if let Some(directory) = qml {
-            build.codegen.qt.set_sdk_metatypes(directory, &flags);
+            build.codegen.sdk_metatypes = qt::sdk_metatypes(directory, &flags);
         }
         if link {
             build.link_flags = flags;
@@ -1147,21 +1146,16 @@ impl Discovery<'_> {
         build: &mut BuildInputs,
         mut scan: includes::Scan,
     ) -> Result<(BTreeSet<String>, Vec<SysDep>), String> {
-        build.codegen = codegen::Inputs::discover(
-            entry,
-            &self.inventory[entry],
-            scan.moc,
-            &mut scan.external,
-            self.opts.known(),
-        )?;
+        let files = &self.inventory[entry];
+        let meta_objects = qt::meta_objects(files, scan.moc, &scan.external, self.opts.known())?;
         build.codegen.scripted = scripted::discover(
             &self.scripts,
             &scripted::Component {
                 base: entry,
-                files: &self.inventory[entry],
+                files,
                 installed: &|header| self.system.has_header(header),
                 soap: &self.config.soap,
-                qml_module: build.codegen.qt.qml_module().map(|module| &*module.uri),
+                meta_objects: &meta_objects,
             },
             &mut scan.external,
         )?;
@@ -1370,7 +1364,7 @@ fn check_cross_generators(target: &cross::Target, inputs: &codegen::Inputs) -> R
             target.triple.trim_end_matches(".static")
         ));
     }
-    if inputs.qt.qml_module().is_some() {
+    if inputs.qml_module().is_some() {
         return Err("QML modules are not available for cross targets.".into());
     }
     Ok(())

@@ -2402,7 +2402,7 @@ mod tests {
             files: &files,
             installed: &|_| false,
             soap: &[],
-            qml_module: None,
+            meta_objects: &[],
         };
         crate::scripted::discover(&scripts, &component, includes).unwrap()
     }
@@ -2455,8 +2455,10 @@ mod tests {
             ..Default::default()
         };
         let system = System::new(snapshot, Default::default(), Default::default());
-        let mut inputs = crate::codegen::Inputs::default();
-        inputs.qt.qrc.push("app.qrc".into());
+        let mut inputs = crate::codegen::Inputs {
+            scripted: scripted(&["app.qrc"], &mut BTreeSet::new()),
+            ..Default::default()
+        };
         assert_eq!(
             inputs.packages(&system).unwrap(),
             [SysDep::Pkg("qt6-core".into())]
@@ -2466,7 +2468,8 @@ mod tests {
         let wsdl = project.path().join("service.wsdl");
         fs::write(&wsdl, "<definitions/>").unwrap();
         let mut includes = BTreeSet::from(["wsdl_service.h".into()]);
-        inputs.scripted = scripted(&[wsdl.to_str().unwrap()], &mut includes);
+        let bindings = scripted(&[wsdl.to_str().unwrap()], &mut includes);
+        inputs.scripted.extend(bindings);
         assert!(includes.is_empty());
         assert_eq!(
             inputs.packages(&system).unwrap_err(),
