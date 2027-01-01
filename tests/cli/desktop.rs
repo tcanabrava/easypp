@@ -2372,10 +2372,14 @@ fn kde_kconfig_incremental_build() {
         )
     };
     p.write("src/libs/prefs/options.kcfg", &schema(7));
-    // This one has no Q_OBJECT.
+    // This one has no Q_OBJECT, and the next one another header extension.
     p.write(
         "src/libs/prefs/plain.kcfgc",
         "File=options.kcfg\nClassName=Plain\n",
+    );
+    p.write(
+        "src/libs/prefs/other.kcfgc",
+        "File=options.kcfg\nClassName=Other\nGenerateProperties=true\nHeaderExtension=hpp\n",
     );
     p.write(
         "src/libs/prefs/prefs.h",
@@ -2383,7 +2387,14 @@ fn kde_kconfig_incremental_build() {
     );
     p.write(
         "src/libs/prefs/prefs.cpp",
-        "#include \"prefs.h\"\n#include \"plain.h\"\nint count() { return Plain().count() == Options::count() ? Options::count() : -1; }\n",
+        r#"#include "prefs.h"
+#include "other.hpp"
+#include "plain.h"
+int count() {
+    const int n = Options::count();
+    return Plain().count() == n && Other().count() == n ? n : -1;
+}
+"#,
     );
     p.write("src/bin/check.cpp", "#include <QCoreApplication>\n#include <cstdlib>\n#include \"prefs/prefs.h\"\nint main(int argc, char **argv) { QCoreApplication app(argc, argv); return count() == std::atoi(argv[1]) ? 0 : 1; }\n");
     let first = p.ok(&["run", "check", "--", "7"]);

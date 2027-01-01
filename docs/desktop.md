@@ -95,8 +95,9 @@
   [CMake packages](build.md#libraries-that-only-ship-a-cmake-package) instead,
   without running CMake. `.kcfgc` files are discovered beside sources: their `File=`
   schema is passed to `kconfig_compiler_kf6`, generating `.h`/`.cpp` files before
-  moc and compilation. Schema/options edits and missing generated outputs trigger
-  regeneration. Generated files stay under `build/<profile>/gen/`.
+  moc and compilation. `HeaderExtension=` can name another header extension.
+  Schema/options edits and missing generated outputs trigger regeneration.
+  Generated files stay under `build/<profile>/gen/`.
 - **Runtime data**: put shared assets under `data/<application>/`.
   `easypp run` and `easypp debug` prepend the project's `data/` to `XDG_DATA_DIRS`.
   The [KMines example](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/kf6/kmines/) uses these conventions.
