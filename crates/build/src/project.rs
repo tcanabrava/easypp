@@ -1161,6 +1161,7 @@ impl Discovery<'_> {
                 files: &self.inventory[entry],
                 installed: &|header| self.system.has_header(header),
                 soap: &self.config.soap,
+                qml_module: build.codegen.qt.qml_module().map(|module| &*module.uri),
             },
             &mut scan.external,
         )?;

@@ -1,18 +1,18 @@
 //! The code-generation inputs of one library or program.
 
 use super::{Generator, Host, Input, Need, Package, Plan, Role, Step, Tool, Tools};
-use crate::qt::{self, QtFiles, shaders};
+use crate::qt::{self, QtFiles};
 use crate::scripted;
 use crate::system::{SysDep, System};
-use easypp_core::cond::Known;
+use easypp_core::{cond::Known, process};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, Clone)]
 pub struct Inputs {
     /// moc, uic, rcc and QML inputs.
     pub qt: QtFiles,
-    pub shaders: Vec<shaders::Input>,
     /// Files for the generators that Lua scripts describe.
     pub scripted: Vec<scripted::Input>,
     /// Project folders with headers that generated files name without a folder.
@@ -46,6 +46,15 @@ impl Host for Context<'_> {
     fn include(&self, dir: &Path, path: &Path) -> String {
         let project = "../".repeat(dir.components().count());
         format!("{project}{}", path.display())
+    }
+
+    fn only(&self, builds: &scripted::Only, word: OsString) -> Option<OsString> {
+        let found = builds.program.as_deref().is_none_or(process::in_path);
+        (builds.release == self.release && found).then_some(word)
+    }
+
+    fn shader_files(&self, source: &Path) -> Vec<PathBuf> {
+        qt::shader_files(source)
     }
 }
 
@@ -84,14 +93,13 @@ impl Inputs {
             quote_dirs: BTreeSet::new(),
             angle_dirs: BTreeSet::new(),
             qt: QtFiles::from_files(base, files, moc, unresolved, known)?,
-            shaders: shaders::discover(base, files),
             scripted: Vec::new(),
         })
     }
 
     /// Every generator with inputs.
     fn generators(&self) -> impl DoubleEndedIterator<Item = &dyn Generator> {
-        used([&self.qt, &self.shaders, &self.scripted])
+        used([&self.qt, &self.scripted])
     }
 
     pub fn is_empty(&self) -> bool {
@@ -139,7 +147,6 @@ impl Inputs {
         let (headers, names): (Vec<_>, Vec<_>) = scripted(Turn::BeforeQt)
             .chain(Generator::packages(&self.qt))
             .chain(scripted(Turn::AfterQt))
-            .chain(Generator::packages(&self.shaders))
             .chain(scripted(Turn::Last))
             .partition(|(package, _)| matches!(package, Package::OfHeader(_)));
         for (package, path) in names.into_iter().chain(headers) {
@@ -196,9 +203,6 @@ impl Inputs {
         self.plan_scripted(&mut plan, Turn::BeforeQt, ctx);
         qt::plan(&mut plan, &self.qt, ctx);
         self.plan_scripted(&mut plan, Turn::AfterQt, ctx);
-        if !self.shaders.is_empty() {
-            shaders::plan(&mut plan, self, ctx);
-        }
         self.plan_scripted(&mut plan, Turn::Last, ctx);
         plan
     }
@@ -248,7 +252,6 @@ impl Inputs {
         (!qt.is_empty())
             .then(|| format!("qt: {}", qt.join("; ")))
             .into_iter()
-            .chain(used([&self.shaders]).flat_map(Generator::summary))
             .chain(listed(false))
             .collect()
     }
@@ -272,6 +275,7 @@ mod tests {
                         files: &files,
                         installed: &|_| false,
                         soap: &[],
+                        qml_module: None,
                     },
                     &mut includes,
                 )

@@ -50,8 +50,6 @@ pub const QML_MANIFEST: &str = "easypp_qml.qrc";
 pub const QML_TYPEINFO: &str = "easypp.qmltypes";
 pub const QML_METATYPES: &str = "easypp_metatypes.json";
 
-pub mod shaders;
-
 /// Find the SDK's metatype directory relative to the Qt installation's registrar.
 pub fn sdk_metatypes_directory(registrar: &Path) -> Option<PathBuf> {
     let tools = registrar.parent()?;
@@ -625,8 +623,9 @@ impl Manifest {
 /// Plans uic, moc, rcc and QML registration.
 pub(crate) fn plan(plan: &mut Plan, files: &QtFiles, ctx: &Context) {
     let gen_dir = ctx.gen_dir;
-    // Another part of easypp writes this one.
-    let mut names = HashSet::from(["qrc_easypp_translations.cpp".to_owned()]);
+    // Easypp's scripts write these.
+    let reserved = ["qrc_easypp_translations.cpp", "qrc_easypp_shaders.cpp"];
+    let mut names = HashSet::from(reserved.map(str::to_owned));
     // moc_a.cpp, or moc_a_2.cpp when two inputs share a stem.
     let mut unique = |stem: String, ext: &str| {
         let mut name = format!("{stem}{ext}");
@@ -790,6 +789,29 @@ pub fn moc_flags(compile_flags: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// A shader and the files it includes. The depfile of qsb can omit those that
+/// another included file includes.
+pub(crate) fn shader_files(source: &Path) -> Vec<PathBuf> {
+    let mut pending = vec![source.to_owned()];
+    let mut visited = BTreeSet::new();
+    while let Some(path) = pending.pop() {
+        let Ok(path) = path.canonicalize() else {
+            continue;
+        };
+        if !visited.insert(path.clone()) {
+            continue;
+        }
+        if let (Some(dir), Ok(text)) = (path.parent(), fs::read_to_string(&path)) {
+            pending.extend(
+                include_tokens(&text, &Known::default())
+                    .iter()
+                    .map(|token| dir.join(include_target(token).0)),
+            );
+        }
+    }
+    visited.into_iter().collect()
 }
 
 /// Files listed in Qt resource manifests.

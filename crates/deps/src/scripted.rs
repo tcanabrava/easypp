@@ -1,8 +1,8 @@
 //! Code generators that a Lua script describes: easypp's own for Flex, Bison,
-//! GLib, gettext, Protocol Buffers, Wayland, KConfig, SOAP, Qt D-Bus and Qt
-//! translations, and those that installed libraries ship. A script names the
-//! files it recognizes and the commands for them. Easypp plans and runs these
-//! like its other generators.
+//! GLib, gettext, Protocol Buffers, Wayland, KConfig, SOAP, Qt D-Bus, Qt
+//! translations and Qt shaders, and those that installed libraries ship. A
+//! script names the files it recognizes and the commands for them. Easypp plans
+//! and runs these like its other generators.
 
 use crate::codegen::{self, DepfileFormat, Host, Package, Plan, Role, Stage, Step, Tool};
 use crate::qt;
@@ -39,7 +39,7 @@ const LIBRARY_FIELDS: [&str; 9] = [
 ];
 
 /// Those that easypp's own scripts can also use.
-const OWN_FIELDS: [&str; 30] = [
+const OWN_FIELDS: [&str; 31] = [
     // The output folder in CMake builds, if it has another name there.
     "cmake_directory",
     // A CMake package and its function that adds the generated sources to a
@@ -112,6 +112,8 @@ const OWN_FIELDS: [&str; 30] = [
     // `describe` gets a list of all files, and what the component includes. It
     // returns one command or a list of them.
     "together",
+    // For `together`: take only files from this folder of a component.
+    "within",
     // Other files to write, with their contents.
     "writes",
 ];
@@ -141,6 +143,7 @@ struct Rule {
     settings: bool,
     together: bool,
     resource: bool,
+    within: Option<String>,
     table: Table,
 }
 
@@ -177,6 +180,15 @@ struct Word {
     pieces: Vec<Piece>,
     /// The files from `share` that it needs. Without them it is left out.
     share: Vec<String>,
+    only: Option<Only>,
+}
+
+/// The builds that an argument is for.
+#[derive(Clone, Debug)]
+pub struct Only {
+    pub release: bool,
+    /// A program that must also be on PATH.
+    pub program: Option<String>,
 }
 
 /// A program that has to be on PATH.
@@ -262,6 +274,8 @@ pub struct Component<'a> {
     /// Whether a library has a header.
     pub installed: &'a dyn Fn(&str) -> bool,
     pub soap: &'a [SoapBinding],
+    /// The name of its QML module.
+    pub qml_module: Option<&'a str>,
 }
 
 impl Component<'_> {
@@ -286,6 +300,7 @@ impl Script {
             ("kconfig.lua", include_str!("kconfig.lua")),
             ("dbus.lua", include_str!("dbus.lua")),
             ("translations.lua", include_str!("translations.lua")),
+            ("shaders.lua", include_str!("shaders.lua")),
             ("gettext.lua", include_str!("gettext.lua")),
             ("grammar.lua", include_str!("grammar.lua")),
             ("glib.lua", include_str!("glib.lua")),
@@ -365,7 +380,8 @@ impl Script {
     /// What `describe` learns about a component: its folder, and the headers it
     /// includes that the project does not have. Of those that the rule asks for,
     /// `installed` has the ones of a library. `files()` lists all files of the
-    /// component, and `settings` has its settings from easypp.conf.
+    /// component, `settings` has its settings from easypp.conf, and `qml_module`
+    /// is the name of its QML module.
     fn component(
         &self,
         rule: &Rule,
@@ -375,6 +391,7 @@ impl Script {
         let component = self.lua.create_table()?;
         let folder = of.base.to_str().map(|base| base.replace('\\', "/"));
         component.set("folder", folder)?;
+        component.set("qml_module", of.qml_module)?;
         let includes = unresolved.iter().map(|name| (name.as_str(), true));
         component.set("includes", self.lua.create_table_from(includes)?)?;
         let installed = unresolved
@@ -423,9 +440,8 @@ impl Script {
         component: Option<Table>,
     ) -> mlua::Result<Vec<Input>> {
         let tables = files.iter().map(|path| {
-            let file = file_table(&self.lua, path)?;
-            if file.contains_key("folder")? {
-                return Ok(file);
+            if path.to_str().is_some() {
+                return file_table(&self.lua, path);
             }
             let error = format!("the path {} is not valid UTF-8", path.display());
             Err(Error::runtime(error))
@@ -549,10 +565,10 @@ impl Script {
         let depfile = output("depfile")?;
         let mut command = Vec::new();
         for words in self.words(get("command")?)? {
-            let group = matches!(words, Words::Group(_));
-            let words = match words {
-                Words::One(word) => vec![word],
-                Words::Group(words) => words,
+            let group = matches!(words, Words::Group(..));
+            let (words, only) = match words {
+                Words::One(word) => (vec![word], None),
+                Words::Group(words, only) => (words, only),
             };
             let words = words
                 .iter()
@@ -566,6 +582,7 @@ impl Script {
             command.extend(words.into_iter().map(|pieces| Word {
                 pieces,
                 share: share.clone(),
+                only: only.clone(),
             }));
         }
         let mut executable = executable(command.first().map(|word| &word.pieces))?;
@@ -648,6 +665,7 @@ impl Script {
             depfile_format: match optional("depfile_format")?.as_deref() {
                 Some("glib") => DepfileFormat::Glib,
                 Some("protoc") => DepfileFormat::Protoc,
+                Some("qsb") => DepfileFormat::Qsb,
                 _ => DepfileFormat::Make,
             },
             exact,
@@ -655,13 +673,27 @@ impl Script {
     }
 
     /// The words of a command. Easypp's own scripts can group some in a list.
+    /// With `build` as "debug" or "release", only such builds pass them, and
+    /// with `program` only if that one is on PATH too.
     fn words(&self, command: Value) -> mlua::Result<Vec<Words>> {
         match command {
             Value::Table(list) if self.package.is_none() => list
                 .sequence_values()
                 .map(|word| match word? {
                     Value::Table(words) => {
-                        strings("command", Value::Table(words)).map(Words::Group)
+                        let build = words.get::<Option<String>>("build")?;
+                        let only = match build.as_deref() {
+                            None => None,
+                            Some(build @ ("debug" | "release")) => Some(Only {
+                                release: build == "release",
+                                program: words.get("program")?,
+                            }),
+                            Some(other) => {
+                                let error = format!("unknown build type \"{other}\"");
+                                return Err(Error::runtime(error));
+                            }
+                        };
+                        Ok(Words::Group(strings("command", Value::Table(words))?, only))
                     }
                     word => string("command", word).map(Words::One),
                 })
@@ -677,7 +709,7 @@ impl Script {
 
 enum Words {
     One(String),
-    Group(Vec<String>),
+    Group(Vec<String>, Option<Only>),
 }
 
 impl Rule {
@@ -692,6 +724,16 @@ impl Rule {
     /// Whether it describes this file of a component on its own.
     fn recognizes(&self, path: &Path) -> bool {
         self.folders.is_empty() && !self.together && self.matches_path(path)
+    }
+
+    /// Whether it describes this file of a component together with others.
+    fn takes(&self, base: &Path, path: &Path) -> bool {
+        let Some(folder) = &self.within else {
+            return self.matches_path(path);
+        };
+        // Other encodings are an error here, instead of a file that is missing.
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        path.starts_with(base.join(folder)) && self.matches(Path::new(&*name))
     }
 
     fn includes(&self, header: &str) -> bool {
@@ -799,6 +841,7 @@ fn run(chunks: &[(&str, &str)], fields: Vec<&'static str>) -> mlua::Result<(Lua,
                 settings: table.contains_key("settings")?,
                 together: table.get("together")?,
                 resource: table.get("resource")?,
+                within: table.get("within")?,
                 table,
             })
         })
@@ -1199,7 +1242,7 @@ pub fn discover(
         for rule in rules.iter().filter(together) {
             let files: Vec<_> = files
                 .iter()
-                .filter(|path| rule.matches_path(path))
+                .filter(|path| rule.takes(component.base, path))
                 .cloned()
                 .collect();
             let wanted = if rule.includes.is_empty() {
@@ -1345,6 +1388,11 @@ impl Input {
             "{path} needs {}, which does not exist",
             program.display()
         ))
+    }
+
+    /// The arguments that are only for some builds.
+    pub fn only(&self) -> impl Iterator<Item = &Only> {
+        self.command.iter().filter_map(|word| word.only.as_ref())
     }
 
     pub fn depfile_format(&self) -> DepfileFormat {
@@ -1578,7 +1626,10 @@ impl Input {
                 self.command[1..]
                     .iter()
                     .filter(|word| word.share.iter().all(|name| share.contains_key(name)))
-                    .map(expand),
+                    .filter_map(|word| match &word.only {
+                        Some(only) => host.only(only, expand(word)),
+                        None => Some(expand(word)),
+                    }),
             );
         let share = share.values().filter(|(_, folder)| !folder);
         for path in share.map(|(path, _)| path).chain(&imports) {
@@ -1596,6 +1647,9 @@ impl Input {
         }
         if let Some(depfile) = &depfile {
             step = step.writes_depfile(depfile.clone(), self.depfile_format);
+        }
+        if self.depfile_format == DepfileFormat::Qsb {
+            step = step.dependencies(host.shader_files(&self.path));
         }
         step.tool = self.tool;
         step.stdout = self.stdout;

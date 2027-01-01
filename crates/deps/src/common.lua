@@ -18,3 +18,9 @@ end
 
 -- `name` for a field with {placeholders}.
 function plain(name) return (name:gsub("[{}]", "%0%0")) end
+
+-- `text` for an XML file.
+function escape(text)
+  local names = { ["<"] = "&lt;", [">"] = "&gt;", ["&"] = "&amp;", ["'"] = "&apos;", ['"'] = "&quot;" }
+  return (text:gsub("[<>&'\"]", names))
+end

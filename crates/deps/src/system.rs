@@ -2402,6 +2402,7 @@ mod tests {
             files: &files,
             installed: &|_| false,
             soap: &[],
+            qml_module: None,
         };
         crate::scripted::discover(&scripts, &component, includes).unwrap()
     }

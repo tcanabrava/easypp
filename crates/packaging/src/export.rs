@@ -16,9 +16,13 @@ use easypp_core::{
     toolchain,
 };
 use easypp_deps::codegen::{DepfileFormat, Host, Input, Step, Tool};
-use easypp_deps::{codegen, dependency, glib, gsettings, qt, scripted, system::SysDep};
+use easypp_deps::{
+    codegen, dependency, glib, gsettings, qt,
+    scripted::{self, Only},
+    system::SysDep,
+};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
@@ -215,6 +219,18 @@ impl Host for CMake<'_> {
 
     fn share(&self, program: &str, _: &OsStr, name: &str, _: &str) -> Option<PathBuf> {
         Some(format!("${{{}}}", share_variable(program, name)).into())
+    }
+
+    fn only(&self, builds: &Only, word: OsString) -> Option<OsString> {
+        let mut condition = "$<CONFIG:Debug>".to_owned();
+        if builds.release {
+            condition = format!("$<NOT:{condition}>");
+        }
+        if let Some(program) = &builds.program {
+            let program = program_variable(program);
+            condition = format!("$<AND:{condition},$<BOOL:${{{program}}}>>");
+        }
+        Some(format!("$<{condition}:{}>", word.display()).into())
     }
 }
 
@@ -591,16 +607,23 @@ endif()
         files.push((GENERATOR_PLAN.into(), format!("{snapshot}\n")));
         files.push(helper(RUN_GENERATOR, include_str!("export/generate.py")));
     }
-    if uses(Tool::Qsb) {
-        w.push_str("find_program(EASYPP_SPIRV_OPT spirv-opt PATHS ENV PATH NO_DEFAULT_PATH)\n\n");
+    let optional: BTreeSet<_> = project
+        .scripted_inputs()
+        .flat_map(|input| input.only())
+        .filter_map(|builds| builds.program.as_deref())
+        .collect();
+    for name in optional {
+        let variable = program_variable(name);
+        let _ = writeln!(
+            w,
+            "find_program({variable} {name} PATHS ENV PATH NO_DEFAULT_PATH)\n"
+        );
     }
     for &(format, path, body) in DEPFILE_HELPERS {
-        let scripted = || {
-            project
-                .scripted_inputs()
-                .any(|input| input.depfile_format() == format)
-        };
-        if (format == DepfileFormat::Qsb && uses(Tool::Qsb)) || scripted() {
+        if project
+            .scripted_inputs()
+            .any(|input| input.depfile_format() == format)
+        {
             files.push((path.into(), format!("{GENERATED}{DEPFILE_PATHS}{body}")));
         }
     }
@@ -1114,7 +1137,7 @@ fn component_sources(
         .chain(inherited.filter(|i| i.qt.qml_module().is_none()));
     for (index, inputs) in qt_inputs.filter(|i| i.uses(Tool::Rcc)).enumerate() {
         let id = format!("{}_{index}", qt::component_identifier(Path::new(target)));
-        qt_resource_sources(w, project, inputs, target, index, &id, files);
+        qt_resource_sources(w, project, inputs, target, index, files);
         files.extend(inputs.qt.qrc.iter().map(|p| source_path(project, dir, p)));
         qml_resources(&mut sources.qml, project, target, dir, &inputs.qt, &id);
     }
@@ -1272,34 +1295,25 @@ fn qt_resource_sources(
     inputs: &codegen::Inputs,
     target: &str,
     index: usize,
-    id: &str,
     sources: &mut Vec<String>,
 ) {
     let mut plan = codegen::Plan::default();
     let host = CMake(project);
     let scripted = inputs.scripted.iter();
-    for input in scripted.filter(|input| input.is_resource() && input.is_qt()) {
-        let dir = binding_directory(input.cmake_directory(), target);
-        let dir = Path::new(&dir).join(index.to_string());
+    let resources = || scripted.clone().filter(|i| i.is_resource() && i.is_qt());
+    // Commands that differ between builds write to a folder for each.
+    let differing: BTreeSet<_> = resources()
+        .filter(|input| input.only().next().is_some())
+        .map(|input| input.cmake_directory())
+        .collect();
+    for input in resources() {
+        let name = input.cmake_directory();
+        let mut dir = PathBuf::from(binding_directory(name, target));
+        if differing.contains(name) {
+            dir.push("$<CONFIG>");
+        }
+        dir.push(index.to_string());
         input.plan(&mut plan, &dir, &host, &format!("{target}_{index}"));
-    }
-    if !inputs.shaders.is_empty() {
-        let dir = binding_directory("qt-shaders", target);
-        let dir = Path::new(&dir).join(format!("$<CONFIG>/{index}"));
-        let flags = [
-            "$<$<CONFIG:Debug>:-g>",
-            "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${EASYPP_SPIRV_OPT}>>:-O>",
-        ];
-        qt::shaders::bundle(
-            &mut plan,
-            inputs,
-            &dir,
-            id,
-            &flags,
-            &host,
-            // CMake tracks transitive includes through the generated depfile.
-            |path| vec![host.source(path)],
-        );
     }
     emit_plan(w, &plan);
     sources.extend(plan.resources().map(|p| format!("\"{}\"", p.display())));

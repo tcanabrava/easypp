@@ -2119,6 +2119,83 @@ void main() { color = tint(); }
 }
 
 #[test]
+#[ignore = "requires Qt 6 Shader Tools and declarative tools"]
+fn qt_shaders_follow_the_build_type_and_the_qml_module() {
+    let project = Project::temporary("qt shader options");
+    project
+        .write(
+            "src/bin/check/main.cpp",
+            r#"#include <QCoreApplication>
+#include <QFile>
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    return !QFile::exists(":/qt/qml/Org/Example/shaders/a&b.vert.qsb") || !QFile::exists(":/own/note.txt");
+}
+"#,
+        )
+        .write("src/bin/check/qml/qmldir", "module Org.Example\n")
+        .write("src/bin/check/qml/Item.qml", "import QtQml\nQtObject {}\n")
+        .write(
+            "src/bin/check/shaders/a&b.vert",
+            "#version 440\nlayout(location = 0) in vec4 p;\nvoid main() { gl_Position = p; }\n",
+        )
+        // Its generated source has another name than that of the shaders.
+        .write(
+            "src/bin/check/easypp_shaders.qrc",
+            "<RCC><qresource prefix=\"/own\"><file>note.txt</file></qresource></RCC>\n",
+        )
+        .write("src/bin/check/note.txt", "note\n");
+
+    let command = |args: &[&str]| {
+        let output = project.ok(args);
+        let mut lines = output.lines();
+        let line = lines.find(|line| line.contains("--glsl")).expect(&output);
+        line.split(" --depfile").next().unwrap().to_owned()
+    };
+    let common = "--glsl 100es,120,150 --hlsl 50 --msl 12 -b";
+    let debug = command(&["run", "-v"]);
+    assert!(debug.ends_with(&format!("{common} -g")), "{debug}");
+    let release = command(&["run", "--release", "-v"]);
+    let optimize = if have("spirv-opt") { " -O" } else { "" };
+    assert!(
+        release.ends_with(&format!("{common}{optimize}")),
+        "{release}"
+    );
+
+    project.ok(&["export-cmake"]);
+    let cmake = fs::read_to_string(project.dir.join("src/bin/check/CMakeLists.txt")).unwrap();
+    for expected in [
+        r#""$<$<CONFIG:Debug>:-g>""#,
+        r#""$<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${EASYPP_SPIRV_OPT}>>:-O>""#,
+    ] {
+        assert!(cmake.contains(expected), "{expected} in\n{cmake}");
+    }
+    let root = fs::read_to_string(project.dir.join("CMakeLists.txt")).unwrap();
+    assert!(root.contains("find_program(EASYPP_SPIRV_OPT spirv-opt "));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn only_shader_names_must_be_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let project = Project::temporary("qt shader encoding");
+    project.write("src/bin/check/main.cpp", "int main() {}\n");
+    let add = |folder: &[u8], name: &[u8]| {
+        let base = project.dir.join("src/bin/check");
+        let folder = base.join(std::ffi::OsStr::from_bytes(folder));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(std::ffi::OsStr::from_bytes(name)), "").unwrap();
+    };
+    add(b"other/\xff", b"a.frag");
+    project.ok(&["build"]);
+    add(b"shaders", b"\xff.frag");
+    let error = project.fails(&["build"]);
+    assert!(error.contains("is not valid UTF-8"), "{error}");
+    assert!(error.contains("src/bin/check/shaders/"), "{error}");
+}
+
+#[test]
 #[ignore = "requires Qt 6 declarative tools, Qt Quick, and clang-tidy"]
 fn qt_qml_named_module_registers_and_lints_cpp_types() {
     let p = Project::new("qt-qml-module");

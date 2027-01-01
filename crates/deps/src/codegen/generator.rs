@@ -1,8 +1,9 @@
 //! What a code generator tells the build, and where its commands run.
 
 use super::{Need, Role, Step, Tool, arg};
+use crate::scripted::Only;
 use crate::system::{SysDep, System};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// The lookup rule is part of the requirement. A normalized name cannot
@@ -168,6 +169,17 @@ pub trait Host {
             .chain(["/usr/local", "/usr"].map(Path::new))
             .map(|prefix| prefix.join("share").join(path.trim_end_matches('/')));
         found.find(|path| path.exists())
+    }
+
+    /// An argument that only some builds pass, as the host writes it. None leaves
+    /// it out.
+    fn only(&self, _builds: &Only, _word: OsString) -> Option<OsString> {
+        None
+    }
+
+    /// A shader and the files it includes, unless the host finds those itself.
+    fn shader_files(&self, source: &Path) -> Vec<PathBuf> {
+        vec![self.source(source)]
     }
 
     /// Run `tool` on `input` to write `output`.
