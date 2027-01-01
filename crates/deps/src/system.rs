@@ -88,6 +88,19 @@ pub fn header_providers(opts: &Options) -> Option<String> {
     (!pins.is_empty()).then(|| serde_json::json!(pins).to_string())
 }
 
+/// Qt tests run without a display and report Qt's own warnings. Without a
+/// platform, Qt aborts before the first test function; without stderr
+/// logging, it sends the reason to the system journal. Variables the user
+/// set win, so `QT_QPA_PLATFORM=xcb easypp test` shows the windows.
+pub const QT_TEST_ENVIRONMENT: [(&str, &str); 2] = [
+    ("QT_QPA_PLATFORM", "offscreen"),
+    ("QT_FORCE_STDERR_LOGGING", "1"),
+];
+
+fn private_module(name: &str) -> Option<&str> {
+    name.strip_prefix("Qt6::")?.strip_suffix("Private")
+}
+
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -142,6 +155,15 @@ impl SysDep {
         match self {
             Self::Pkg(name) => easypp_core::source::MPI_PACKAGES.contains(&name.as_str()),
             Self::Lib { name, .. } => mpi_library(name),
+            _ => false,
+        }
+    }
+
+    /// Whether it belongs to Qt 6. Qt 5 is not supported.
+    pub fn is_qt(&self) -> bool {
+        match self {
+            Self::Pkg(name) => name.starts_with("Qt6"),
+            Self::CMake { qt, .. } => *qt,
             _ => false,
         }
     }
@@ -310,8 +332,9 @@ fn header_in_flags(flags: &[String], include: &str) -> Option<PathBuf> {
 }
 
 impl Package {
+    /// Headers never resolve to Qt 5.
     fn supported(&self) -> bool {
-        !crate::qt::is_unsupported_package(&self.name)
+        !self.name.starts_with("Qt5")
     }
 
     fn has_header(&self, include: &str) -> bool {
@@ -1315,7 +1338,7 @@ impl System {
         self.snapshot
             .packages
             .iter()
-            .filter(|package| crate::qt::private_module(&package.name).is_some())
+            .filter(|package| private_module(&package.name).is_some())
             .filter(|package| package.has_header(include))
             .map(|package| &package.name)
             .min_by_key(|name| (name.len(), *name))
@@ -1563,7 +1586,7 @@ impl System {
             }
         }
         // Qt is built with QT_REDUCE_RELOCATIONS: code using it must be -fPIC.
-        if deps.iter().any(crate::qt::is_qt) {
+        if deps.iter().any(SysDep::is_qt) {
             push_unique(&mut out, "-fPIC".into());
         }
         if deps
@@ -1819,7 +1842,7 @@ impl System {
             return Ok(flags.clone());
         }
         let package = &self.snapshot.packages[self.by_exact_name[name]];
-        let flags = if let Some(module) = crate::qt::private_module(name) {
+        let flags = if let Some(module) = private_module(name) {
             let (mut cflags, libs) = self.flags_for(&format!("Qt6{module}"));
             let version = package.include_dirs[0].file_name().unwrap();
             let private_includes: Vec<_> = package_include_dirs(&cflags)
@@ -2403,6 +2426,7 @@ mod tests {
             installed: &|_| false,
             soap: &[],
             meta_objects: &[],
+            known: &Default::default(),
         };
         crate::scripted::discover(&scripts, &component, includes).unwrap()
     }

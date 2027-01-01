@@ -6,7 +6,6 @@ pub mod cmake;
 pub mod codegen;
 pub mod glib;
 pub mod gsettings;
-pub mod qt;
 pub mod requirements;
 pub mod scripted;
 pub mod system;

@@ -1,8 +1,7 @@
 //! The code-generation inputs of one library or program.
 
 use super::{Host, Moc, Need, Package, Plan, Role, Tool, Tools};
-use crate::qt::{self, QmlModule, QmlResources};
-use crate::scripted::{self, CMakeUse};
+use crate::scripted::{self, CMakeUse, QmlModule, QmlResources};
 use crate::system::{SysDep, System};
 use easypp_core::{process, source::Lang};
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,8 +48,8 @@ impl Host for Context<'_> {
         (builds.release == self.release && found).then_some(word)
     }
 
-    fn shader_files(&self, source: &Path) -> Vec<PathBuf> {
-        qt::shader_files(source)
+    fn tracks(&self) -> bool {
+        true
     }
 }
 
@@ -90,6 +89,11 @@ impl Inputs {
     /// Those that give a source of their own, unless another one includes it.
     pub fn moc_headers(&self) -> impl Iterator<Item = &Path> {
         self.moc_files().filter(|path| Lang::of(path).is_none())
+    }
+
+    /// The file with what moc found in them, for the QML modules of others.
+    pub fn metatypes(&self) -> Option<&Path> {
+        self.scripted.iter().find_map(scripted::Input::metatypes)
     }
 
     pub fn qml(&self) -> Option<&QmlResources> {
@@ -247,22 +251,32 @@ mod tests {
     #[test]
     fn plans_the_files_that_moc_generates() {
         let tools = Tools::from_paths([(Tool::Moc, "/qt/moc".into())]);
-        let meta_objects: Vec<_> = ["a/main.cpp", "a/window.hpp", "b/window.hpp", "c/w.hpp"]
-            .map(|path| scripted::MetaObjects {
-                path: path.into(),
-                included_as: path.starts_with('c').then(|| "moc_window.cpp".into()),
-            })
-            .into();
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        // The name in the #include belongs to the header in the same folder.
+        std::fs::create_dir(path("c")).unwrap();
+        std::fs::write(path("c/paint.cpp"), "#include \"moc_window.cpp\"\n").unwrap();
+        let meta_objects = [
+            "a/main.cpp",
+            "b-c/window.hpp",
+            "b/window.hpp",
+            "a/window.hpp",
+            "c/window.hpp",
+        ]
+        .map(path);
+        let files = [&[path("c/paint.cpp")], &meta_objects[1..]].concat();
         let component = scripted::Component {
-            base: Path::new("src/bin/app"),
-            files: &[],
+            base: dir.path(),
+            files: &files,
             installed: &|_| false,
             soap: &[],
             meta_objects: &meta_objects,
+            known: &Default::default(),
         };
+        let mut includes = BTreeSet::from(["moc_window.cpp".to_owned()]);
         let scripts = [scripted::Script::built_in()];
         let inputs = Inputs {
-            scripted: scripted::discover(&scripts, &component, &mut BTreeSet::new()).unwrap(),
+            scripted: scripted::discover(&scripts, &component, &mut includes).unwrap(),
             ..Inputs::default()
         };
         let ctx = Context {
@@ -275,32 +289,41 @@ mod tests {
                 ..Moc::default()
             },
         };
+        assert!(includes.is_empty());
         let plan = inputs.plan(&ctx);
         let outputs = |stage| -> Vec<_> {
             let steps = plan.stage(stage);
-            steps.map(|step| (&*step.input, &*step.output)).collect()
+            steps
+                .map(|step| (step.input.clone(), step.output.clone()))
+                .collect()
         };
         assert_eq!(
             outputs(Stage::Generate),
             [
-                ("c/w.hpp", "gen/moc_window.cpp"),
+                ("c/window.hpp", "gen/moc_window.cpp"),
                 ("a/window.hpp", "gen/moc_window_2.cpp"),
                 ("b/window.hpp", "gen/moc_window_3.cpp"),
+                ("b-c/window.hpp", "gen/moc_window_4.cpp"),
             ]
-            .map(|(input, output)| (Path::new(input), Path::new(output)))
+            .map(|(input, output)| (path(input), PathBuf::from(output)))
         );
         // main.cpp can include moc_window.cpp. Writing both at once would leave
         // main.moc older than its input, and the next build would repeat it.
         assert_eq!(
             outputs(Stage::MocSource),
-            [(Path::new("a/main.cpp"), Path::new("gen/main.moc"))]
+            [(path("a/main.cpp"), PathBuf::from("gen/main.moc"))]
         );
         let order = |stage| Stage::ALL.iter().position(|other| *other == stage);
         assert!(order(Stage::Generate) < order(Stage::MocSource));
-        // Sources include the other two.
+        // Sources include the first one and main.moc.
         assert_eq!(
             plan.sources().collect::<Vec<_>>(),
-            ["gen/moc_window_2.cpp", "gen/moc_window_3.cpp"].map(Path::new)
+            [
+                "gen/moc_window_2.cpp",
+                "gen/moc_window_3.cpp",
+                "gen/moc_window_4.cpp"
+            ]
+            .map(Path::new)
         );
         let step = plan.stage(Stage::Generate).nth(1).unwrap();
         assert_eq!(
@@ -313,14 +336,44 @@ mod tests {
                 "--output-dep-file",
                 "--dep-file-path",
                 "gen/moc_window_2.cpp.d",
-                "a/window.hpp",
+                path("a/window.hpp").to_str().unwrap(),
                 "-o",
                 "gen/moc_window_2.cpp"
             ]
         );
         assert_eq!(
             step.inputs,
-            [Path::new("a/window.hpp"), Path::new("gen/moc_predefs.h")]
+            [path("a/window.hpp"), PathBuf::from("gen/moc_predefs.h")]
+        );
+    }
+
+    #[test]
+    fn resource_paths_follow_xml_text_and_ignore_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("app.qrc");
+        std::fs::write(
+            &manifest,
+            r#"<RCC><qresource>
+                <!-- <file>unused.qml</file> -->
+                <file alias="a>b">A &amp; B&#46;qml</file>
+                <file>&unknown;.qml</file>
+                <file><![CDATA[ data&more.txt ]]></file>
+            </qresource></RCC>"#,
+        )
+        .unwrap();
+        let component = scripted::Component {
+            base: dir.path(),
+            files: &[manifest],
+            installed: &|_| false,
+            soap: &[],
+            meta_objects: &[],
+            known: &Default::default(),
+        };
+        let scripts = [scripted::Script::built_in()];
+        let inputs = scripted::discover(&scripts, &component, &mut BTreeSet::new()).unwrap();
+        assert_eq!(
+            inputs[0].imports(),
+            ["A & B.qml", " data&more.txt "].map(|path| dir.path().join(path))
         );
     }
 
@@ -339,6 +392,7 @@ mod tests {
                         installed: &|_| false,
                         soap: &[],
                         meta_objects: &[],
+                        known: &Default::default(),
                     },
                     &mut includes,
                 )

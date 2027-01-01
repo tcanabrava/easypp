@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 /// Where a tool is installed.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -198,10 +199,20 @@ impl Host for Tools {
     }
 }
 
-/// A tool that discovery itself needs, before it knows all inputs.
-/// `Tools::resolve` reports why one could not be found.
-pub(crate) fn find_tool(tool: Tool, target: Option<&cross::Target>) -> Option<PathBuf> {
-    locate(tool, &mut None, target).ok().flatten()
+/// The header that uic generates for a Qt Designer form. Empty for other
+/// `.ui` files, such as GTK's. None if uic is missing or rejects the form,
+/// which the build reports when it runs uic itself.
+pub fn form_header(form: &Path, target: Option<&cross::Target>) -> Option<String> {
+    static UIC: OnceLock<Option<PathBuf>> = OnceLock::new();
+    if scripted::xml_root(form).as_deref() != Some("ui") {
+        return Some(String::new());
+    }
+    let uic = UIC
+        .get_or_init(|| locate(Tool::Uic, &mut None, target).ok().flatten())
+        .as_ref()?;
+    let output = Command::new(uic).arg(form).output().ok()?;
+    let header = String::from_utf8_lossy(&output.stdout).into_owned();
+    output.status.success().then_some(header)
 }
 
 fn locate(

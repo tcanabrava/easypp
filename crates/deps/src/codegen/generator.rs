@@ -58,6 +58,23 @@ impl Default for Moc<'_> {
     }
 }
 
+/// The preprocessor flags among `compile_flags`, in the spelling moc accepts.
+pub fn moc_flags(compile_flags: &[String]) -> Vec<String> {
+    use easypp_core::toolchain::{Flag, compile_args};
+    let mut out = Vec::new();
+    for (kind, value) in compile_args(compile_flags) {
+        match kind {
+            Flag::Include | Flag::System | Flag::Search => out.push(format!("-I{value}")),
+            Flag::Framework => out.push(format!("-F{value}")),
+            Flag::Define => out.push(format!("-D{value}")),
+            Flag::Undefine => out.push(format!("-U{value}")),
+            Flag::Header | Flag::Macros => out.extend(["--include".into(), value.into()]),
+            Flag::Other | Flag::Sysroot => {}
+        }
+    }
+    out
+}
+
 /// Where generator commands run: in this build, or in an exported CMake project.
 pub trait Host {
     fn tool(&self, tool: Tool) -> PathBuf;
@@ -120,8 +137,51 @@ pub trait Host {
         None
     }
 
-    /// A shader and the files it includes, unless the host finds those itself.
-    fn shader_files(&self, source: &Path) -> Vec<PathBuf> {
-        vec![self.source(source)]
+    /// Whether commands have to name all files whose changes run them again.
+    fn tracks(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_flags_for_moc() {
+        let flags = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            moc_flags(&flags(&[
+                "-isystem",
+                "/q",
+                "-DA=1",
+                "-fPIC",
+                "-Isrc/libs",
+                "-UA",
+                "-D",
+                "B",
+                "-include",
+                "config.h",
+                "--define-macro=WITH_QT",
+                "--undefine-macro",
+                "B",
+                "-Fframework",
+                "--imacros=build.h",
+            ])),
+            [
+                "-I/q",
+                "-DA=1",
+                "-Isrc/libs",
+                "-UA",
+                "-DB",
+                "--include",
+                "config.h",
+                "-DWITH_QT",
+                "-UB",
+                "-Fframework",
+                "--include",
+                "build.h",
+            ]
+        );
     }
 }

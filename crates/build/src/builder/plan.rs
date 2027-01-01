@@ -17,7 +17,7 @@ use easypp_core::{
 };
 use easypp_deps::{
     codegen::{self, DepfileFormat, Stage, Step as CodegenStep, Tool},
-    qt,
+    scripted::QmlModule,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -137,8 +137,8 @@ pub(crate) fn target_key(target: &Target) -> String {
     format!("{sub}/{name}")
 }
 
-pub fn qml_typeinfo_path(opts: &Options, target: &Target) -> PathBuf {
-    gen_dir(opts, &target_key(target)).join(qt::QML_TYPEINFO)
+pub fn qml_typeinfo_path(opts: &Options, target: &Target, module: &QmlModule) -> PathBuf {
+    gen_dir(opts, &target_key(target)).join(&module.typeinfo)
 }
 
 fn component<'a>(
@@ -161,14 +161,14 @@ fn component<'a>(
         let codegen = &lib.build.codegen;
         cflags.extend(project.generated.include_flag(&lib.dir));
         cflags.extend(codegen.public_include_flags(&dir));
-        if qml && codegen.moc_headers().next().is_some() {
-            foreign_metatypes.push(dir.join(qt::QML_METATYPES));
+        if qml && let Some(metatypes) = codegen.metatypes() {
+            foreign_metatypes.push(dir.join(metatypes));
         }
     }
     let mut moc_flags = base_includes();
     moc_flags.extend(cflags.iter().cloned());
     // moc gets explicit compiler flags but has no compiler default include paths.
-    let mut moc_flags = qt::moc_flags(&moc_flags);
+    let mut moc_flags = codegen::moc_flags(&moc_flags);
     if inputs.uses(Tool::Moc) {
         moc_flags.extend(
             project
@@ -206,7 +206,7 @@ fn component<'a>(
         }
         let options: Vec<_> = project.compile_options(&step.input).cloned().collect();
         step.cmd.extend(
-            qt::moc_flags(&toolchain::expanded_compile_flags(&options))
+            codegen::moc_flags(&toolchain::expanded_compile_flags(&options))
                 .into_iter()
                 .map(Into::into),
         );

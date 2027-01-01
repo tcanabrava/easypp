@@ -208,7 +208,7 @@ for stable behavior. Track architecture findings and measurements in the
 - [x] **HIGH · Missing or duplicated QML resources.** At `ec1c253`, a
   commented-out entry in a Qt manifest excluded `Main.qml` from the
   automatic bundle. An explicit entry in CDATA could also appear in
-  both bundles. [Qt discovery](crates/deps/src/qt.rs) now reads XML events
+  both bundles. [Qt discovery](crates/deps/src/qt.lua) now reads XML events
   for both resource selection and dependency tracking. The
   [Qt Quick regression](tests/cli/desktop.rs) failed before the fix and
   passed afterward on Linux in native and exported CMake builds.

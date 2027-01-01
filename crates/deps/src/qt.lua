@@ -49,7 +49,7 @@ function qml_module(component)
   if #names > 1 or #names[1] > 1 or not is_uri(uri) then
     error(qmldir.path .. ": expected one valid QML module URI", 0)
   end
-  local module = { uri = uri, qmldir = qmldir.path, major = 1, minor = 0 }
+  local module = { uri = uri, qmldir = qmldir.path, major = 1, minor = 0, typeinfo = "easypp.qmltypes" }
   local versions = directives(text, "export")
   if #versions > 0 then
     local major, minor = (versions[1][1] or ""):match("^(%d+)%.(%d+)$")
@@ -61,11 +61,91 @@ function qml_module(component)
   return module
 end
 
--- The files that need moc, with the name of its output.
+-- The folder and stem of the header behind moc_a.cpp or private/moc_a.cpp.
+local function moc_header(include)
+  local folder, name = include:match("^(.-)/?([^/]+)$")
+  local stem = (name or ""):match("^moc_(.*)%.cpp$")
+  if not stem or include:match("^/") or ("/" .. folder .. "/"):match("/%.%.?/") then return nil end
+  return folder, stem
+end
+
+-- The header of a component whose moc output `source` includes, if any.
+local function header_for(include, source, headers, needs_moc)
+  local folder, stem = moc_header(include)
+  local function within(file)
+    return folder == "" or ("/" .. file.folder):sub(-#folder - 1) == "/" .. folder
+  end
+  local found, needed = {}, {}
+  for _, header in ipairs(headers) do
+    if header.stem == stem and within(header) then
+      table.insert(found, header)
+      if needs_moc[header.path] then table.insert(needed, header) end
+    end
+  end
+  -- Another header can have the same name and nothing for moc.
+  if #needed > 0 then found = needed end
+  if #found < 2 then return found[1] end
+  local beside = source.folder .. (folder == "" and "" or "/" .. folder)
+  for _, header in ipairs(found) do
+    if header.folder == beside then return header end
+  end
+  error(source.path .. ": multiple moc headers match " .. include, 0)
+end
+
+-- The names by which sources include moc's output, by the path of its header.
+local function included_outputs(component, needs_moc)
+  local wanted, any = component.missing(), false
+  for name in pairs(wanted) do any = any or moc_header(name) ~= nil end
+  if not any then return {}, {} end
+  local headers, files = {}, component.files()
+  for _, file in ipairs(files) do
+    if file.header then table.insert(headers, file) end
+  end
+  local names, by_name, found = {}, {}, {}
+  for _, source in ipairs(files) do
+    if source.language == "c++" then
+      local includes, problem = source.included()
+      if not includes then error("cannot read " .. source.path .. ": " .. problem, 0) end
+      for _, include in ipairs(includes) do
+        local header = wanted[include] and moc_header(include) and header_for(include, source, headers, needs_moc)
+        if header then
+          local other = by_name[include]
+          if other and other.path ~= header.path then
+            error(other.path .. " and " .. header.path .. " both need the generated " .. include, 0)
+          end
+          by_name[include], names[header.path] = header, include
+          table.insert(found, header)
+        end
+      end
+    end
+  end
+  return names, found
+end
+
+-- The files for moc: those with Q_OBJECT or similar macros, and headers whose
+-- moc output a source includes.
+local function moc_files(component)
+  local files, needs_moc = component.meta_objects(), {}
+  for _, file in ipairs(files) do needs_moc[file.path] = true end
+  local names, headers = included_outputs(component, needs_moc)
+  for _, header in ipairs(headers) do
+    if not needs_moc[header.path] then
+      needs_moc[header.path] = true
+      table.insert(files, header)
+    end
+  end
+  for _, file in ipairs(files) do file.included_as = names[file.path] end
+  -- Folder by folder: a/b comes before a-b/c.
+  local function key(file) return (file.folder .. "/" .. file.name):gsub("/", "\0") end
+  table.sort(files, function(a, b) return key(a) < key(b) end)
+  return files
+end
+
+-- The files for moc, with the name of its output.
 local function moc_outputs(component)
   local names, found = {}, {}
   local function add(file, output) table.insert(found, { file = file, output = plain(output) }) end
-  local files = component.meta_objects()
+  local files = moc_files(component)
   -- Reserve the exact names that sources include before giving out others.
   for _, file in ipairs(files) do
     if file.included_as then
@@ -89,6 +169,7 @@ end
 generator {
   files = "*",
   meta_objects = true,
+  includes = "*moc_*.cpp",
   together = true,
   qt = true,
   describe = function(_, component)
@@ -147,6 +228,16 @@ generator {
   end,
 }
 
+-- The files that a resource manifest lists. rcc reports a broken one.
+local function resource_files(file)
+  local paths = {}
+  for _, element in ipairs(xml(file.path, { file = "text()" }) or {}) do
+    local _, path = project_file(file.folder, element.value)
+    table.insert(paths, path)
+  end
+  return paths
+end
+
 -- res.qrc gives qrc_res.cpp. Resources of a library are linked straight into
 -- each program that uses it: inside a static archive the linker would drop
 -- their self-registering object.
@@ -180,7 +271,7 @@ generator {
       table.insert(commands, {
         name = "rcc",
         input = file.path,
-        imports = resource_files(file.path),
+        imports = resource_files(file),
         outputs = plain(output),
         command = { "rcc", "--name", name, "{input}", "-o", "{output1}" },
       })
@@ -205,7 +296,7 @@ local function qml_files(component, folder, module)
   local listed, files = {}, {}
   for _, file in ipairs(component.files()) do
     if file.name:match("%.qrc$") then
-      for _, path in ipairs(resource_files(file.path)) do listed[canonical(path) or ""] = true end
+      for _, path in ipairs(resource_files(file)) do listed[canonical(path) or ""] = true end
     end
   end
   for _, file in ipairs(component.files()) do
@@ -246,7 +337,7 @@ generator {
     local function add(alias, source)
       table.insert(manifest, '  <file alias="' .. plain(escape(alias)) .. '">' .. source .. "</file>\n")
     end
-    local commands, typeinfo, paths = {}, "easypp.qmltypes", {}
+    local commands, typeinfo, paths = {}, module and module.typeinfo, {}
     if module then
       local command = {
         "qmltyperegistrar", "--import-name", module.uri,

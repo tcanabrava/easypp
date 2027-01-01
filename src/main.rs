@@ -6,6 +6,7 @@ mod invocation_env;
 mod jobs;
 mod project_options;
 mod project_templates;
+mod qml;
 mod template_catalog;
 mod tools;
 mod watch;
@@ -28,7 +29,6 @@ use easypp_core::{
 };
 use easypp_deps::{
     dependency::{self, sources},
-    qt,
     system::{SysDep, host_cache},
 };
 #[cfg(target_os = "linux")]
@@ -1158,7 +1158,7 @@ fn launch_program(
             .env_remove("EASYPP_EXPERIMENT_ROOT");
     }
     let status = if qml {
-        qt::run_qml(&mut command)
+        qml::run(&mut command)
     } else {
         foreground::status(&mut command)
     }

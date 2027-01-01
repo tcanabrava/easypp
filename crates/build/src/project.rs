@@ -32,7 +32,7 @@ use easypp_core::{
     toolchain, ui,
 };
 use easypp_deps::{
-    codegen, dependency, glib, gsettings, qt, scripted,
+    codegen, dependency, glib, gsettings, scripted,
     system::{Flags, SysDep, System},
 };
 use std::cell::{OnceCell, RefCell};
@@ -893,7 +893,7 @@ fn discover(
         .then(|| crate::hip::Toolkit::discover(opts))
         .transpose()?;
     let uses_cuda = dependencies.clone().any(|dep| *dep == SysDep::CudaRuntime);
-    let uses_qt = dependencies.any(qt::is_qt);
+    let uses_qt = dependencies.any(SysDep::is_qt);
     let mut tools = codegen::Tools::resolve(
         components
             .clone()
@@ -905,7 +905,7 @@ fn discover(
     tools.add_programs(scripted.chain(&data))?;
     let sdk_metatypes = tools
         .find(codegen::Tool::QmlTypeRegistrar)
-        .and_then(qt::sdk_metatypes_directory);
+        .and_then(sdk_metatypes_directory);
     let metatypes = sdk_metatypes.as_deref();
     for name in &lib_order {
         let lib = &libs[name];
@@ -1077,7 +1077,7 @@ impl Discovery<'_> {
             }
         }
         if let Some(directory) = qml {
-            build.codegen.sdk_metatypes = qt::sdk_metatypes(directory, &flags);
+            build.codegen.sdk_metatypes = linked_metatypes(directory, &flags);
         }
         if link {
             build.link_flags = flags;
@@ -1147,7 +1147,6 @@ impl Discovery<'_> {
         mut scan: includes::Scan,
     ) -> Result<(BTreeSet<String>, Vec<SysDep>), String> {
         let files = &self.inventory[entry];
-        let meta_objects = qt::meta_objects(files, scan.moc, &scan.external, self.opts.known())?;
         build.codegen.scripted = scripted::discover(
             &self.scripts,
             &scripted::Component {
@@ -1155,7 +1154,8 @@ impl Discovery<'_> {
                 files,
                 installed: &|header| self.system.has_header(header),
                 soap: &self.config.soap,
-                meta_objects: &meta_objects,
+                meta_objects: &scan.moc,
+                known: self.opts.known(),
             },
             &mut scan.external,
         )?;
@@ -1181,6 +1181,29 @@ impl Discovery<'_> {
         }
         Ok((scan.libs, packages))
     }
+}
+
+/// Find the SDK's metatype directory relative to the Qt installation's registrar.
+fn sdk_metatypes_directory(registrar: &Path) -> Option<PathBuf> {
+    let tools = registrar.parent()?;
+    let prefix = tools.parent()?;
+    [
+        tools.join("metatypes"),
+        prefix.join("metatypes"),
+        prefix.join("lib/metatypes"),
+    ]
+    .into_iter()
+    .find(|dir| dir.is_dir())
+}
+
+/// The Qt modules' own metadata, for those that a QML module links.
+fn linked_metatypes(directory: &Path, link_flags: &[String]) -> Vec<PathBuf> {
+    link_flags
+        .iter()
+        .filter_map(|flag| flag.strip_prefix("-lQt6"))
+        .map(|module| directory.join(format!("qt6{}_metatypes.json", module.to_lowercase())))
+        .filter(|file| file.is_file())
+        .collect()
 }
 
 /// Suggest a library prefix only for a visible, included project file.

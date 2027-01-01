@@ -726,7 +726,7 @@ and no archive for a library containing only a Designer form. The native
 plan check caught one more case during development. A vendor example with
 its own main function included its moc output, so that output could not
 contribute a separate object. The planner and classifier now use the same
-[Qt rule](../crates/deps/src/qt.rs).
+[Qt rule](../crates/deps/src/qt.lua).
 
 The [installation tests](../tests/cli/desktop.rs) also exercise a shared
 library containing only a GLib resource and an inline API. The installed
@@ -823,7 +823,7 @@ remain outstanding.
 
 ### Qt resource manifests after `ec1c253`
 
-[Qt discovery](../crates/deps/src/qt.rs) uses the existing XML reader to
+[Qt discovery](../crates/deps/src/qt.lua) uses the existing XML reader to
 identify resource paths for automatic QML bundles and native rebuilds.
 In two Linux CMake exports, a commented-out entry removed `Main.qml`
 from the automatic bundle, and CDATA left `Legacy.qml` in both bundles.
@@ -910,7 +910,7 @@ macOS and Windows checks remain outstanding.
 | MEDIUM · Frozen reports | [Reports](../crates/build/src/report.rs) expanded response files three times and could report a forced filename as a sysroot. One pass keeps the previous order of the three path groups. |
 | MEDIUM · ABI checks | [ABI selection](../crates/build/src/project/abi.rs) could interpret a directory named `-fshort-enums` as an ABI setting. Only standalone options and macro definitions participate now. |
 | HIGH · CMake rule paths | [Export](../crates/packaging/src/export.rs) left relative paths in long options and joined forced includes relative to the build directory. The [fixture](../tests/cli/editor_tools.rs) failed to find `extra/macros.h` before the fix. |
-| HIGH · Qt preprocessing | [moc](../crates/deps/src/qt.rs) emitted a signal C++ had excluded with `--undefine-macro`. The [fixture](../tests/cli/desktop.rs) also edits a nested header. AUTOMOC derives common definitions directly from parsed arguments. |
+| HIGH · Qt preprocessing | [moc](../crates/deps/src/codegen/generator.rs) emitted a signal C++ had excluded with `--undefine-macro`. The [fixture](../tests/cli/desktop.rs) also edits a nested header. AUTOMOC derives common definitions directly from parsed arguments. |
 
 ### Generator execution after `b0cc454`
 

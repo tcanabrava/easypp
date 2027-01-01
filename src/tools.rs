@@ -11,7 +11,6 @@ use easypp_core::{
     source::Lang,
     ui,
 };
-use easypp_deps::qt;
 use easypp_platforms::firmware;
 use std::collections::BTreeSet;
 use std::fs;
@@ -373,7 +372,7 @@ fn lint_qml_modules(project: &Project, opts: &Options) -> Result<bool, String> {
             .tools
             .find(easypp_deps::codegen::Tool::QmlLint)
             .ok_or("QML lint needs qmllint from Qt 6 declarative development tools")?;
-        let typeinfo = builder::qml_typeinfo_path(opts, target);
+        let typeinfo = builder::qml_typeinfo_path(opts, target, module);
         let staging = typeinfo.with_extension(format!("lint-{}", std::process::id()));
         fs::create_dir(&staging)
             .map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
@@ -381,7 +380,7 @@ fn lint_qml_modules(project: &Project, opts: &Options) -> Result<bool, String> {
         let result = (|| -> std::io::Result<_> {
             fs::create_dir_all(&module_dir)?;
             let mut qmldir = fs::read_to_string(&module.qmldir)?;
-            let typeinfo_name = qt::QML_TYPEINFO;
+            let typeinfo_name = module.typeinfo.as_str();
             if !qmldir.lines().any(|line| {
                 line.split_whitespace()
                     .take(2)

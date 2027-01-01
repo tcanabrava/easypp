@@ -9,10 +9,9 @@ mod generator;
 mod inputs;
 mod tools;
 
-pub use generator::{Host, Moc, Package};
+pub use generator::{Host, Moc, Package, moc_flags};
 pub use inputs::{Context, Inputs};
-pub(crate) use tools::find_tool;
-pub use tools::{Need, Tool, Tools};
+pub use tools::{Need, Tool, Tools, form_header};
 
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
@@ -245,6 +244,16 @@ impl Step {
         self.track_auxiliary = track;
         self
     }
+}
+
+/// A C++ identifier that no other component has.
+pub fn component_identifier(gen_dir: &Path) -> String {
+    gen_dir
+        .to_string_lossy()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// A file easypp writes itself, such as a resource manifest.

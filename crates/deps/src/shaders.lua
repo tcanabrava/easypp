@@ -1,5 +1,24 @@
 -- Qt shaders in shaders/. qsb compiles them to packs, which become resources.
 
+-- The files that a shader includes. The depfile of qsb can omit those that
+-- another included file includes.
+local function included_files(shader)
+  local found, pending = {}, { shader.beside(shader.name) }
+  local own = pending[1] and pending[1].path
+  while #pending > 0 do
+    local file = table.remove(pending)
+    if not found[file.path] then
+      found[file.path] = true
+      for _, name in ipairs(file.included() or {}) do
+        local other = file.beside(name)
+        if other then table.insert(pending, other) end
+      end
+    end
+  end
+  if own then found[own] = nil end
+  return sorted(found)
+end
+
 generator {
   files = { "*.vert", "*.frag", "*.comp" },
   within = "shaders",
@@ -24,6 +43,7 @@ generator {
         outputs = pack,
         depfile = pack .. ".d",
         depfile_format = "qsb",
+        tracks = included_files(file),
         command = {
           "qsb", "--glsl", compute and "310es,430" or "100es,120,150", "--hlsl", "50", "--msl", "12",
           file.name:match("%.vert$") and "-b" or {},

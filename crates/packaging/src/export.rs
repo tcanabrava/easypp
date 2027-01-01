@@ -17,9 +17,9 @@ use easypp_core::{
 };
 use easypp_deps::codegen::{DepfileFormat, Host, Tool};
 use easypp_deps::{
-    codegen, dependency, glib, gsettings, qt,
+    codegen, dependency, glib, gsettings,
     scripted::{self, CMakeUse, Only},
-    system::SysDep,
+    system::{QT_TEST_ENVIRONMENT, SysDep},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -1134,7 +1134,10 @@ fn component_sources(
         .into_iter()
         .chain(inherited.filter(|i| i.qml_module().is_none()));
     for (index, inputs) in qt_inputs.filter(|i| i.uses(Tool::Rcc)).enumerate() {
-        let id = format!("{}_{index}", qt::component_identifier(Path::new(target)));
+        let id = format!(
+            "{}_{index}",
+            codegen::component_identifier(Path::new(target))
+        );
         qt_resource_sources(w, project, inputs, target, index, files);
         files.extend(listed(inputs, true));
         qml_resources(&mut sources.qml, project, target, dir, inputs, &id);
@@ -1477,16 +1480,13 @@ fn qml_resources(
         let _ = writeln!(
             w,
             "qt6_add_qml_module({target} URI {} VERSION {}.{} RESOURCE_PREFIX /qt/qml NO_PLUGIN NO_GENERATE_QMLDIR NO_CACHEGEN TYPEINFO {} OUTPUT_DIRECTORY \"{output}\")",
-            module.uri,
-            module.version.0,
-            module.version.1,
-            qt::QML_TYPEINFO
+            module.uri, module.version.0, module.version.1, module.typeinfo
         );
-        let typeinfo = format!("{output}/{}", qt::QML_TYPEINFO);
+        let typeinfo = format!("{output}/{}", module.typeinfo);
         let _ = writeln!(
             w,
             "set_source_files_properties(\"{typeinfo}\" PROPERTIES QT_RESOURCE_ALIAS {})",
-            qt::QML_TYPEINFO
+            module.typeinfo
         );
         format!("OUTPUT_TARGETS _easypp_qml_resources FILES\n    \"{typeinfo}\"")
     } else {
@@ -1673,9 +1673,9 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &TargetNam
         );
         let _ = writeln!(w, "set_tests_properties({test} PROPERTIES TIMEOUT 60)");
         let mut environment = Vec::new();
-        if build.system.iter().any(qt::is_qt) {
+        if build.system.iter().any(SysDep::is_qt) {
             environment
-                .extend(qt::TEST_ENVIRONMENT.map(|(name, value)| format!("{name}=set:{value}")));
+                .extend(QT_TEST_ENVIRONMENT.map(|(name, value)| format!("{name}=set:{value}")));
         }
         if project.schemas().is_some() {
             environment.extend(

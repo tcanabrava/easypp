@@ -450,7 +450,7 @@ impl IncludeIndex {
             return scan.includes.clone();
         }
         let text = if is_form(path) {
-            easypp_deps::qt::form_header(path, cross)
+            easypp_deps::codegen::form_header(path, cross)
         } else {
             fs::read(path)
                 .ok()

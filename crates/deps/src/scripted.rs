@@ -3,13 +3,15 @@
 //! that installed libraries ship. A script names the files it recognizes and
 //! the commands for them. Easypp plans these and runs them in order.
 
-use crate::codegen::{DepfileFormat, Host, Package, Plan, Role, Stage, Step, Tool};
-use crate::qt::{self, QmlModule, QmlResources};
+use crate::codegen::{
+    DepfileFormat, Host, Package, Plan, Role, Stage, Step, Tool, component_identifier,
+};
 use crate::system::System;
 use easypp_core::{
+    cond::Known,
     layout, process,
     project_config::{SoapBackend, SoapBinding},
-    source::{Lang, has_header_extension},
+    source::{Lang, has_header_extension, include_target, include_tokens},
 };
 use glob::Pattern;
 use mlua::{Error, FromLua, Function, Lua, LuaOptions, StdLib, Table, Value, chunk::ChunkMode};
@@ -19,6 +21,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{self, Path, PathBuf};
+use std::rc::Rc;
 
 /// The output folder for the generators of installed libraries.
 pub const LIBRARY_DIR: &str = "library-generators";
@@ -38,7 +41,7 @@ const LIBRARY_FIELDS: [&str; 9] = [
 ];
 
 /// Those that easypp's own scripts can also use.
-const OWN_FIELDS: [&str; 35] = [
+const OWN_FIELDS: [&str; 36] = [
     // What CMake builds do instead of running the command. "source": list the
     // file with the sources, so that CMake runs the tool itself. "skip": nothing.
     "cmake",
@@ -81,7 +84,8 @@ const OWN_FIELDS: [&str; 35] = [
     "input",
     // What to install when the program is missing.
     "install",
-    // Describe the component if it has files with Q_OBJECT or similar macros.
+    // Describe the component if it has files with Q_OBJECT or similar macros,
+    // besides those with a header in `includes`.
     "meta_objects",
     // A second program that the first one runs, and what to install for it.
     "plugin",
@@ -90,7 +94,8 @@ const OWN_FIELDS: [&str; 35] = [
     // Headers of `packages` that need no other library.
     "provides",
     // The QML files among the resources: their `base` folder and `prefix`, the
-    // `files`, and the `module` with its `uri`, `qmldir`, `major` and `minor`.
+    // `files`, and the `module` with its `uri`, `qmldir`, `major`, `minor` and
+    // the `typeinfo` file that describes its C++ types.
     "qml",
     // Install the generated headers with a library.
     "public",
@@ -122,6 +127,9 @@ const OWN_FIELDS: [&str; 35] = [
     // `describe` gets a list of all files, and what the component includes. It
     // returns one command or a list of them.
     "together",
+    // Other files whose changes run the command again. CMake builds find these
+    // on their own.
+    "tracks",
     // For `together`: take only files from this folder of a component.
     "within",
     // Other files to write, with their contents. Those in a list can have
@@ -154,6 +162,7 @@ struct Rule {
     settings: bool,
     together: bool,
     resource: bool,
+    /// Whether it describes components with Q_OBJECT or similar macros.
     meta_objects: bool,
     within: Option<String>,
     table: Table,
@@ -263,6 +272,8 @@ pub struct Input {
     from: Option<PathBuf>,
     /// Other generated files that it reads.
     reads: Vec<PathBuf>,
+    /// Other files whose changes run it again.
+    tracks: Vec<PathBuf>,
     stage: Stage,
     /// Whether the script chose the stage.
     staged: bool,
@@ -316,15 +327,28 @@ pub struct Component<'a> {
     /// Whether a library has a header.
     pub installed: &'a dyn Fn(&str) -> bool,
     pub soap: &'a [SoapBinding],
-    pub meta_objects: &'a [MetaObjects],
+    /// Those with Q_OBJECT or similar macros.
+    pub meta_objects: &'a [PathBuf],
+    /// The macros that decide which includes of its files count.
+    pub known: &'a Known,
 }
 
-/// A file with Q_OBJECT or similar macros.
+/// The QML files of a component, which its programs contain as resources.
 #[derive(Clone, Debug)]
-pub struct MetaObjects {
-    pub path: PathBuf,
-    /// The name by which a source includes what moc writes.
-    pub included_as: Option<String>,
+pub struct QmlResources {
+    pub base: PathBuf,
+    pub prefix: String,
+    pub files: Vec<PathBuf>,
+    pub module: Option<QmlModule>,
+}
+
+#[derive(Clone, Debug)]
+pub struct QmlModule {
+    pub uri: String,
+    pub qmldir: PathBuf,
+    pub version: (u8, u8),
+    /// The name of the generated file that describes its C++ types.
+    pub typeinfo: String,
 }
 
 impl Component<'_> {
@@ -443,21 +467,29 @@ impl Script {
             .collect()
     }
 
-    /// What `describe` learns about a component: its folder, and the headers it
-    /// includes that the project does not have. Of those that the rule asks for,
-    /// `installed` has the ones of a library. `files()` lists all files of the
-    /// component, `meta_objects()` those with Q_OBJECT or similar macros, and
-    /// `settings` has its settings from easypp.conf.
+    /// What `describe` learns about a component: its folder, and in `includes`
+    /// the headers that neither the project nor an earlier command provides.
+    /// `missing()` also has those of earlier commands. Of the headers that the
+    /// rule asks for, `installed` has the ones of a library. `files()` lists all
+    /// files of the component, whose `included()` respects the project's
+    /// options, and `meta_objects()` those with Q_OBJECT or similar macros.
+    /// `settings` has the settings from easypp.conf.
     fn component(
         &self,
         rule: &Rule,
         of: &Component,
         unresolved: &BTreeSet<String>,
+        missing: &Rc<BTreeSet<String>>,
     ) -> mlua::Result<Table> {
         let component = self.lua.create_table()?;
         component.set("folder", slashes(of.base))?;
         let includes = unresolved.iter().map(|name| (name.as_str(), true));
         component.set("includes", self.lua.create_table_from(includes)?)?;
+        let missing = missing.clone();
+        let missing = self.lua.create_function(move |lua, ()| {
+            lua.create_table_from(missing.iter().map(|name| (name.as_str(), true)))
+        })?;
+        component.set("missing", missing)?;
         let installed = unresolved
             .iter()
             .filter(|name| rule.includes(name) && (of.installed)(name))
@@ -476,10 +508,11 @@ impl Script {
             });
             component.set("settings", settings.collect::<mlua::Result<Vec<_>>>()?)?;
         }
-        let files = of.files.to_vec();
+        let (files, known) = (of.files.to_vec(), of.known.clone());
         let files = self.lua.create_function(move |lua, ()| {
             let tables = files.iter().map(|path| {
                 let file = file_table(lua, path)?;
+                file.set("included", included(lua, path, &known)?)?;
                 let language = match Lang::of(path) {
                     Some(Lang::C) => Some("c"),
                     Some(Lang::Cpp) => Some("c++"),
@@ -494,10 +527,9 @@ impl Script {
         component.set("files", files)?;
         let files = of.meta_objects.to_vec();
         let files = self.lua.create_function(move |lua, ()| {
-            let tables = files.iter().map(|found| {
-                let file = file_table(lua, &found.path)?;
-                file.set("source", Lang::of(&found.path).is_some())?;
-                file.set("included_as", found.included_as.as_deref())?;
+            let tables = files.iter().map(|path| {
+                let file = file_table(lua, path)?;
+                file.set("source", Lang::of(path).is_some())?;
                 Ok(file)
             });
             tables.collect::<mlua::Result<Vec<_>>>()
@@ -511,10 +543,9 @@ impl Script {
         &self,
         rule: &Rule,
         files: &[PathBuf],
-        of: Option<(&Component, &BTreeSet<String>)>,
+        of: Option<(&Component, Table)>,
     ) -> mlua::Result<Vec<Input>> {
-        let component = of.map(|(of, unresolved)| self.component(rule, of, unresolved));
-        let component = component.transpose()?;
+        let (of, component) = of.unzip();
         let tables = files.iter().map(|path| file_table(&self.lua, path));
         let tables = tables.collect::<mlua::Result<Vec<_>>>()?;
         let describe = rule.table.get::<Function>("describe")?;
@@ -531,7 +562,7 @@ impl Script {
             .map(|table| self.input(rule, Some(table), files, 0))
             .collect::<mlua::Result<Vec<_>>>()?;
         // The script only saw readable versions of paths in other encodings.
-        let owned = files.iter().chain(of.iter().flat_map(|(of, _)| of.files));
+        let owned = files.iter().chain(of.iter().flat_map(|of| of.files));
         let other: Vec<_> = owned.filter(|path| path.to_str().is_none()).collect();
         for command in commands.iter_mut().filter(|_| !other.is_empty()) {
             let paths = std::iter::once(&mut command.path).chain(&mut command.imports);
@@ -756,6 +787,7 @@ impl Script {
                 .iter()
                 .map(|path| templates.output(path))
                 .collect::<mlua::Result<_>>()?,
+            tracks: list("tracks")?.into_iter().map(PathBuf::from).collect(),
             stage: stage.unwrap_or(match rule.resource {
                 true => Stage::Generate,
                 false => Stage::Prepare,
@@ -863,6 +895,7 @@ fn qml_resources(table: Table) -> mlua::Result<QmlResources> {
             uri: module.get("uri")?,
             qmldir: module.get::<String>("qmldir")?.into(),
             version: (module.get("major")?, module.get("minor")?),
+            typeinfo: module.get("typeinfo")?,
         })
     });
     let files = table.get::<Vec<String>>("files")?;
@@ -935,9 +968,48 @@ fn file_table(lua: &Lua, path: &Path) -> mlua::Result<Table> {
     file.set("read", read)?;
     // The tag of the first XML element, if there is one.
     let source = path.to_owned();
-    let root = lua.create_function(move |_, ()| Ok(qt::xml_root(&source)))?;
+    let root = lua.create_function(move |_, ()| Ok(xml_root(&source)))?;
     file.set("root", root)?;
+    file.set("included", included(lua, path, &Known::default())?)?;
+    // beside(name) is the file that this one calls `name`, without symbolic
+    // links in its path. Nil if there is none.
+    let source = path.to_owned();
+    let beside = lua.create_function(move |lua, name: String| {
+        let path = source.with_file_name("").join(name).canonicalize().ok();
+        path.map(|path| file_table(lua, &path)).transpose()
+    })?;
+    file.set("beside", beside)?;
     Ok(file)
+}
+
+/// A function that lists the names that a C or C++ file includes, or returns
+/// nil and the reason.
+fn included(lua: &Lua, path: &Path, known: &Known) -> mlua::Result<Function> {
+    let (path, known) = (path.to_owned(), known.clone());
+    lua.create_function(move |_, ()| {
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => return Ok((None, Some(error.to_string()))),
+        };
+        let names = include_tokens(&text, &known).into_iter();
+        let names = names.map(|token| include_target(&token).0.to_owned());
+        Ok((Some(names.collect::<Vec<_>>()), None))
+    })
+}
+
+/// The tag of the first element in an XML file.
+pub(crate) fn xml_root(path: &Path) -> Option<String> {
+    let mut reader = Reader::from_file(path).ok()?;
+    let mut buffer = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buffer) {
+            Ok(Event::Start(root) | Event::Empty(root)) => {
+                return Some(root.name().as_ref().to_owned());
+            }
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => buffer.clear(),
+        }
+    }
 }
 
 fn text(part: Option<&OsStr>) -> mlua::Result<&str> {
@@ -1023,8 +1095,9 @@ fn run(chunks: &[(&str, &str)], fields: Vec<&'static str>) -> mlua::Result<(Lua,
 /// Functions for easypp's own scripts.
 fn add_helpers(lua: &Lua) -> mlua::Result<()> {
     // xml(path, { tag = attributes, ... }) lists the elements with these
-    // attributes. `root` is the tag of the first element. Without a list, nil,
-    // the reason and whether the file is readable.
+    // attributes. "text()" stands for the text inside an element. `root` is the
+    // tag of the first element. Without a list, nil, the reason and whether the
+    // file is readable.
     let xml = lua.create_function(|lua, (path, wanted): (String, Table)| {
         let mut tags = BTreeMap::new();
         for pair in wanted.pairs::<String, Value>() {
@@ -1089,14 +1162,6 @@ fn add_helpers(lua: &Lua) -> mlua::Result<()> {
         },
     )?;
     lua.globals().set("data_files", data_files)?;
-    // resource_files(path) lists the files in a Qt resource manifest.
-    let resource_files = lua.create_function(|_, path: String| {
-        let files = qt::resource_files(Path::new(&path)).into_iter();
-        Ok(files
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect::<Vec<_>>())
-    })?;
-    lua.globals().set("resource_files", resource_files)?;
     // canonical(path) is the same for all paths of a file, and nil without one.
     let canonical = lua.create_function(|_, path: String| {
         let path = Path::new(&path).canonicalize().ok();
@@ -1106,7 +1171,7 @@ fn add_helpers(lua: &Lua) -> mlua::Result<()> {
 }
 
 /// The tag of the first element, and the tags and values of the wanted
-/// attributes in document order. Namespaces of tags are ignored.
+/// attributes and texts in document order. Namespaces of tags are ignored.
 #[expect(clippy::type_complexity, reason = "pairs of tags and values")]
 fn xml_elements(
     text: &str,
@@ -1115,8 +1180,35 @@ fn xml_elements(
     let mut reader = Reader::from_str(text);
     let mut root = None;
     let mut found = Vec::new();
+    let has_text = |tag: &str| {
+        let names = wanted.get(tag);
+        names.is_some_and(|names| names.iter().any(|name| name == "text()"))
+    };
+    // The text of the innermost wanted element so far.
+    let mut text: Option<String> = None;
     loop {
-        match reader.read_event()? {
+        let event = reader.read_event()?;
+        if matches!(&event, Event::Start(node) if has_text(node.local_name().as_ref())) {
+            text = Some(String::new());
+        }
+        match event {
+            Event::Text(part) => text.iter_mut().for_each(|text| text.push_str(&part)),
+            Event::CData(part) => text.iter_mut().for_each(|text| text.push_str(&part)),
+            Event::GeneralRef(entity) => {
+                let known = quick_xml::escape::resolve_xml_entity(&entity).map(str::to_owned);
+                let code = || entity.resolve_char_ref().ok().flatten().map(String::from);
+                // An element with an unknown entity is left out.
+                text = text
+                    .zip(known.or_else(code))
+                    .map(|(text, part)| text + &part);
+            }
+            Event::End(node) => {
+                let tag = node.local_name();
+                let tag: &str = tag.as_ref();
+                if has_text(tag) {
+                    found.extend(text.take().map(|text| (tag.to_owned(), text)));
+                }
+            }
             Event::Start(node) | Event::Empty(node) => {
                 let tag = node.local_name();
                 let tag: &str = tag.as_ref();
@@ -1380,6 +1472,7 @@ pub fn discover(
     unresolved: &mut BTreeSet<String>,
 ) -> Result<Vec<Input>, String> {
     let files = component.files;
+    let missing = Rc::new(unresolved.clone());
     let mut inputs = Vec::new();
     let mut names = BTreeSet::new();
     let mut add = |input: &Input, unresolved: &mut BTreeSet<String>| {
@@ -1433,8 +1526,8 @@ pub fn discover(
                 .filter(|path| rule.takes(component.base, path))
                 .cloned()
                 .collect();
-            let wanted = if rule.meta_objects {
-                !component.meta_objects.is_empty()
+            let wanted = if rule.meta_objects && !component.meta_objects.is_empty() {
+                true
             } else if rule.includes.is_empty() {
                 !files.is_empty() || rule.settings && component.settings().next().is_some()
             } else {
@@ -1443,7 +1536,9 @@ pub fn discover(
             if !wanted {
                 continue;
             }
-            let described = script.describe_together(rule, &files, Some((component, unresolved)));
+            let described = script
+                .component(rule, component, unresolved, &missing)
+                .and_then(|table| script.describe_together(rule, &files, Some((component, table))));
             for input in described.map_err(|error| message(&error))? {
                 add(&input, unresolved)?;
                 inputs.push(input);
@@ -1623,6 +1718,11 @@ impl Input {
         self.cmake
     }
 
+    /// What moc found in the whole component, for the QML modules of others.
+    pub(crate) fn metatypes(&self) -> Option<&Path> {
+        self.collects.then(|| self.outputs[0].as_path())
+    }
+
     /// The QML files among the resources.
     pub fn qml(&self) -> Option<&QmlResources> {
         self.qml.as_ref()
@@ -1798,7 +1898,7 @@ impl Input {
                     }
                     Piece::Plugin => word.extend(plugin.iter().map(|path| path.as_os_str())),
                     Piece::Root => word.extend(root.iter().map(|path| path.as_os_str())),
-                    Piece::ComponentId => word.push(qt::component_identifier(Path::new(component))),
+                    Piece::ComponentId => word.push(component_identifier(Path::new(component))),
                     Piece::Import(index) => word.push(&imports[*index]),
                     Piece::Include(index) => {
                         let from = outputs[0].parent().unwrap_or(dir);
@@ -1876,8 +1976,8 @@ impl Input {
         for path in words.iter().filter_map(|word| word.metatypes.as_ref()) {
             step = step.also_writes(place(path));
         }
-        if self.depfile_format == DepfileFormat::Qsb {
-            step = step.dependencies(host.shader_files(&self.path));
+        for path in self.tracks.iter().filter(|_| host.tracks()) {
+            step = step.depends_on(path);
         }
         step.tool = self.tool;
         step.stdout = self.stdout;
