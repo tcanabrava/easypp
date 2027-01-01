@@ -9,7 +9,7 @@ maintainer lifts the hold.
 | --- | --- |
 | Local Linux review | `feature/project-options` after `fa5eec2`, including the dependency preparation fix |
 | Last verified hosted baseline | [`cf6b210` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51422128865) |
-| Development version and [example pin](catalog.rev) | `0.1.0` · [`389eadb`](https://github.com/tcanabrava/easypp-examples/tree/389eadb7c8414a68f7f300ef3866c4d35d209b62) |
+| Development version and [example pin](catalog.rev) | `0.1.0` · [`27afed7`](https://github.com/tcanabrava/easypp-examples/tree/27afed7ae47daa7d1996253ec93993d4640b166c) |
 
 Use this file for current status. Keep detailed reproductions and historical
 measurements in the [original plan](docs/1.0-plan.md). See the [code map](CODEMAP.md)

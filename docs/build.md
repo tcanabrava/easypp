@@ -303,7 +303,9 @@ generators yet. CMake exports find the generator again through pkg-config.
 
 Set `easypp_generator` in the library's `.pc` file to the absolute path of a
 [Lua](https://www.lua.org/manual/5.4/) script. Easypp contains Lua, so your users
-do not need to install it.
+do not need to install it. The
+[States and Player examples](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/generators)
+are such a library and a project that uses it.
 
 ```text
 prefix=/usr
