@@ -1,10 +1,14 @@
 //! Every external code generator easypp runs, where to find it, and what to
 //! install when it is missing.
 
-use easypp_core::process;
-use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use super::Host;
+use crate::scripted;
+use easypp_core::{cross, process};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 
 /// Where a tool is installed.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -14,10 +18,6 @@ enum Lookup {
     Qt,
     /// KDE Frameworks 6 tools in their private library directories or PATH.
     Kf6,
-    /// Keep a bare command name so PATH order doesn't affect command stamps.
-    Path,
-    /// Plugins and binding generators need a resolved executable.
-    Executable,
     KdSoap,
 }
 
@@ -30,6 +30,9 @@ macro_rules! tools {
         impl Tool {
             pub fn name(self) -> &'static str {
                 match self { $(Self::$id => $name),* }
+            }
+            pub fn named(name: &str) -> Option<Self> {
+                match name { $($name => Some(Self::$id),)* _ => None }
             }
             fn lookup(self) -> Lookup {
                 match self { $(Self::$id => Lookup::$lookup),* }
@@ -52,20 +55,8 @@ tools! {
     LConvert: "lconvert", Qt, "the Qt 6 Linguist tools";
     LRelease: "lrelease", Qt, "the Qt 6 Linguist tools";
     QtWaylandScanner: "qtwaylandscanner", Qt, "the Qt 6 Wayland development tools";
-    WaylandScanner: "wayland-scanner", Path, "the Wayland development tools";
     KConfigCompiler: "kconfig_compiler_kf6", Kf6, "the KF6 Config development tools";
-    Flex: "flex", Path, "flex and make sure it is on PATH";
-    Bison: "bison", Path, "bison and make sure it is on PATH";
-    Msgfmt: "msgfmt", Path, "the gettext tools";
-    GlibCompileResources: "glib-compile-resources", Path, "the GLib development tools";
-    GlibCompileSchemas: "glib-compile-schemas", Path, "the GLib development tools";
-    GdbusCodegen: "gdbus-codegen", Executable, "the GLib development tools";
-    Protoc: "protoc", Executable, "the Protocol Buffers compiler";
-    ProtocGenC: "protoc-gen-c", Executable, "the protobuf-c compiler plugin";
-    GrpcCppPlugin: "grpc_cpp_plugin", Executable, "the gRPC C++ compiler plugin";
     KdWsdl2Cpp: "kdwsdl2cpp", KdSoap, "the Qt 6 KD SOAP development tools";
-    Wsdl2h: "wsdl2h", Executable, "the gSOAP development tools";
-    SoapCpp2: "soapcpp2", Executable, "the gSOAP development tools";
 }
 
 impl Tool {
@@ -78,7 +69,6 @@ impl Tool {
         match self.lookup() {
             Lookup::Qt | Lookup::Kf6 => Vec::new(),
             Lookup::KdSoap => vec!["kdwsdl2cpp-qt6", self.name()],
-            Lookup::Path | Lookup::Executable => vec![self.name()],
         }
     }
 }
@@ -103,14 +93,18 @@ impl<'a> Need<'a> {
 #[derive(Clone, Debug, Default)]
 pub struct Tools {
     found: BTreeMap<Tool, PathBuf>,
+    /// Programs that scripts run, by the name to look up on PATH or by path.
+    programs: BTreeSet<PathBuf>,
 }
 
 impl Tools {
     /// Locate every needed tool. `owner` names the component for errors;
     /// `uses_qt` tells whether the project's includes resolved to Qt 6.
+    /// Qt tools for a cross `target` come from the Qt built for its SDK.
     pub fn resolve<'a>(
         needs: impl IntoIterator<Item = (&'a str, Need<'a>)>,
         uses_qt: bool,
+        target: Option<&cross::Target>,
     ) -> Result<Self, String> {
         let mut tools = Self::default();
         let mut qt_dirs = None;
@@ -125,25 +119,56 @@ impl Tools {
                      was found through its #includes and pkg-config"
                 ));
             }
-            let path = locate(tool, &mut qt_dirs).ok_or_else(|| {
+            let path = locate(tool, &mut qt_dirs, target)?.ok_or_else(|| {
                 let feature = need.feature.display();
-                format!("{feature} needs {}; {}", tool.name(), tool.install())
+                match target.filter(|_| tool.is_qt()) {
+                    Some(target) => format!(
+                        "{feature} needs {} from the Qt 6 packages of {}; \
+                         install MXE packages such as qt6-qtbase",
+                        tool.name(),
+                        target.triple
+                    ),
+                    None => format!("{feature} needs {}; {}", tool.name(), tool.install()),
+                }
             })?;
             tools.found.insert(tool, path);
         }
         // Linting is a separate command, so a missing linter is reported there.
         if tools.uses_qt()
-            && let Some(path) = locate(Tool::QmlLint, &mut qt_dirs)
+            && let Some(path) = locate(Tool::QmlLint, &mut qt_dirs, target)?
         {
             tools.found.insert(Tool::QmlLint, path);
         }
         Ok(tools)
     }
 
-    /// Tools at known paths, for tests.
+    /// Check the programs that scripts run.
+    pub fn add_programs<'a>(
+        &mut self,
+        inputs: impl IntoIterator<Item = &'a scripted::Input>,
+    ) -> Result<(), String> {
+        for input in inputs {
+            let mut new = false;
+            for (_, path) in input.programs() {
+                new |= self.programs.insert(path.into());
+            }
+            if new || (input.is_path() && self.programs.insert(input.executable().into())) {
+                input.check_programs()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn programs(&self) -> impl Iterator<Item = &Path> {
+        self.programs.iter().map(PathBuf::as_path)
+    }
+
+    /// Tools at known paths.
+    #[cfg(test)]
     pub fn from_paths(paths: impl IntoIterator<Item = (Tool, PathBuf)>) -> Self {
         Self {
             found: paths.into_iter().collect(),
+            ..Self::default()
         }
     }
 
@@ -168,28 +193,58 @@ impl Tools {
     }
 }
 
-/// A tool that discovery itself needs, before it knows all inputs.
-pub(crate) fn find_tool(tool: Tool) -> Option<PathBuf> {
-    locate(tool, &mut None)
+/// Data files of the project belong to no component, so nothing runs moc.
+impl Host for Tools {
+    fn tool(&self, tool: Tool) -> PathBuf {
+        self.path(tool).to_owned()
+    }
 }
 
-fn locate(tool: Tool, qt_dirs: &mut Option<Vec<PathBuf>>) -> Option<PathBuf> {
+/// What `tool` prints. None if it is missing or fails, which the build reports
+/// when it runs the tool itself.
+pub(crate) fn output_of(
+    tool: Tool,
+    args: &[OsString],
+    target: Option<&cross::Target>,
+) -> Option<String> {
+    static FOUND: Mutex<BTreeMap<Tool, Option<PathBuf>>> = Mutex::new(BTreeMap::new());
+    let program = FOUND
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(tool)
+        .or_insert_with(|| locate(tool, &mut None, target).ok().flatten())
+        .clone()?;
+    let output = Command::new(program).args(args).output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    output.status.success().then_some(text)
+}
+
+fn locate(
+    tool: Tool,
+    qt_dirs: &mut Option<Vec<PathBuf>>,
+    target: Option<&cross::Target>,
+) -> Result<Option<PathBuf>, String> {
     let name = tool.name();
-    match tool.lookup() {
-        Lookup::KdSoap | Lookup::Executable => tool
+    Ok(match tool.lookup() {
+        Lookup::KdSoap => tool
             .path_names()
             .into_iter()
             .find_map(process::executable_in_path),
-        Lookup::Path => process::in_path(name).then(|| PathBuf::from(name)),
-        Lookup::Qt => qt_dirs
-            .get_or_insert_with(qt_tool_dirs)
-            .iter()
-            .find_map(|dir| {
+        Lookup::Qt => {
+            let dirs = match qt_dirs {
+                Some(dirs) => dirs,
+                None => qt_dirs.insert(match target {
+                    Some(target) => cross_qt_tool_dirs(target)?,
+                    None => qt_tool_dirs(),
+                }),
+            };
+            dirs.iter().find_map(|dir| {
                 [name.to_owned(), format!("{name}-qt6")]
                     .iter()
                     .map(|name| dir.join(name))
                     .find(|path| path.is_file())
-            }),
+            })
+        }
         Lookup::Kf6 => {
             let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
                 .map(|paths| std::env::split_paths(&paths).collect())
@@ -203,7 +258,40 @@ fn locate(tool: Tool, qt_dirs: &mut Option<Vec<PathBuf>>) -> Option<PathBuf> {
                 .flat_map(|dir| [name, "kconfig_compiler6"].map(|n| dir.join(n)))
                 .find(|path| path.is_file())
         }
-    }
+    })
+}
+
+/// Generated code must match the target's Qt release, so never fall back to
+/// the tools of the build machine. The SDK's qmake names the folders of the
+/// Qt tools that were built together with it. Without a qmake there is no Qt.
+fn cross_qt_tool_dirs(target: &cross::Target) -> Result<Vec<PathBuf>, String> {
+    let Some(qmake) = target
+        .mxe_qt()
+        .map(|qt| qt.join("bin/qmake"))
+        .filter(|qmake| qmake.is_file())
+    else {
+        return Ok(Vec::new());
+    };
+    ["QT_HOST_LIBEXECS", "QT_HOST_BINS"]
+        .iter()
+        .map(|property| {
+            let query = format!("{} -query {property}", qmake.display());
+            let output = Command::new(&qmake)
+                .args(["-query", property])
+                .output()
+                .map_err(|e| format!("cannot run {query}: {e}"))?;
+            let dir = String::from_utf8_lossy(&output.stdout);
+            let dir = Path::new(dir.trim());
+            if !output.status.success() || !dir.is_absolute() {
+                // MXE writes absolute paths into this script.
+                return Err(format!(
+                    "{query} failed. Rebuild MXE's qt6-qtbase if its folder was moved.\n{}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+            Ok(dir.to_owned())
+        })
+        .collect()
 }
 
 fn qt_tool_dirs() -> Vec<PathBuf> {

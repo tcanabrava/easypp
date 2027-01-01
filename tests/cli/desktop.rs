@@ -293,6 +293,17 @@ int main(void) {
         );
     }
 
+    for misplaced in ["po/fr.po", "po/fr/more/hello.po"] {
+        p.write(misplaced, "msgid \"hello\"\nmsgstr \"salut\"\n");
+        let error = p.fails(&["build", "--release"]);
+        assert!(
+            error.contains(&format!(
+                "{misplaced}: should be in po/<locale>/<domain>.po"
+            )),
+            "{error}"
+        );
+        p.remove(misplaced);
+    }
     p.remove(catalog);
     p.ok(&["build", "--release"]);
     assert!(
@@ -1360,6 +1371,45 @@ int main() {
 }
 
 #[test]
+fn wayland_errors_name_the_header_and_the_protocol() {
+    let project = Project::temporary("wayland-errors");
+    let xml = "src/bin/demo/easypp-example.xml";
+    let error = |expected: &str| {
+        let out = Command::new(easypp())
+            .args(["build", "--release"])
+            .env("XDG_DATA_DIRS", project.dir.join("no protocols"))
+            .current_dir(&project.dir)
+            .output()
+            .unwrap();
+        let log = text(&out);
+        assert!(!out.status.success() && log.contains(expected), "{log}");
+    };
+    project.write(
+        "src/bin/demo/main.cpp",
+        "#include <qwayland-easypp-example.h>\nint main() {}\n",
+    );
+    error("<qwayland-easypp-example.h> needs easypp-example.xml");
+
+    project.write(xml, "<protocol name=\"other\"/>\n");
+    error("declares protocol 'other', expected 'easypp-example' for <qwayland-easypp-example.h>");
+
+    project.write(xml, "<protocol/>\n");
+    error("easypp-example.xml is missing a Wayland protocol name");
+
+    project.write(
+        xml,
+        r#"<protocol name="easypp_example"><interface name="easypp_ping" version="1">
+    <request name="attach"><arg name="object" type="object" interface="easypp_parent"/></request>
+</interface></protocol>
+"#,
+    );
+    error("Wayland interface 'easypp_parent' is referenced but no protocol XML defines it");
+
+    project.write("src/bin/demo/old/easypp-example.xml", "<protocol/>\n");
+    error("multiple project XML files match <qwayland-easypp-example.h>");
+}
+
+#[test]
 fn qt_forms_find_the_headers_of_their_widgets() {
     if !have("pkg-config")
         || !Command::new("pkg-config")
@@ -2069,6 +2119,86 @@ void main() { color = tint(); }
 }
 
 #[test]
+#[ignore = "requires Qt 6 Shader Tools and declarative tools"]
+fn qt_shaders_follow_the_build_type_and_the_qml_module() {
+    let project = Project::temporary("qt shader options");
+    project
+        .write(
+            "src/bin/check/main.cpp",
+            r#"#include <QCoreApplication>
+#include <QFile>
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    return !QFile::exists(":/qt/qml/Org/Example/shaders/a&b.vert.qsb") || !QFile::exists(":/own/note.txt");
+}
+"#,
+        )
+        .write("src/bin/check/qml/qmldir", "module Org.Example\n")
+        .write("src/bin/check/qml/Item.qml", "import QtQml\nQtObject {}\n")
+        .write(
+            "src/bin/check/shaders/a&b.vert",
+            "#version 440\nlayout(location = 0) in vec4 p;\nvoid main() { gl_Position = p; }\n",
+        )
+        // Its generated source has another name than that of the shaders.
+        .write(
+            "src/bin/check/easypp_shaders.qrc",
+            "<RCC><qresource prefix=\"/own\"><file>note.txt</file></qresource></RCC>\n",
+        )
+        .write("src/bin/check/note.txt", "note\n");
+
+    let command = |args: &[&str]| {
+        let output = project.ok(args);
+        let mut lines = output.lines();
+        let line = lines.find(|line| line.contains("--glsl")).expect(&output);
+        line.split(" --depfile").next().unwrap().to_owned()
+    };
+    let common = "--glsl 100es,120,150 --hlsl 50 --msl 12 -b";
+    let debug = command(&["run", "-v"]);
+    assert!(debug.ends_with(&format!("{common} -g")), "{debug}");
+    let release = command(&["run", "--release", "-v"]);
+    let optimize = if have("spirv-opt") { " -O" } else { "" };
+    assert!(
+        release.ends_with(&format!("{common}{optimize}")),
+        "{release}"
+    );
+
+    project.ok(&["export-cmake"]);
+    let cmake = fs::read_to_string(project.dir.join("src/bin/check/CMakeLists.txt")).unwrap();
+    for expected in [
+        r#""$<$<CONFIG:Debug>:-g>""#,
+        r#""$<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${EASYPP_SPIRV_OPT}>>:-O>""#,
+    ] {
+        assert!(cmake.contains(expected), "{expected} in\n{cmake}");
+    }
+    let root = fs::read_to_string(project.dir.join("CMakeLists.txt")).unwrap();
+    assert!(root.contains("find_program(EASYPP_SPIRV_OPT spirv-opt "));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn generators_ignore_unused_files_in_other_encodings() {
+    use std::os::unix::ffi::OsStrExt;
+    let project = Project::temporary("generator encoding");
+    project.write("src/bin/check/main.cpp", "int main() {}\n");
+    let add = |folder: &[u8], name: &[u8], text: &str| {
+        let base = project.dir.join("src/bin/check");
+        let folder = base.join(std::ffi::OsStr::from_bytes(folder));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(std::ffi::OsStr::from_bytes(name)), text).unwrap();
+    };
+    for name in ["a.frag", "a.proto", "a.ts", "a.js"] {
+        add(b"other/\xff", name.as_bytes(), "");
+    }
+    add(b"other", b"\xff.ui", "<interface/>");
+    project.ok(&["build"]);
+    // Qt's tools cannot open such a file, and it is not left out silently.
+    add(b"shaders", b"\xff.frag", "");
+    let error = project.fails(&["build"]);
+    assert!(error.contains("src/bin/check/shaders/"), "{error}");
+}
+
+#[test]
 #[ignore = "requires Qt 6 declarative tools, Qt Quick, and clang-tidy"]
 fn qt_qml_named_module_registers_and_lints_cpp_types() {
     let p = Project::new("qt-qml-module");
@@ -2162,11 +2292,74 @@ fn qt_qml_named_module_registers_and_lints_cpp_types() {
     assert!(diagnostics.contains("QML_IMPORT_PATH"), "{diagnostics}");
 }
 
+#[test]
+fn kconfig_errors_name_the_configuration_and_the_schema() {
+    let p = Project::temporary("kconfig-errors");
+    p.write("src/bin/demo/main.cpp", "int main() {}\n")
+        .write("src/bin/demo/options.kcfgc", "ClassName=Options\n");
+    let fails = |expected: &str| {
+        let error = p.fails(&["build"]);
+        assert!(error.contains(expected), "{error}");
+    };
+    fails("src/bin/demo/options.kcfgc: missing File= schema");
+    p.write(
+        "src/bin/demo/options.kcfgc",
+        "ClassName=Options\n File = schemas/options.kcfg \n",
+    );
+    fails(
+        "src/bin/demo/options.kcfgc: KConfig schema src/bin/demo/schemas/options.kcfg does not exist",
+    );
+}
+
+#[test]
+fn qt_dbus_errors_name_the_xml_and_the_missing_header() {
+    let p = Project::temporary("qt-dbus-errors");
+    let includes = |header: &str| format!("#include \"dbus/{header}\"\nint main() {{}}\n");
+    p.write("src/bin/demo/main.cpp", &includes("echo_adaptor.h"))
+        .write("src/bin/demo/dbus/echo.xml", "<node/>\n");
+    let fails = |expected: &str| {
+        let error = p.fails(&["build"]);
+        assert!(error.contains(expected), "{error}");
+    };
+    fails("src/bin/demo/dbus/echo.xml: put adaptor XML under dbus/<ParentClass>/");
+    p.remove("src/bin/demo/dbus/echo.xml");
+    p.write("src/bin/demo/dbus/Receiver/echo.xml", "<node/>\n");
+    fails(
+        "src/bin/demo/dbus/Receiver/echo.xml: expected one header for D-Bus adaptor parent Receiver next to the dbus directory",
+    );
+    p.write("src/bin/demo/main.cpp", &includes("echo_proxy.h"))
+        .write("src/bin/demo/dbus/echo.xml", "<node/>\n");
+    fails(
+        "multiple D-Bus XML files match dbus/echo_proxy.h: src/bin/demo/dbus/Receiver/echo.xml, src/bin/demo/dbus/echo.xml",
+    );
+}
+
+#[test]
+fn qt_translation_errors_name_the_catalog() {
+    let p = Project::temporary("qt-translation-errors");
+    p.write("src/bin/demo/main.cpp", "int main() {}\n");
+    let fails = |catalog: &str, expected: &str| {
+        let catalog = format!("src/bin/demo/i18n/{catalog}");
+        p.write(&catalog, "<TS/>\n");
+        let error = p.fails(&["build"]);
+        assert!(error.contains(&format!("{catalog} {expected}")), "{error}");
+        p.remove(&catalog);
+    };
+    for misplaced in ["demo.ts", "fr/old/demo.po"] {
+        fails(misplaced, "should be in i18n/<locale>/<catalog>.po or .ts");
+    }
+    for invalid in ["fr/a.b.ts", "f r/demo.ts"] {
+        fails(invalid, "has an invalid Qt catalog or locale name");
+    }
+    p.write("src/bin/demo/i18n/pt-BR/demo.ts", "<TS/>\n");
+    fails("pt_BR/demo.po", "duplicates Qt catalog demo for pt_BR");
+}
+
 /// Exercises real KConfig output, including its generated Q_OBJECT class,
 /// transitive library headers, schema edits and recovery of either output.
 
 #[test]
-#[ignore = "requires Qt6 and KDE Frameworks 6 development tools"]
+#[ignore = "requires Qt6, KDE Frameworks 6 development tools, CMake and Ninja"]
 fn kde_kconfig_incremental_build() {
     let p = Project::new("kconfig");
     p.write(
@@ -2179,13 +2372,29 @@ fn kde_kconfig_incremental_build() {
         )
     };
     p.write("src/libs/prefs/options.kcfg", &schema(7));
+    // This one has no Q_OBJECT, and the next one another header extension.
+    p.write(
+        "src/libs/prefs/plain.kcfgc",
+        "File=options.kcfg\nClassName=Plain\n",
+    );
+    p.write(
+        "src/libs/prefs/other.kcfgc",
+        "File=options.kcfg\nClassName=Other\nGenerateProperties=true\nHeaderExtension=hpp\n",
+    );
     p.write(
         "src/libs/prefs/prefs.h",
         "#pragma once\n#include \"options.h\"\nint count();\n",
     );
     p.write(
         "src/libs/prefs/prefs.cpp",
-        "#include \"prefs.h\"\nint count() { return Options::count(); }\n",
+        r#"#include "prefs.h"
+#include "other.hpp"
+#include "plain.h"
+int count() {
+    const int n = Options::count();
+    return Plain().count() == n && Other().count() == n ? n : -1;
+}
+"#,
     );
     p.write("src/bin/check.cpp", "#include <QCoreApplication>\n#include <cstdlib>\n#include \"prefs/prefs.h\"\nint main(int argc, char **argv) { QCoreApplication app(argc, argv); return count() == std::atoi(argv[1]) ? 0 : 1; }\n");
     let first = p.ok(&["run", "check", "--", "7"]);
@@ -2197,6 +2406,14 @@ fn kde_kconfig_incremental_build() {
     assert!(p.ok(&["run", "check", "--", "9"]).contains("Generating"));
     p.remove("build/debug/gen/libs/prefs/options.cpp");
     assert!(p.ok(&["run", "check", "--", "9"]).contains("Generating"));
+    p.ok(&["export-cmake"]);
+    run_cmake(&p, &["-S", ".", "-B", "build-cmake", "-G", "Ninja"]);
+    run_cmake(&p, &["--build", "build-cmake"]);
+    let exported = Command::new(p.dir.join("build-cmake/check"))
+        .arg("9")
+        .output()
+        .unwrap();
+    assert!(exported.status.success(), "{}", text(&exported));
     p.write(
         "src/libs/prefs/options.kcfgc",
         "File=missing.kcfg\nClassName=Options\n",

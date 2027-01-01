@@ -53,6 +53,81 @@ fn fresh_checkouts_reuse_host_discovery_with_the_same_toolchain() {
 }
 
 #[test]
+fn the_toolchain_cache_can_be_inspected_and_cleaned_outside_a_project() {
+    let p = Project::new("toolchain-cache");
+    let run = |args: &[&str]| {
+        let out = p
+            .cached_toolchain()
+            .env("CC", "clang")
+            .env_remove("EASYPP_CACHE_DIR")
+            .env("XDG_CACHE_HOME", p.dir.join("user"))
+            .current_dir(if args[0] == "cache" {
+                p.dir.parent().unwrap()
+            } else {
+                &p.dir
+            })
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        text(&out)
+    };
+    let cache = p.dir.join("user/easypp/toolchains");
+    let empty = run(&["cache"]);
+    assert!(empty.contains("Records  0"), "{empty}");
+    assert!(!cache.exists());
+
+    run(&["info"]);
+    let notes = cache.join("notes.txt");
+    fs::write(&notes, "mine").unwrap();
+    let shown = run(&["cache"]);
+    assert!(
+        shown.contains(cache.to_str().unwrap()) && shown.contains("Records  1"),
+        "{shown}"
+    );
+    let cleaned = run(&["cache", "clean"]);
+    assert!(cleaned.contains("1 cached toolchains"), "{cleaned}");
+    assert!(run(&["cache"]).contains("Records  0"));
+    assert!(notes.exists());
+
+    // An environment file can move the cache, so the command has to read it.
+    p.write(
+        ".env",
+        &format!("EASYPP_CACHE_DIR={}\n", p.dir.join("moved").display()),
+    );
+    run(&["info"]);
+    assert!(p.exists("moved/toolchains"));
+    assert!(p.ok(&["cache"]).contains("moved/toolchains"));
+    p.write(
+        "explicit.env",
+        &format!("EASYPP_CACHE_DIR={}\n", p.dir.join("explicit").display()),
+    );
+    assert!(
+        p.ok(&["cache", "--env", "explicit.env"])
+            .contains("explicit/toolchains")
+    );
+    p.write("moved/toolchains/host-v1-1234567890abcdef.json", "keep");
+    for args in [
+        &["--release"][..],
+        &["--target", "wasm32"],
+        &["--linkage", "shared"],
+        &["--environment", "local"],
+    ] {
+        let rejected = p.fails(&[&["cache", "clean"][..], args].concat());
+        assert!(
+            rejected.contains(&format!("{} does not apply", args[0])),
+            "{rejected}"
+        );
+        assert!(p.exists("moved/toolchains/host-v1-1234567890abcdef.json"));
+    }
+    let help = p.ok(&["cache", "clean", "--help"]);
+    assert!(
+        help.contains("--env ") && !help.contains("--sysroot"),
+        "{help}"
+    );
+}
+
+#[test]
 fn doctor_checks_the_toolchain_inside_and_outside_projects() {
     let standalone = Project::temporary("doctor-standalone");
     fs::create_dir(&standalone.dir).unwrap();

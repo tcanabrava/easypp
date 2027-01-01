@@ -1,21 +1,17 @@
 //! Optional project-owned generators run before ordinary source discovery.
 
-use super::{
-    Keep,
-    jobs::{Job, JobRunner},
-    prune_outputs,
-};
-use crate::project::BuildSelection;
+use super::{Keep, plan::run_plans, prune_outputs};
+use crate::{cache::Cache, project::BuildSelection};
 use easypp_core::{
     generated,
     layout::{BIN_DIR, BUILD_DIR, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, TESTS_DIR, sorted_entries},
     options::Options,
-    parallel::TaskGraph,
     process,
     project_config::{self, CompileRule, GeneratedFiles, Setting},
     source::executable_name,
     ui,
 };
+use easypp_deps::codegen::{self, Role, Step};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -201,7 +197,6 @@ struct TaskPlan {
     task: GeneratorJob,
     directory: PathBuf,
     state: PathBuf,
-    dependencies: BTreeSet<String>,
 }
 
 impl TaskPlan {
@@ -226,7 +221,7 @@ enum Declaration {
     Tracked(GeneratorPlan),
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeneratorPlan {
     pub jobs: Vec<GeneratorJob>,
@@ -280,9 +275,16 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
         })
         .ok_or_else(|| format!("{SCRIPT} needs Python 3 on PATH"))?;
     let state = JobState::encode(opts, None)?;
-    let cache = root.join(opts.dir()).join("generator-plan-v1.json");
+    // Do not hold the database while the script runs. Without it, discovery
+    // warns and the script plans again.
+    let record = format!("generator-plan-{}", opts.profile());
+    let directory = root.join(opts.cache_dir());
+    let database = || Cache::open(&directory).ok();
     if opts.cache
-        && let Some(cached) = generated::read_cache::<CachedPlan<GeneratorPlan>>(&cache)
+        // Listing targets must not create the build directory.
+        && directory.join("easypp.db").is_file()
+        && let Some(cached) =
+            database().and_then(|cache| cache.record::<CachedPlan<GeneratorPlan>>(&record))
         && cached
             .plan
             .plan_inputs
@@ -334,22 +336,18 @@ fn read_plan(root: &Path, opts: &Options, save_cache: bool) -> Result<Option<Hoo
             let stored = (opts.cache && save_cache)
                 .then(|| plan_fingerprint(root, &python, &state, &plan.plan_inputs, Some(started)))
                 .flatten()
-                .and_then(|fingerprint| {
-                    generated::encode_cache(
-                        &cache,
-                        &CachedPlan {
-                            fingerprint,
-                            plan: &plan,
-                        },
-                    )
-                    .ok()
+                .map(|fingerprint| CachedPlan {
+                    fingerprint,
+                    plan: plan.clone(),
                 });
             (plan.jobs, plan.plan_inputs, stored)
         }
     };
     let tasks = plan_tasks(root, opts, jobs)?;
-    if let Some(stored) = stored {
-        let _ = generated::write_if_changed(&cache, &stored);
+    if let Some(stored) = stored
+        && let Some(cache) = database()
+    {
+        let _ = cache.save_record(&record, &stored);
     }
     Ok(Some(HookPlan {
         python,
@@ -432,101 +430,57 @@ pub(crate) fn generate(
             options: opts.settings().clone(),
         });
     }
-    let names: BTreeMap<_, _> = plans
-        .keys()
-        .enumerate()
-        .map(|(index, name)| (name, index))
-        .collect();
-    let prerequisites: Vec<_> = plans
-        .values()
-        .map(|task| task.dependencies.iter().map(|name| names[name]).collect())
-        .collect();
-    let graph = TaskGraph::new(plans.into_values().zip(prerequisites).collect());
-    let blocked = graph.blocked();
-    if !blocked.is_empty() {
-        let names = blocked
-            .iter()
-            .map(|&index| graph.tasks()[index].task.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!("{SCRIPT} has a cycle among jobs: {names}"));
-    }
-
+    let plan = codegen_plan(opts, plans.into_values(), root, &python)?;
     // Remove obsolete paths before a new output needs to use the same path
     // as a directory or vice versa.
     prune_generated(root, opts, selection, &generated);
-    let easypp = std::env::current_exe()
-        .map_err(|error| format!("cannot locate easypp for {SCRIPT}: {error}"))?;
-    let adapter = opts.dir().join("generator-runner.py");
-    generated::write_if_changed(&adapter, GENERATOR_RUNNER)
-        .map_err(|error| format!("cannot write {}: {error}", adapter.display()))?;
-    let runner = JobRunner::new(opts, None);
-    let completed = graph.run(opts.jobs, |plan| {
-        match generation_job(opts, plan, root, &python, &easypp, &adapter) {
-            Ok(Some(job)) => runner.run(job),
-            Ok(None) => true,
-            Err(error) => runner.fail(error),
-        }
-    });
-    generated.jobs_run = runner.finish()?;
-    if !completed {
-        return Err(format!("{SCRIPT} could not schedule all jobs"));
-    }
+    generated.jobs_run = run_plans(&[&plan], opts)?;
     Ok(generated)
 }
 
-fn generation_job(
+/// The jobs in the form that the built-in generators use.
+fn codegen_plan(
     opts: &Options,
-    plan: TaskPlan,
+    tasks: impl Iterator<Item = TaskPlan>,
     root: &Path,
     python: &Path,
-    easypp: &Path,
-    adapter: &Path,
-) -> Result<Option<Job>, String> {
-    let name = &plan.task.name;
-    if let Some(path) = plan.task.inputs.iter().find(|path| !path.is_file()) {
-        return Err(format!(
-            "{SCRIPT} job '{name}' is missing input {}",
-            path.display()
-        ));
+) -> Result<codegen::Plan, String> {
+    let easypp = std::env::current_exe()
+        .map_err(|error| format!("cannot locate easypp for {SCRIPT}: {error}"))?;
+    let adapter = opts.dir().join("generator-runner.py");
+    let mut plan = codegen::Plan::default();
+    plan.write(adapter.clone(), GENERATOR_RUNNER.into(), Role::Other);
+    for task in tasks {
+        let name = &task.task.name;
+        if let Some(path) = task.task.inputs.iter().find(|path| !path.is_file()) {
+            return Err(format!(
+                "{SCRIPT} job '{name}' is missing input {}",
+                path.display()
+            ));
+        }
+        let mut outputs = task.outputs();
+        let output = outputs.next().expect("validated generator output");
+        let state = JobState::encode(opts, Some(&task.task))?;
+        plan.write(task.state.clone(), state, Role::Other);
+        // Progress output names the job instead of a file.
+        let mut step = Step::command(SCRIPT, python, format!("({name})"), output)
+            .dependencies(task.task.inputs.iter().cloned())
+            .depends_on(SCRIPT)
+            .depends_on(&task.state)
+            .depends_on(&adapter)
+            .arg("-B")
+            .arg(&adapter)
+            .arg("hook")
+            .arg(&task.state)
+            .args([SCRIPT, "generate", name])
+            .arg(root.join(&task.directory))
+            .arg(&easypp);
+        for file in &task.task.generated_inputs {
+            step = step.depends_on(task.directory.join(file));
+        }
+        plan.push(outputs.fold(step, Step::also_writes));
     }
-    let mut files = plan.outputs();
-    let output = files.next().expect("validated generator output");
-    let additional_outputs: Vec<_> = files.collect();
-    let state = JobState::encode(opts, Some(&plan.task))?;
-    generated::write_if_changed(&plan.state, &state)
-        .map_err(|error| format!("cannot record job '{name}': {error}"))?;
-    let mut inputs = plan.task.inputs;
-    inputs.extend([SCRIPT.into(), plan.state.clone(), adapter.into()]);
-    for file in plan.task.generated_inputs {
-        inputs.push(plan.directory.join(file));
-    }
-    let cmd = vec![
-        python.as_os_str().to_owned(),
-        "-B".into(),
-        adapter.into(),
-        "hook".into(),
-        plan.state.into(),
-        SCRIPT.into(),
-        "generate".into(),
-        name.into(),
-        root.join(&plan.directory).into_os_string(),
-        easypp.as_os_str().to_owned(),
-    ];
-    let stale = !super::up_to_date(opts, &output, &additional_outputs, &cmd, &inputs);
-    Ok(stale.then(|| Job {
-        verb: "Generating",
-        label: format!("{SCRIPT} ({name})"),
-        output,
-        additional_outputs,
-        cmd,
-        stdout: false,
-        track_auxiliary: false,
-        inputs: Some(super::plan::GeneratorInputs {
-            declared: inputs,
-            depfile: None,
-        }),
-    }))
+    Ok(plan)
 }
 
 fn prune_generated(root: &Path, opts: &Options, selection: &BuildSelection, generated: &Generated) {
@@ -615,7 +569,6 @@ fn plan_tasks(
             task,
             directory,
             state,
-            dependencies: BTreeSet::new(),
         };
         if plans.insert(name.clone(), plan).is_some() {
             return Err(bad("job names must be unique"));
@@ -634,15 +587,14 @@ fn plan_tasks(
             ));
         }
     }
-    for (name, plan) in &mut plans {
+    for (name, plan) in &plans {
         for file in &plan.task.generated_inputs {
-            let Some(owner) = owners.get(&plan.directory.join(file)) else {
+            if !owners.contains_key(&plan.directory.join(file)) {
                 return Err(format!(
                     "{SCRIPT} job '{name}': no job in this component generates {}",
                     file.display()
                 ));
-            };
-            plan.dependencies.insert(owner.clone());
+            }
         }
     }
     Ok(plans)

@@ -15,11 +15,14 @@ use easypp_core::{
     source::Lang,
     toolchain,
 };
-use easypp_deps::codegen::{Host, Input, Step, Tool};
+use easypp_deps::codegen::{DepfileFormat, Host, Tool};
 use easypp_deps::{
-    codegen, dependency, gettext, glib, grammar, gsettings, qt, soap, system::SysDep,
+    codegen, dependency, glib, gsettings,
+    scripted::{self, CMakeUse, Only},
+    system::{QT_TEST_ENVIRONMENT, SysDep},
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
@@ -30,19 +33,19 @@ const SANITIZERS: &str = "cmake/EasyppSanitizers.cmake";
 const INSTALL: &str = "cmake/EasyppInstall.cmake";
 const DEPFILE_PATHS: &str = include_str!("export/depfile_paths.cmake");
 // Use the same mapping to ship a helper and to invoke it after generation.
-const DEPFILE_HELPERS: &[(Tool, &str, &str)] = &[
+const DEPFILE_HELPERS: &[(DepfileFormat, &str, &str)] = &[
     (
-        Tool::GlibCompileResources,
+        DepfileFormat::Glib,
         "cmake/EasyppResourceDepfile.cmake",
         include_str!("export/resource_depfile.cmake"),
     ),
     (
-        Tool::Qsb,
+        DepfileFormat::Qsb,
         "cmake/EasyppShaderDepfile.cmake",
         include_str!("export/shader_depfile.cmake"),
     ),
     (
-        Tool::Protoc,
+        DepfileFormat::Protoc,
         "cmake/EasyppProtobufDepfile.cmake",
         include_str!("export/protobuf_depfile.cmake"),
     ),
@@ -137,12 +140,10 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
             }
         }
     }
-    for catalog in &project.gettext {
-        check_path(catalog.source())?;
-        check_path(catalog.destination())?;
-    }
-    for schema in project.gsettings.iter().flat_map(|found| found.files()) {
-        check_path(schema)?;
+    for input in &project.data {
+        for path in input.files().iter().chain(input.outputs()) {
+            check_path(path)?;
+        }
     }
     let libraries = project.libs.values().map(|l| (&l.name, &l.dir, &l.build));
     let programs = project.targets().map(|t| (&t.name, &t.dir, &t.build));
@@ -158,7 +159,7 @@ fn validate_inputs(project: &Project) -> Result<(), String> {
         for source in sources.iter().map(PathBuf::as_path).chain(inputs.files()) {
             check_path(source)?;
         }
-        if let Some(qml) = &inputs.qt.qml {
+        if let Some(qml) = inputs.qml() {
             check_literal(&qml.prefix)?;
             check_path(&qml.base)?;
         }
@@ -188,25 +189,49 @@ impl Host for CMake<'_> {
         program_reference(tool).into()
     }
 
-    /// AUTOMOC runs moc on the headers among a target's sources.
-    fn moc(&self, _header: &Path, _output: PathBuf) -> Option<Step> {
-        None
-    }
-
     fn source(&self, path: &Path) -> PathBuf {
         build_source_body(self.0, path).into()
+    }
+
+    fn input(&self, path: &Path) -> PathBuf {
+        if is_installed(self.0, path) {
+            return "${_easypp_protocol}".into();
+        }
+        self.source(path)
     }
 
     fn literal(&self, text: &str) -> String {
         quoted_body(text)
     }
 
-    fn gsoap_support(&self, _wsdl2h: &Path) -> soap::GsoapSupport {
-        soap::GsoapSupport {
-            typemap: Some("${EASYPP_GSOAP_TYPEMAP}".into()),
-            imports: Some("${EASYPP_GSOAP_IMPORTS}".into()),
-        }
+    fn program(&self, name: &str, _executable: &OsStr) -> PathBuf {
+        format!("${{{}}}", program_variable(name)).into()
     }
+
+    fn package_variable(&self, package: &str, name: &str, _value: &str) -> String {
+        format!("${{{}}}", found_variable(package, name))
+    }
+
+    fn share(&self, program: &str, _: &OsStr, name: &str, _: &str) -> Option<PathBuf> {
+        Some(format!("${{{}}}", share_variable(program, name)).into())
+    }
+
+    fn only(&self, builds: &Only, word: OsString) -> Option<OsString> {
+        let mut condition = "$<CONFIG:Debug>".to_owned();
+        if builds.release {
+            condition = format!("$<NOT:{condition}>");
+        }
+        if let Some(program) = &builds.program {
+            let program = program_variable(program);
+            condition = format!("$<AND:{condition},$<BOOL:${{{program}}}>>");
+        }
+        Some(format!("$<{condition}:{}>", word.display()).into())
+    }
+}
+
+/// Only Wayland protocols are inputs from outside the project.
+fn is_installed(project: &Project, path: &Path) -> bool {
+    path.is_absolute() && !path.starts_with(&project.root)
 }
 
 fn generator_output<'a>(project: &Project, path: &'a Path) -> Option<&'a Path> {
@@ -392,10 +417,10 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
         }
         prefix
     };
-    let gettext_target = (!project.gettext.is_empty()).then(|| available_prefix("easypp_gettext"));
+    let catalogs: Vec<_> = project.catalogs().collect();
+    let gettext_target = (!catalogs.is_empty()).then(|| available_prefix("easypp_gettext"));
     let gsettings_target = project
-        .gsettings
-        .as_ref()
+        .schemas()
         .map(|_| available_prefix("easypp_gsettings"));
     let bison_prefix = available_prefix("easypp_bison_");
     let qml_prefix = available_prefix("easypp_qml_archive_");
@@ -405,7 +430,7 @@ fn cmake(project: &Project, shared: bool) -> Result<Vec<(PathBuf, String)>, Stri
         qml_interfaces: lib_target
             .iter()
             .filter(|&(&name, _)| {
-                !shared && project.libs[name].build.codegen.qt.qml_module().is_some()
+                !shared && project.libs[name].build.codegen.qml_module().is_some()
             })
             .map(|(&name, target)| (name, format!("{qml_prefix}{target}")))
             .collect(),
@@ -541,6 +566,7 @@ endif()
     }
     deps.write(w, false);
     find_generators(w, &project.tools);
+    find_scripted_generators(w, project);
     let mut files = Vec::new();
     // Each helper is shipped only when its associated generator is active.
     let helper = |path: &str, body: &str| {
@@ -576,15 +602,27 @@ endif()
         files.push((GENERATOR_PLAN.into(), format!("{snapshot}\n")));
         files.push(helper(RUN_GENERATOR, include_str!("export/generate.py")));
     }
-    if uses(Tool::Qsb) {
-        w.push_str("find_program(EASYPP_SPIRV_OPT spirv-opt PATHS ENV PATH NO_DEFAULT_PATH)\n\n");
+    let optional: BTreeSet<_> = project
+        .scripted_inputs()
+        .flat_map(|input| input.only())
+        .filter_map(|builds| builds.program.as_deref())
+        .collect();
+    for name in optional {
+        let variable = program_variable(name);
+        let _ = writeln!(
+            w,
+            "find_program({variable} {name} PATHS ENV PATH NO_DEFAULT_PATH)\n"
+        );
     }
-    for &(tool, path, body) in DEPFILE_HELPERS {
-        if uses(tool) {
+    for &(format, path, body) in DEPFILE_HELPERS {
+        if project
+            .scripted_inputs()
+            .any(|input| input.depfile_format() == format)
+        {
             files.push((path.into(), format!("{GENERATED}{DEPFILE_PATHS}{body}")));
         }
     }
-    if uses(Tool::WaylandScanner) {
+    if uses(Tool::QtWaylandScanner) {
         let _ = writeln!(w, "include({WAYLAND})\n");
         files.push(helper(WAYLAND, include_str!("export/wayland.cmake")));
         files.push(helper(
@@ -594,8 +632,8 @@ endif()
     }
     if project
         .codegen_inputs()
-        .flat_map(|inputs| &inputs.grammar)
-        .any(grammar::Input::tracks_auxiliary)
+        .flat_map(|inputs| &inputs.scripted)
+        .any(|input| input.has_private_folder())
     {
         files.push(helper(
             BISON_OUTPUTS,
@@ -605,12 +643,12 @@ endif()
     if let Some(target) = &gettext_target {
         files.push((
             Path::new("po").join(CMAKE_LISTS),
-            gettext_catalogs(&project.gettext, target),
+            gettext_catalogs(project, &catalogs, target),
         ));
         add_subdirectory(w, Path::new(""), Path::new("po"));
     }
-    if let (Some(schemas), Some(target)) = (&project.gsettings, &gsettings_target) {
-        gsettings_schemas(w, schemas, target);
+    if let (Some(schemas), Some(target)) = (project.schemas(), &gsettings_target) {
+        gsettings_schemas(w, project, schemas, target);
     }
     if !packages.is_empty() || !project.bins.is_empty() {
         let _ = writeln!(w, "include({INSTALL})\n");
@@ -712,19 +750,17 @@ endif()
     Ok(files)
 }
 
-fn gettext_catalogs(catalogs: &[gettext::Catalog], target: &str) -> String {
+/// The folder for the project's data files in the build tree.
+const SHARE: &str = "${PROJECT_BINARY_DIR}/share";
+
+fn gettext_catalogs(project: &Project, catalogs: &[&scripted::Input], target: &str) -> String {
     let mut out = GENERATED.to_string();
     out.push_str("include(GNUInstallDirs)\n");
-    let program = program_reference(Tool::Msgfmt);
     let mut outputs = Vec::new();
     for catalog in catalogs {
-        let input = project_path_body(catalog.source());
-        let parent = catalog.destination().parent().unwrap();
-        let output = format!(
-            "${{PROJECT_BINARY_DIR}}/share/{}",
-            quoted_body(&catalog.destination().to_string_lossy())
-        );
-        let step = gettext::command(Path::new(&program), Path::new(&input), Path::new(&output));
+        let parent = catalog.outputs()[0].parent().unwrap();
+        let step = catalog.step(Path::new(SHARE), &CMake(project), "");
+        let output = step.output.display();
         emit_command(&mut out, &step);
         let locale = quoted_body(&parent.strip_prefix("locale").unwrap().to_string_lossy());
         let _ = writeln!(
@@ -741,20 +777,16 @@ fn gettext_catalogs(catalogs: &[gettext::Catalog], target: &str) -> String {
     out
 }
 
-fn gsettings_schemas(w: &mut String, schemas: &gsettings::Schemas, target: &str) {
-    let program = program_reference(Tool::GlibCompileSchemas);
-    let output = format!("${{PROJECT_BINARY_DIR}}/share/{}", gsettings::CACHE);
+fn gsettings_schemas(w: &mut String, project: &Project, schemas: &scripted::Input, target: &str) {
     let sources: Vec<_> = schemas
         .files()
         .iter()
         .map(|p| project_path_body(p))
         .collect();
-    let step = gsettings::command(
-        Path::new(&program),
-        Path::new(&project_path_body(schemas.directory())),
-        Path::new(&output),
-    )
-    .dependencies(sources.iter().map(PathBuf::from));
+    let step = schemas
+        .step(Path::new(SHARE), &CMake(project), "")
+        .dependencies(sources.iter().map(PathBuf::from));
+    let (program, output) = (step.cmd[0].display(), step.output.display());
     let _ = writeln!(w, "include(GNUInstallDirs)");
     emit_command(w, &step);
     let _ = writeln!(w, "add_custom_target({target} ALL DEPENDS \"{output}\")");
@@ -800,8 +832,7 @@ fn install_library(
         bindings,
     )?;
     let inputs = &lib.build.codegen;
-    let registration =
-        inputs.qt.qml_module().is_some() || (targets.shared && inputs.has_resources());
+    let registration = inputs.qml_module().is_some() || (targets.shared && inputs.has_resources());
     let includes = if headers.is_empty() {
         String::new()
     } else {
@@ -964,11 +995,11 @@ impl Sources {
 /// AUTOMOC only reads the definitions of a target, so repeat there the ones
 /// that compile rules give to all of its files.
 fn moc_definitions(project: &Project, build: &BuildInputs) -> Vec<String> {
-    let moc = &build.codegen.qt.moc;
+    let moc: Vec<_> = build.codegen.moc_files().collect();
     if moc.is_empty() {
         return Vec::new();
     }
-    let definitions = |source: &PathBuf| {
+    let definitions = |source: &Path| {
         let options: Vec<_> = project.compile_options(source).cloned().collect();
         let expanded = toolchain::expanded_compile_flags(&options);
         let mut out: Vec<&str> = Vec::new();
@@ -986,7 +1017,8 @@ fn moc_definitions(project: &Project, build: &BuildInputs) -> Vec<String> {
             .map(|value| format!("-D{value}"))
             .collect::<Vec<_>>()
     };
-    let mut files = moc.iter().chain(&build.sources).map(definitions);
+    let sources = build.sources.iter().map(PathBuf::as_path);
+    let mut files = moc.into_iter().chain(sources).map(definitions);
     let mut common = files.next().unwrap_or_default();
     for other in files {
         common.retain(|flag| other.contains(flag));
@@ -1008,10 +1040,10 @@ fn component_sources(
         // AUTOUIC looks for a form only next to the source that uses it.
         form_dirs: build
             .codegen
-            .qt
-            .ui
+            .scripted
             .iter()
-            .filter_map(|form| form.parent())
+            .filter(|input| input.tool() == Some(Tool::Uic))
+            .filter_map(|form| form.path().parent())
             .map(|dir| format!("\"{}\"", build_source_body(project, dir)))
             .collect(),
         quote_dirs: build
@@ -1046,27 +1078,35 @@ fn component_sources(
             sources.files.push(path);
         }
     }
-    grammar_sources(w, project, inputs, target, &mut sources, names);
-    binding_sources(w, project, inputs, target, &mut sources);
+    script_sources(w, project, inputs, target, &mut sources, names);
     let files = &mut sources.files;
-    if !inputs.kconfig.is_empty() {
-        let var = format!("EASYPP_KCONFIG_{target}");
-        let paths = inputs.kconfig.iter().map(|config| &config.path);
-        let configs = list(paths.map(|p| source_path(project, dir, p)));
+    let mut functions = BTreeMap::<_, Vec<_>>::new();
+    for input in &inputs.scripted {
+        if let Some(function) = input.cmake_function() {
+            let path = source_path(project, dir, input.path());
+            functions.entry(function).or_default().push(path);
+        }
+    }
+    for (function, paths) in functions {
+        let (package, name) = (&function.package, &function.name);
+        let var = format!("EASYPP_{}_{target}", package.to_ascii_uppercase());
+        let arguments = list(function.options.iter().cloned().chain(paths));
         let _ = writeln!(
             w,
-            "find_package(KF6Config REQUIRED)\nkconfig_add_kcfg_files({var} {configs})"
+            "find_package({package} REQUIRED)\n{name}({var} {arguments})"
         );
         files.push(format!("${{{var}}}"));
     }
-    // List Q_OBJECT headers and .ui forms for AUTOMOC and AUTOUIC.
-    files.extend(
+    // List Q_OBJECT headers, .ui forms and resources for AUTOMOC, AUTOUIC and
+    // AUTORCC.
+    let listed = |inputs: &codegen::Inputs, resource| -> Vec<_> {
+        let inputs = inputs.scripted.iter();
         inputs
-            .qt
-            .moc_headers()
-            .chain(inputs.qt.ui.iter().map(PathBuf::as_path))
-            .map(|p| source_path(project, dir, p)),
-    );
+            .filter(|input| input.cmake() == CMakeUse::Source && input.is_resource() == resource)
+            .map(|input| source_path(project, dir, input.path()))
+            .collect()
+    };
+    files.extend(listed(inputs, false));
     // Shared libraries own their resources. Static programs collect them from
     // all linked libraries, except Qt resources owned by a named QML module.
     let own = program || names.shared;
@@ -1079,26 +1119,28 @@ fn component_sources(
         .then_some(inputs)
         .into_iter()
         .chain(inherited.clone())
-        .flat_map(|i| &i.gresource);
-    for (i, manifest) in manifests.enumerate() {
-        let name = glib::symbol(target, i);
-        let output = format!("${{CMAKE_CURRENT_BINARY_DIR}}/{name}.c");
-        let host = CMake(project);
-        let input = host.source(&manifest.path);
-        let step = glib::resource(&host, &input, Path::new(&output), &name);
+        .flat_map(|i| &i.scripted)
+        .filter(|input| input.is_resource() && !input.is_qt());
+    for (i, resource) in manifests.enumerate() {
+        let dir = binding_directory("resources", target);
+        let dir = Path::new(&dir).join(i.to_string());
+        let step = resource.numbered(i).step(&dir, &CMake(project), target);
         emit_command(w, &step);
         generated_options(w, &step.output, builder::generated_c_flags(&step.output));
-        files.push(format!("\"{output}\""));
+        files.push(format!("\"{}\"", step.output.display()));
     }
-    let qt_inputs = (own || inputs.qt.qml_module().is_some())
+    let qt_inputs = (own || inputs.qml_module().is_some())
         .then_some(inputs)
         .into_iter()
-        .chain(inherited.filter(|i| i.qt.qml_module().is_none()));
+        .chain(inherited.filter(|i| i.qml_module().is_none()));
     for (index, inputs) in qt_inputs.filter(|i| i.uses(Tool::Rcc)).enumerate() {
-        let id = format!("{}_{index}", qt::component_identifier(Path::new(target)));
-        qt_resource_sources(w, project, inputs, target, index, &id, files);
-        files.extend(inputs.qt.qrc.iter().map(|p| source_path(project, dir, p)));
-        qml_resources(&mut sources.qml, project, target, dir, &inputs.qt, &id);
+        let id = format!(
+            "{}_{index}",
+            codegen::component_identifier(Path::new(target))
+        );
+        qt_resource_sources(w, project, inputs, target, index, files);
+        files.extend(listed(inputs, true));
+        qml_resources(&mut sources.qml, project, target, dir, inputs, &id);
     }
     sources
 }
@@ -1108,10 +1150,8 @@ fn cmake_arguments(args: impl IntoIterator<Item = impl AsRef<str>>) -> String {
     list(args.into_iter().map(|arg| format!("\"{}\"", arg.as_ref())))
 }
 
-fn program_variable(tool: Tool) -> String {
-    let name = tool
-        .name()
-        .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+fn program_variable(name: &str) -> String {
+    let name = name.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
     format!("EASYPP_{}", name.to_ascii_uppercase())
 }
 
@@ -1119,7 +1159,7 @@ fn program_reference(tool: Tool) -> String {
     match tool {
         Tool::QtWaylandScanner => "${_easypp_qt_wayland_scanner}".into(),
         tool if tool.is_qt() => format!("$<TARGET_FILE:Qt6::{}>", tool.name()),
-        _ => format!("${{{}}}", program_variable(tool)),
+        _ => format!("${{{}}}", program_variable(tool.name())),
     }
 }
 
@@ -1128,17 +1168,60 @@ fn find_generators(w: &mut String, tools: &codegen::Tools) {
     for (tool, _) in tools.iter() {
         let names = tool.path_names();
         if !names.is_empty() {
-            let variable = program_variable(tool);
+            let variable = program_variable(tool.name());
             let names = names.join(" ");
             let _ = writeln!(w, "find_program({variable} NAMES {names} REQUIRED)");
         }
     }
-    if tools.find(Tool::Wsdl2h).is_some() {
+}
+
+fn share_variable(program: &str, name: &str) -> String {
+    format!(
+        "{}_{}",
+        program_variable(program),
+        name.to_ascii_uppercase()
+    )
+}
+
+// Names of packages and variables may contain dots and plus signs.
+fn found_variable(package: &str, name: &str) -> String {
+    format!("{}_{name}", package::pkg_var(package))
+}
+
+/// Ask for the programs of scripts and the folders of libraries that ship them.
+fn find_scripted_generators(w: &mut String, project: &Project) {
+    let inputs = || project.scripted_inputs();
+    let programs: BTreeSet<_> = inputs()
+        .flat_map(|input| input.programs())
+        .map(|(name, _)| name)
+        .collect();
+    for name in programs {
+        let variable = program_variable(name);
+        let _ = writeln!(w, "find_program({variable} NAMES \"{name}\" REQUIRED)");
+    }
+    let share: BTreeSet<_> = inputs().flat_map(|input| input.share()).collect();
+    for (program, name, path) in share {
+        let (program, variable) = (program_variable(program), share_variable(program, name));
+        let path = path.trim_end_matches('/');
         let _ = writeln!(
             w,
-            "get_filename_component(_easypp_gsoap_prefix \"${{EASYPP_WSDL2H}}/../..\" ABSOLUTE)\n\
-             find_file(EASYPP_GSOAP_TYPEMAP typemap.dat HINTS \"${{_easypp_gsoap_prefix}}/share/gsoap/WS\" \"/usr/share/gsoap/WS\" REQUIRED)\n\
-             find_path(EASYPP_GSOAP_IMPORTS stlvector.h HINTS \"${{_easypp_gsoap_prefix}}/share/gsoap/import\" \"/usr/share/gsoap/import\" REQUIRED)"
+            "get_filename_component(_easypp_prefix \"${{{program}}}/../..\" ABSOLUTE)\n\
+             foreach(_easypp_dir \"${{_easypp_prefix}}\" /usr/local /usr)\n  \
+             if(NOT {variable} AND EXISTS \"${{_easypp_dir}}/share/{path}\")\n    \
+             set({variable} \"${{_easypp_dir}}/share/{path}\")\n  \
+             endif()\nendforeach()\n\
+             if(NOT {variable})\n  message(FATAL_ERROR \"${{{program}}} has no share/{path}\")\nendif()"
+        );
+    }
+    let variables: BTreeSet<_> = inputs().flat_map(|input| input.variables()).collect();
+    if !variables.is_empty() {
+        w.push_str("find_package(PkgConfig REQUIRED)\n");
+    }
+    for (package, name) in variables {
+        let variable = found_variable(package, name);
+        let _ = writeln!(
+            w,
+            "pkg_get_variable({variable} \"{package}\" \"{name}\")\nif(NOT {variable})\n  message(FATAL_ERROR \"pkg-config has no {name} for {package}\")\nendif()"
         );
     }
 }
@@ -1147,8 +1230,8 @@ fn emit_command(w: &mut String, step: &codegen::Step) {
     let outputs = cmake_arguments(step.outputs().map(|p| p.to_string_lossy()));
     let dir = step.output.parent().unwrap().display();
     let output = step.output.display();
-    let command = cmake_arguments(&step.cmd);
-    let mut dependencies = vec![step.cmd[0].clone()];
+    let command = cmake_arguments(step.cmd.iter().map(codegen::arg));
+    let mut dependencies = vec![codegen::arg(&step.cmd[0])];
     dependencies.extend(step.inputs.iter().map(codegen::arg));
     let _ = writeln!(
         w,
@@ -1172,7 +1255,7 @@ fn emit_command(w: &mut String, step: &codegen::Step) {
         let arg = format!("\"-Ddepfile={path}\"");
         if let Some((_, helper, _)) = DEPFILE_HELPERS
             .iter()
-            .find(|(tool, _, _)| Some(*tool) == step.tool)
+            .find(|(format, _, _)| *format == step.depfile_format)
         {
             script(w, helper, &arg, "");
         }
@@ -1185,7 +1268,7 @@ fn emit_command(w: &mut String, step: &codegen::Step) {
     let _ = writeln!(w, "  DEPENDS {depends}\n  VERBATIM)");
 }
 
-fn emit_plan(w: &mut String, plan: &codegen::Plan) {
+fn emit_files(w: &mut String, plan: &codegen::Plan) {
     for file in &plan.files {
         let _ = writeln!(
             w,
@@ -1194,6 +1277,10 @@ fn emit_plan(w: &mut String, plan: &codegen::Plan) {
             file.contents
         );
     }
+}
+
+fn emit_plan(w: &mut String, plan: &codegen::Plan) {
+    emit_files(w, plan);
     for step in &plan.steps {
         emit_command(w, step);
     }
@@ -1209,108 +1296,33 @@ fn qt_resource_sources(
     inputs: &codegen::Inputs,
     target: &str,
     index: usize,
-    id: &str,
     sources: &mut Vec<String>,
 ) {
     let mut plan = codegen::Plan::default();
     let host = CMake(project);
-    if !inputs.translations.is_empty() {
-        let dir = binding_directory("qt-translations", target);
-        let output = Path::new(&dir).join(format!("{index}/qrc_easypp_translations.cpp"));
-        qt::translations::plan(
-            &mut plan,
-            &inputs.translations,
-            &output,
-            format!("easypp_translations_{id}"),
-            &host,
-        );
-    }
-    if !inputs.shaders.is_empty() {
-        let dir = binding_directory("qt-shaders", target);
-        let dir = Path::new(&dir).join(format!("$<CONFIG>/{index}"));
-        let flags = [
-            "$<$<CONFIG:Debug>:-g>",
-            "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${EASYPP_SPIRV_OPT}>>:-O>",
-        ];
-        qt::shaders::bundle(
-            &mut plan,
-            inputs,
-            &dir,
-            id,
-            &flags,
-            &host,
-            // CMake tracks transitive includes through the generated depfile.
-            |path| vec![host.source(path)],
-        );
+    let scripted = inputs.scripted.iter();
+    let scripted = scripted.filter(|input| input.cmake() == CMakeUse::Run);
+    let resources = || scripted.clone().filter(|i| i.is_resource() && i.is_qt());
+    // Commands that differ between builds write to a folder for each.
+    let differing: BTreeSet<_> = resources()
+        .filter(|input| input.only().next().is_some())
+        .map(|input| input.cmake_directory())
+        .collect();
+    for input in resources() {
+        let name = input.cmake_directory();
+        let mut dir = PathBuf::from(binding_directory(name, target));
+        if differing.contains(name) {
+            dir.push("$<CONFIG>");
+        }
+        dir.push(index.to_string());
+        input.plan(&mut plan, &dir, &host, &format!("{target}_{index}"));
     }
     emit_plan(w, &plan);
     sources.extend(plan.resources().map(|p| format!("\"{}\"", p.display())));
 }
 
-fn binding_sources(
-    w: &mut String,
-    project: &Project,
-    inputs: &codegen::Inputs,
-    target: &str,
-    sources: &mut Sources,
-) {
-    let directory = |name: &str| binding_directory(name, target);
-    let dirs = &mut sources.include_dirs;
-    dirs.extend(inputs.binding_dirs().map(directory));
-    let files = &mut sources.files;
-    let mut plan = codegen::Plan::default();
-    let host = CMake(project);
-    inputs.plan_bindings(&mut plan, |name| directory(name).into(), &host);
-    // The classes of KD SOAP need moc.
-    let kdsoap = |step: &&Step| step.tool == Some(Tool::KdWsdl2Cpp);
-    let headers = plan.steps.iter().filter(kdsoap);
-    files.extend(
-        headers
-            .flat_map(|step| &step.additional_outputs)
-            .map(|p| format!("\"{}\"", p.display())),
-    );
-    emit_plan(w, &plan);
-    for source in plan.sources() {
-        generated_options(w, source, &["-w"]);
-        files.push(format!("\"{}\"", source.display()));
-    }
-    if !inputs.dbus.is_empty() {
-        let dir = directory("qt-dbus");
-        let mut plan = codegen::Plan::default();
-        for input in &inputs.dbus {
-            input.plan(&mut plan, &Path::new(&dir).join("dbus"), &host);
-        }
-        emit_plan(w, &plan);
-        files.extend(plan.written_files().map(|p| format!("\"{}\"", p.display())));
-        dirs.push(dir);
-    }
-    if !inputs.wayland.is_empty() {
-        let dir = directory("qt-wayland");
-        for input in &inputs.wayland {
-            let xml = input.path();
-            let xml = if xml.is_absolute() && !xml.starts_with(&project.root) {
-                let filename = quoted_body(&xml.file_name().unwrap().to_string_lossy());
-                let _ = writeln!(
-                    w,
-                    "easypp_find_wayland_protocol(_easypp_protocol \"{filename}\")"
-                );
-                "${_easypp_protocol}".into()
-            } else {
-                build_source_body(project, xml.strip_prefix(&project.root).unwrap_or(xml))
-            };
-            let mut plan = codegen::Plan::default();
-            input.plan(&mut plan, Path::new(&dir), Path::new(&xml), &host);
-            emit_plan(w, &plan);
-            for step in &plan.steps {
-                files.push(format!("\"{}\"", step.output.display()));
-                generated_options(w, &step.output, builder::generated_c_flags(&step.output));
-            }
-        }
-        dirs.push(dir);
-    }
-}
-
-fn grammar_sources(
+/// Everything that Lua scripts describe, except resources.
+fn script_sources(
     w: &mut String,
     project: &Project,
     inputs: &codegen::Inputs,
@@ -1319,13 +1331,30 @@ fn grammar_sources(
     names: &TargetNames<'_>,
 ) {
     let bison_prefix = &names.bison_prefix;
-    if inputs.grammar.is_empty() {
-        return;
-    }
-    let dir = binding_directory("grammar", target);
-    sources.include_dirs.push(dir.clone());
-    for (index, input) in inputs.grammar.iter().enumerate() {
-        let step = input.step(Path::new(&dir), &CMake(project));
+    let own = inputs
+        .scripted
+        .iter()
+        .filter(|input| input.cmake() == CMakeUse::Run && !input.is_resource())
+        .filter(|input| input.cmake_function().is_none());
+    let mut found = None;
+    for (index, input) in own.enumerate() {
+        let dir = binding_directory(input.cmake_directory(), target);
+        if !sources.include_dirs.contains(&dir) {
+            sources.include_dirs.push(dir.clone());
+        }
+        let path = input.path();
+        if is_installed(project, path) && found != Some(path) {
+            let filename = quoted_body(&path.file_name().unwrap().to_string_lossy());
+            let _ = writeln!(
+                w,
+                "easypp_find_wayland_protocol(_easypp_protocol \"{filename}\")"
+            );
+            found = Some(path);
+        }
+        let mut plan = codegen::Plan::default();
+        input.plan(&mut plan, Path::new(&dir), &CMake(project), target);
+        emit_files(w, &plan);
+        let step = &plan.steps[0];
         let input_path = step.input.display();
         let outputs = || step.outputs().map(|path| format!("\"{}\"", path.display()));
         if step.track_auxiliary {
@@ -1333,8 +1362,8 @@ fn grammar_sources(
             let _ = writeln!(
                 w,
                 "add_custom_target({bison_prefix}{target}.{index}\n  COMMAND \"${{CMAKE_COMMAND}}\" \"-Dparser_dir={output_dir}\" \"-Dgrammar={input_path}\" \"-Dbison={}\" \"-Darguments={}\" -P \"${{PROJECT_SOURCE_DIR}}/{BISON_OUTPUTS}\"\n  BYPRODUCTS {}\n  COMMENT \"Checking Bison outputs for {input_path}\"\n  VERBATIM)",
-                step.cmd[0],
-                step.cmd[1..].join(";"),
+                step.cmd[0].display(),
+                step.cmd[1..].join(OsStr::new(";")).display(),
                 list(outputs()),
             );
             let _ = writeln!(
@@ -1343,16 +1372,30 @@ fn grammar_sources(
             );
             sources.include_dirs.push(output_dir);
         } else {
-            emit_command(w, &step);
+            emit_command(w, step);
         }
-        let rules = rule_options(project, &input.path);
-        let flags: Vec<_> = grammar::flags(input.lang)
-            .iter()
-            .copied()
-            .chain(rules.iter().map(String::as_str))
-            .collect();
-        generated_options(w, &step.output, &flags);
-        sources.files.extend(outputs());
+        let mut flags: Vec<_> = input.flags().iter().map(String::as_str).collect();
+        let checked = flags.is_empty() && input.directory().is_empty();
+        if flags.is_empty() && !checked {
+            flags.push("-w");
+        }
+        let rules = rule_options(project, input.path());
+        if input.language().is_some() {
+            flags.extend(rules.iter().map(String::as_str));
+        }
+        for source in step.sources() {
+            if checked {
+                generated_options(w, source, builder::generated_c_flags(source));
+            } else {
+                generated_options(w, source, &flags);
+            }
+        }
+        // The depfile is not a source.
+        let made = step
+            .outputs()
+            .filter(|path| step.depfile.as_ref() != Some(path));
+        let made = made.map(|path| format!("\"{}\"", path.display()));
+        sources.files.extend(made);
     }
 }
 
@@ -1421,12 +1464,12 @@ fn qml_resources(
     project: &Project,
     target: &str,
     dir: &Path,
-    files: &qt::QtFiles,
+    inputs: &codegen::Inputs,
     id: &str,
 ) {
-    let Some(qml) = &files.qml else { return };
+    let Some(qml) = inputs.qml() else { return };
     let args = if let Some(module) = &qml.module {
-        for header_dir in files.qml_header_dirs() {
+        for header_dir in inputs.qml_header_dirs() {
             let _ = writeln!(
                 w,
                 "target_include_directories({target} PRIVATE {})",
@@ -1437,16 +1480,13 @@ fn qml_resources(
         let _ = writeln!(
             w,
             "qt6_add_qml_module({target} URI {} VERSION {}.{} RESOURCE_PREFIX /qt/qml NO_PLUGIN NO_GENERATE_QMLDIR NO_CACHEGEN TYPEINFO {} OUTPUT_DIRECTORY \"{output}\")",
-            module.uri,
-            module.version.0,
-            module.version.1,
-            qt::QML_TYPEINFO
+            module.uri, module.version.0, module.version.1, module.typeinfo
         );
-        let typeinfo = format!("{output}/{}", qt::QML_TYPEINFO);
+        let typeinfo = format!("{output}/{}", module.typeinfo);
         let _ = writeln!(
             w,
             "set_source_files_properties(\"{typeinfo}\" PROPERTIES QT_RESOURCE_ALIAS {})",
-            qt::QML_TYPEINFO
+            module.typeinfo
         );
         format!("OUTPUT_TARGETS _easypp_qml_resources FILES\n    \"{typeinfo}\"")
     } else {
@@ -1486,7 +1526,7 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &TargetNames
     let shared = names.shared;
     let inputs = &lib.build.codegen;
     let target = &names.build[lib.name.as_str()];
-    let named_qml = inputs.qt.qml_module().is_some();
+    let named_qml = inputs.qml_module().is_some();
     let dir = &lib.dir;
     let generator = generator_commands(w, project, dir, target, &names.generator_prefix);
     let cmake_dir = library_cmake_dir(lib);
@@ -1539,7 +1579,8 @@ fn library(w: &mut String, project: &Project, lib: &Library, names: &TargetNames
                     "add_library({interface} INTERFACE)\ntarget_link_libraries({interface} INTERFACE\n  \"$<BUILD_INTERFACE:$<LINK_LIBRARY:WHOLE_ARCHIVE,{target}>>\"\n  \"$<INSTALL_INTERFACE:$<LINK_LIBRARY:WHOLE_ARCHIVE,${{PROJECT_NAME}}::{interface}>>\")"
                 );
             }
-        } else if names.foreign_metatypes.contains(lib.name.as_str()) && inputs.qt.has_moc_headers()
+        } else if names.foreign_metatypes.contains(lib.name.as_str())
+            && inputs.moc_headers().next().is_some()
         {
             let _ = writeln!(w, "qt6_extract_metatypes({target})");
         }
@@ -1632,16 +1673,16 @@ fn program(w: &mut String, project: &Project, target: &Target, names: &TargetNam
         );
         let _ = writeln!(w, "set_tests_properties({test} PROPERTIES TIMEOUT 60)");
         let mut environment = Vec::new();
-        if build.system.iter().any(qt::is_qt) {
+        if build.system.iter().any(SysDep::is_qt) {
             environment
-                .extend(qt::TEST_ENVIRONMENT.map(|(name, value)| format!("{name}=set:{value}")));
+                .extend(QT_TEST_ENVIRONMENT.map(|(name, value)| format!("{name}=set:{value}")));
         }
-        if project.gsettings.is_some() {
+        if project.schemas().is_some() {
             environment.extend(
                 gsettings::TEST_ENVIRONMENT.map(|(name, value)| format!("{name}=set:{value}")),
             );
         }
-        if !project.gettext.is_empty() || project.gsettings.is_some() {
+        if !project.data.is_empty() {
             environment.push("XDG_DATA_DIRS=path_list_prepend:${PROJECT_BINARY_DIR}/share".into());
         }
         if !environment.is_empty() {

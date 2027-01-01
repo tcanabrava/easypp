@@ -37,6 +37,7 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
         "jobs" if sub.get_name() != "submit" => sub.defer(|cmd| scope_flags(cmd, "jobs")),
         // The two install commands have different option sets.
         "deps" => sub.defer(|cmd| scope_flags(cmd, "deps")),
+        "cache" => sub.defer(|cmd| scope_flags(cmd, "cache")),
         _ => sub.defer(scope_options),
     });
     scope_flags(cmd, &name)
@@ -59,8 +60,8 @@ fn scope_flags(cmd: clap::Command, name: &str) -> clap::Command {
         let visible = match name {
             "easypp" => matches!(flag, "release" | "jobs" | "verbose" | "environment"),
             "new" | "jobs" => false,
+            "uninstall" | "fmt" | "doc" | "cache" => flag == "env",
             _ if group => false,
-            "uninstall" | "fmt" | "doc" => flag == "env",
             "info" | "lint" | "export-cmake" | "watch" if flag == "no_provision" => false,
             "clean" if flag == "linkage" => {
                 return arg
@@ -603,6 +604,14 @@ pub enum Actions {
         after_help = "Without a selection, clean removes the whole build directory.\nExamples\n  easypp clean --linkage static\n  easypp clean --target aarch64-linux-gnu --sysroot DIR\n  easypp clean --environment lab"
     )]
     Clean,
+    /// Show the toolchain cache shared by all projects, or clear it.
+    #[command(
+        after_help = "Examples\n  easypp cache\n  easypp cache clean\n\nSet EASYPP_CACHE_DIR to an absolute path to keep this cache elsewhere."
+    )]
+    Cache {
+        #[command(subcommand)]
+        action: Option<CacheAction>,
+    },
     /// List background jobs, inspect a job ID or manage local and Slurm runs.
     #[cfg(target_os = "linux")]
     Jobs(crate::jobs::Jobs),
@@ -685,6 +694,12 @@ Example: easypp package --format deb --format zip --release"
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
+}
+
+#[derive(Subcommand)]
+pub enum CacheAction {
+    /// Remove the cached toolchains. The next build detects its toolchain again.
+    Clean,
 }
 
 #[cfg(target_os = "linux")]
@@ -825,7 +840,7 @@ pub struct PackageProvider {
     /// Record MXE recipe names for the selected --target.
     #[arg(long, conflicts_with = "build_missing")]
     mxe: bool,
-    /// Record a library from a Git repository, at its newest release unless --tag or --rev is given.
+    /// Record a Git library. Prefer dotted versions unless --tag or --rev is given.
     #[arg(long, conflicts_with = "build_missing")]
     git: bool,
 }

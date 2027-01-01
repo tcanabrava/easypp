@@ -12,8 +12,12 @@ use std::fmt::Write;
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(any(windows, target_os = "linux"))]
+mod dlls;
 #[cfg(any(not(target_os = "linux"), test))]
 mod folder;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux", not(miri))))]
 mod macos;
 #[cfg(not(target_os = "linux"))]
@@ -127,8 +131,12 @@ pub fn run(
         )?;
     }
     let metadata = install_libraries(&built.plan, &mut files)?;
+    #[cfg(target_os = "linux")]
+    let _relocated = linux::prepare(&built.plan, &mut files)?;
     #[cfg(windows)]
-    folder::runtime_dlls(&built.plan, &mut files)?;
+    dlls::add_native(&built.plan, &mut files)?;
+    #[cfg(target_os = "linux")]
+    dlls::add_mxe(&built.plan, &mut files)?;
     #[cfg(target_os = "macos")]
     let _relocated = {
         let mut search = BTreeMap::new();
@@ -165,10 +173,12 @@ pub fn run(
         })?,
     }
     let generated = builder::generated_share(opts);
-    for catalog in &project.gettext {
-        let destination = Path::new("share").join(catalog.destination());
-        let source = generated.join(catalog.destination());
-        add_file(&mut files, destination, source)?;
+    for path in project.catalogs().flat_map(|input| input.outputs()) {
+        add_file(
+            &mut files,
+            Path::new("share").join(path),
+            generated.join(path),
+        )?;
     }
     if files.is_empty() && metadata.is_empty() {
         return Err("there are no programs, libraries, headers, or data files to install".into());
@@ -343,7 +353,6 @@ fn add_file(
 
 // Keep linker search paths local to the installed output that used them.
 // Tests and unrelated targets must not supply fallback SDK directories.
-#[cfg(any(windows, target_os = "macos"))]
 fn for_each_binary(plan: &builder::BuildPlan<'_>, mut add: impl FnMut(PathBuf, &[String])) {
     let project = plan.project();
     for program in &project.bins {

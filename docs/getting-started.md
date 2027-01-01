@@ -127,7 +127,8 @@ easypp build --explain    # show why outputs need rebuilding
 easypp build --release    # -O2 -DNDEBUG instead of -O0 -g
 easypp info               # what was discovered, and what links to what
 easypp info --check       # check the toolchain and project dependencies
-easypp clean
+easypp clean              # remove this project's build folder
+easypp cache              # show the cache shared by all projects
 ```
 
 Commands accept unambiguous prefixes, so `easypp r` runs the default program and

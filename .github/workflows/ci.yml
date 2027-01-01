@@ -76,7 +76,7 @@ jobs:
       - name: Install toolchain and example dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git rust ccache clang llvm gcc lld lldb zig openmp openmpi pkgconf cmake make ninja flex bison gettext diffutils cuda fftw hdf5 xxhash \
+            git rust ccache clang llvm gcc lld lldb zig openmp openmpi pkgconf cmake make ninja patchelf flex bison gettext diffutils cuda fftw hdf5 xxhash \
             zlib sdl2-compat gtk4 boost boost-libs qt6-base qt6-declarative qt6-shadertools qt6-tools qt6-wayland wayland gtest catch2 \
             libkdegames kcrash kdbusaddons kiconthemes vte4 fmt pcre2 python-pipx python-pillow \
             glib2-devel protobuf protobuf-c grpc gsoap kdsoap \
@@ -99,7 +99,7 @@ jobs:
         run: |
           zig version
           for tool in clang clang++ clang-format clang-tidy clang-scan-deps gcc g++ \
-            cmake ninja make pkg-config python3 openssl timeout ar readelf flex bison msgfmt protoc nvcc \
+            cmake ninja make pkg-config python3 openssl timeout ar readelf patchelf flex bison msgfmt protoc nvcc \
             ld.lld llvm-objcopy aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ \
             arm-none-eabi-gcc arm-none-eabi-g++ arm-none-eabi-objcopy qemu-system-arm; do
             "$tool" --version

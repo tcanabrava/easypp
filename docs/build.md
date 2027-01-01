@@ -280,6 +280,103 @@ Python because the frozen report cannot verify custom generation.
 `easypp test --list` asks the hook for its plan so it can list generated tests
 without running generation jobs.
 
+### Generators from libraries
+
+An installed library can bring a generator for its own file types. Name its
+pkg-config package in `easypp.conf`, before the first `[section]`:
+
+```toml
+generators = ["mylang"]
+```
+
+Easypp then generates code from the matching files in your libraries, programs
+and tests. Sources can include the generated headers by name, and the headers of a
+library are installed with it. `easypp info` lists the files. A library of the project
+or a source dependency can have the same line in its own `easypp.conf`. A program
+still needs at least one C or C++ source of its own. Give the inputs of a
+component distinct names, because their outputs share a folder.
+
+Without this line easypp ignores the generator. Cross builds do not support these
+generators yet. CMake exports find the generator again through pkg-config.
+
+#### Shipping a generator with your library
+
+Set `easypp_generator` in the library's `.pc` file to the absolute path of a
+[Lua](https://www.lua.org/manual/5.4/) script. Easypp contains Lua, so your users
+do not need to install it. The
+[States and Player examples](https://github.com/tcanabrava/easypp-examples/tree/main/desktop/generators)
+are such a library and a project that uses it.
+
+```text
+prefix=/usr
+bindir=${prefix}/bin
+easypp_generator=${prefix}/share/mylang/easypp.lua
+```
+
+The script describes the command for each file. Easypp runs the command later, and
+only when the output is out of date:
+
+```lua
+generator {
+  name = "mylangc",
+  files = "*.mylang",
+  outputs = { "{stem}.mylang.h", "{stem}.mylang.cpp" },
+  depfile = "{stem}.d",
+  packages = { "mylang" },
+  command = { "{bindir}/mylangc", "{input}", "-H", "{output1}", "-o", "{output2}", "-MF", "{depfile}" },
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `files` | One filename pattern or a list. Folders are not part of the pattern. |
+| `outputs` | Files the command writes. Easypp compiles C and C++ sources among them. |
+| `command` | The program and its arguments, without a shell. |
+| `name` | What easypp shows while generating. The default is the package name. |
+| `packages` | pkg-config packages that the generated code uses. |
+| `depfile` | A Make-style list of the other files that the command read. Without it, easypp only watches the input itself. |
+| `language` | `"c"` or `"c++"`, when the files contain code that ends up in the output. [Compile rules](#source-selection-and-compiler-flags) for the file then apply to the generated sources, which can also include headers next to it. |
+| `flags` | Compiler flags for the generated sources. Without them, easypp turns off their warnings. |
+| `describe` | A function for commands that depend on the file. |
+
+`files`, `outputs` and `command` are required. `command` can use these placeholders:
+
+- `{input}`, `{output1}`, `{output2}` and so on, `{depfile}`, and the folders `{input_dir}`
+  and `{output_dir}`
+- `{name}` and `{stem}`, the filename with and without its last extension. `outputs`
+  and `depfile` accept these two as well.
+- every variable of the `.pc` file, such as `{bindir}`. Prefer them to fixed paths, so
+  that CMake exports work on other machines.
+
+Write `{{` and `}}` for plain braces. A program without a folder, such as `"flex"`, is
+looked up on `PATH`. Do not rely on the current folder, which differs in CMake exports.
+
+`describe` receives a table with `name`, `stem`, `folder` (inside the project) and
+`read()`, which returns the contents of a UTF-8 file. The fields it returns replace those
+of the declaration, except `files`, `language` and `flags`, which it cannot return. If
+those differ between files, declare one generator for each kind of file. Return `nil` to
+skip the file:
+
+```lua
+generator {
+  files = "*.mylang",
+  packages = { "mylang" },
+  describe = function(file)
+    if file.read():match("^#fragment") then return nil end
+    return {
+      outputs = { "{stem}.cpp" },
+      command = { "{bindir}/mylangc", "{input}", "-o", "{output1}" },
+    }
+  end,
+}
+```
+
+A script can declare several generators. It has Lua's `string` and `table` libraries but
+cannot open other files or start programs. For a longer example, see
+[easypp's own script for Flex and Bison](../assets/generators/grammar.lua). Easypp's scripts
+also use fields that libraries cannot. Build reports record the script and its programs,
+so `--frozen` detects when either changes.
+
 ### Gettext
 
 Put gettext catalogs in `po/<locale>/<domain>.po` and install the gettext
@@ -586,6 +683,8 @@ their targets from these files. It never runs CMake for this.
   project headers. It skips HIP and CUDA sources, including C++ files selected
   by `cuda_sources`. Warnings in excluded headers are filtered out, but
   compiler errors in those headers still fail lint when a source includes them.
+  For MXE targets, lint checks only C sources and warns about the C++ sources
+  that it skips, because clang-tidy cannot find the C++ headers of MXE's GCC.
   Firmware uses the board's target and compiler flags. For kernel
   modules, lint checks C sources and uses native Linux kernel headers when
   available. It does not run Kbuild or reproduce all its compiler options.
@@ -1180,8 +1279,8 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   include and module scans check file identity as well as time and size.
   Replacing a read-only snapshot header with another of the same size and
   timestamp refreshes the selected libraries. Native projects
-  can reuse host discovery through the user cache directory
-  (`$XDG_CACHE_HOME/easypp/toolchains` when set). Cross-target settings, Conan
+  can reuse host discovery through the [toolchain cache](#toolchain-cache) in
+  the user cache directory. Cross-target settings, Conan
   metadata, and explicit compiler flags use project-local discovery.
   Easypp refreshes discovery when the toolchain, its search paths, or
   pkg-config files change, including edits made in place.
@@ -1189,6 +1288,29 @@ writes the runner into the CMake build tree, so re-export after adding tests.
   header inputs. Easypp checksums discovery records and generator plans.
   A checksum mismatch triggers fresh discovery or planning.
   `--no-cache` bypasses discovery caches.
+
+### Toolchain cache
+
+Native projects share the compiler search paths and installed libraries that
+easypp detected, so a new project does not have to detect them again. This is
+the only cache that easypp keeps outside your projects. `easypp clean` leaves it alone.
+
+```sh
+easypp cache          # show where it is and how much space it uses
+easypp cache clean    # remove it
+```
+
+The records are in `~/.cache/easypp/toolchains`, or `~/Library/Caches/easypp/toolchains`
+on macOS. `XDG_CACHE_HOME` replaces the user cache directory. Set `EASYPP_CACHE_DIR` to an
+absolute path to store them in its `toolchains` folder instead, for example when
+your home directory has a small quota. Both commands accept `--env FILE`.
+Cleanup applies to the whole selected cache. It rejects symlinked cache
+directories and leaves recent temporary files alone while writers finish.
+
+Each combination of compilers and search paths has its own record, usually a few
+hundred KiB. Easypp keeps the 64 most recently used and removes the others when it
+adds one. Compiler caches such as ccache and package managers such as Conan
+store their files separately, and these commands do not count them.
 
 ## Comparing build environments
 
@@ -1382,10 +1504,12 @@ easypp deps add --git gitlab.com/correaa/boost-multi
 easypp deps add --git gitlab.com/correaa/boost-multi --tag v0.91.0
 ```
 
-* Without `--tag` or `--rev`, easypp picks the tag with the highest version. It
-  reads tags such as `1.2.3`, `v1.2.3`, `release-1.2.3` and `boost-multi-1.2.3`,
-  and skips release candidates and other names. If no tag fits, it lists some
-  and asks you to choose.
+* Without `--tag` or `--rev`, easypp picks the highest dotted version among
+  tags such as `1.2.3`, `v1.2.3`, `release-1.2.3` and `boost-multi-1.2.3`.
+  It considers single numbers only when there are no dotted versions, since
+  they can be dates or moving tags. With both `v2` and `v1.2.3`, use
+  `--tag v2` to select `v2`. Easypp skips release candidates and other
+  names. If no tag fits, it lists some and asks you to choose.
 * It records the tag and its commit, so a moved tag cannot change your build.
 * The library gets the name of the repository, or the one in `--name`.
   Use `--name` if a library in `src/libs` or `src/thirdparty` already has that name.
@@ -1422,10 +1546,12 @@ The rules for each entry are:
   as ordinary files. Absolute, missing, circular and out-of-tree links
   are rejected, as are directory copies containing other directory copies.
 
-Easypp builds these libraries using the usual `src/thirdparty` layout.
-It does not run upstream CMake or resolve nested `FetchContent` declarations.
-`easypp export-cmake` defines them in `cmake/thirdparty/<name>/CMakeLists.txt`
-and leaves the verified copies unchanged.
+By default Easypp builds these libraries using the usual `src/thirdparty`
+layout. It does not run upstream CMake or resolve nested `FetchContent`
+declarations. To run an upstream build explicitly, see
+[build plugins](#build-plugins).
+For the default layout, `easypp export-cmake` defines the libraries in
+`cmake/thirdparty/<name>/CMakeLists.txt` and leaves the verified copies unchanged.
 Only use sources you trust.
 
 For example, Boost.Multi includes a compatibility link from `include/multi`
@@ -1463,6 +1589,76 @@ recovery journal untouched.
 Build reports record each declaration, the resolved Git commit when applicable,
 and a SHA-256 digest of the copied tree. Batch submissions snapshot these
 copies so workers can build without access to the original checkouts.
+
+### Build plugins
+
+If a Git or local dependency needs its own build system, set `build` in
+the project's `easypp.conf`. Easypp looks up `easypp-build-<name>` on
+`PATH`. For example, a company can install `easypp-build-internal` and
+select it with `build = "internal"`. No change to Easypp is required.
+
+The [reference CMake plugin](../plugins/easypp-build-cmake) requires
+Python 3, CMake and a project that installs pkg-config metadata. From an
+Easypp checkout, install it in a directory on your `PATH` with the following command.
+
+```sh
+install -Dm755 plugins/easypp-build-cmake "$HOME/.local/bin/easypp-build-cmake"
+```
+
+In your application, declare the source as usual and select the plugin.
+
+```toml
+[dependencies.solver]
+path = "../solver"
+build = "cmake"
+
+[dependencies.solver.build_options]
+SOLVER_BUILD_TESTS = false
+```
+
+Run `easypp build` to prepare the dependency for the selected profile
+and linkage. For example, use `easypp build --release --linkage shared`
+before a shared Release build with `--no-provision`. For the default
+static linkage, `easypp deps install` also prepares the dependency.
+
+The CMake plugin passes each option as a CMake cache definition. It
+accepts strings, numbers and booleans. Easypp passes the options to
+other plugins unchanged. Use `build_options` for plugin settings.
+The `with` field is for libraries built directly by Easypp. When a plugin
+builds the library, Easypp still follows its dependencies but leaves its
+native compile rules and option macros out of the application.
+
+* Only the root project can select plugins. A dependency can reference
+  a library for which the project selected a plugin. It cannot itself
+  declare `build`. Easypp never guesses, downloads or substitutes a plugin.
+* **Trust the project, plugin and upstream sources before building.**
+  Plugins and upstream scripts run with your permissions and can access
+  files and the network. The private directories are not a sandbox.
+* By default plugin inputs include all top-level files and directories,
+  including hidden ones, except Git metadata, the source record and nested
+  Easypp dependency caches. Use `files` to restrict the copy. The usual
+  source link checks apply. Easypp skips native compilation of these sources.
+* Plugins run after package installation and in dependency order. Native
+  builds discover the installed libraries through their `.pc` files.
+  For static plugin builds Easypp uses `pkg-config --static` to include
+  `Libs.private` and `Requires.private`.
+  Cross targets are unsupported. `export-cmake` consumes the prepared
+  metadata. Keep the installation available and re-export after it changes.
+* Easypp checks the source digest, plugin path and contents, options,
+  compiler identities, toolchain environment and prepared package metadata.
+  It also checks the installed files before reuse. `--no-provision`,
+  `--frozen` and inspection commands never run the plugin. They need a
+  current installation and the executable on `PATH` to verify its identity.
+  Run `easypp clean` to discard old prefixes or rebuild after changing a
+  tool or runtime used internally by the plugin.
+* Frozen reports record the plugin executable and its digest. After cleaning,
+  prepare the same dependencies again before using `--frozen`. The new private
+  installation directory can have a different random suffix, including
+  when a compiler definition names that directory. Changes to the plugin
+  executable or the definition still invalidate the report. Regenerate
+  older plugin reports that lack the executable identity.
+
+See [writing a build plugin](build-plugins.md) for the versioned protocol.
 
 ### Transitive source dependencies
 
@@ -1756,6 +1952,13 @@ the build tree. You can run `easypp clean` after installing outside `build/`.
 Linux and macOS programs find project libraries in `../lib` relative to the
 executable. On Linux, external SDK libraries must still be available on the
 destination machine.
+
+On Linux, installing or packaging a program that links plugin-built shared
+libraries requires `patchelf`. Easypp follows the program's recorded library
+dependencies through the plugin directories, copies the required libraries
+under their runtime names into `lib/` and adjusts the installed copies to use
+relative paths. Keep the whole folder together when moving it. Libraries
+loaded dynamically by name may require separate setup.
 
 On macOS, Easypp follows the dylib references in each program and library.
 It copies non-system dylibs it can locate into `lib/`, including dependencies

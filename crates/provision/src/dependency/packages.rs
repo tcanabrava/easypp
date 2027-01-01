@@ -63,14 +63,14 @@ pub(super) fn package_name(kind: Kind, spec: &str) -> Result<&str, String> {
         Kind::Spack => spec.split(['@', '+', '~', '%', ' ', '^']).next().unwrap(),
         _ => spec,
     };
-    if !key.starts_with(|c: char| c.is_ascii_alphanumeric())
-        || !key
+    valid_package_name(key).then_some(key).ok_or_else(invalid)
+}
+
+pub(super) fn valid_package_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"-_.+".contains(&c))
-    {
-        return Err(invalid());
-    }
-    Ok(key)
 }
 
 pub(super) fn manifest(kind: Kind, specs: &[String]) -> (&'static str, String) {

@@ -21,6 +21,55 @@ fn generic_soap_headers_require_an_explicit_backend() {
 }
 
 #[test]
+fn soap_errors_name_the_schema_and_the_setting() {
+    let p = Project::temporary("soap-errors");
+    let wsdl = "src/bin/weather/weather.wsdl";
+    let schema = |location: &str| {
+        let import = format!("<d><xsd:import schemaLocation=\"{location}\"/></d>\n");
+        p.write(wsdl, &import);
+    };
+    let fails = |expected: &str| {
+        let error = p.fails(&["build"]);
+        assert!(error.contains(expected), "{error}");
+    };
+    p.write(
+        "src/bin/weather/main.cpp",
+        "#include \"wsdl_weather.h\"\nint main() {}\n",
+    );
+    schema("missing.xsd");
+    fails("cannot resolve SOAP schema src/bin/weather/missing.xsd");
+    schema("http://example.org/a.xsd");
+    fails("use a local relative path for SOAP import \"http://example.org/a.xsd\"");
+    schema("../../../../outside.xsd");
+    fs::write(p.dir.join("../outside.xsd"), "<a/>").unwrap();
+    fails("outside.xsd is outside the project");
+    p.write(wsdl, "<d><a></b></d>\n");
+    fails("src/bin/weather/weather.wsdl: malformed SOAP schema");
+
+    p.write(wsdl, WSDL)
+        .write("src/bin/weather/weather.xsd", XSD)
+        .write("src/bin/weather/old/weather.wsdl", WSDL);
+    fails("multiple WSDLs match wsdl_weather.h. src/bin/weather: set wsdl, backend and header");
+    p.remove("src/bin/weather/old/weather.wsdl");
+
+    let setting = |header: &str| {
+        format!("[[soap]]\nwsdl = \"{wsdl}\"\nbackend = \"kdsoap\"\nheader = \"{header}\"\n")
+    };
+    p.write("easypp.conf", &setting("weather.h"));
+    fails("wsdl_weather.h conflicts with the configured output for src/bin/weather/weather.wsdl");
+    p.write("src/bin/weather/main.cpp", "int main() {}\n");
+    p.write("src/bin/weather/weather.h", "\n");
+    fails("weather.h already exists in the component");
+    p.write("src/bin/weather/a b.wsdl", WSDL).write(
+        "easypp.conf",
+        "[[soap]]\nwsdl = \"src/bin/weather/a b.wsdl\"\nbackend = \"kdsoap\"\n",
+    );
+    fails("a b.wsdl: invalid SOAP output filename \"wsdl_a b.h\"");
+    p.write("easypp.conf", &setting("other.h").repeat(2));
+    fails("SOAP WSDL src/bin/weather/weather.wsdl is configured twice");
+}
+
+#[test]
 fn kdsoap_uses_the_generated_include_to_select_the_wsdl() {
     if !(have("kdwsdl2cpp") || have("kdwsdl2cpp-qt6")) || !have("pkg-config") {
         return;

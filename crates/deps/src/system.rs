@@ -17,6 +17,7 @@
 mod discovery;
 mod exports;
 mod header_names;
+pub mod host_cache;
 mod scripts;
 
 use self::discovery::query_pkg_flags;
@@ -66,6 +67,13 @@ pub fn validate_header_providers() -> Result<(), String> {
     HEADER_PROVIDERS.as_ref().map(|_| ()).map_err(Clone::clone)
 }
 
+/// The runtime library of generated C code for SOAP.
+pub const GSOAP_C: &str = "gsoap";
+/// Its header needs `locale_t`, and generated C headers contain empty structs.
+pub const GSOAP_C_FLAGS: [&str; 2] = ["-D_GNU_SOURCE", "-Wno-pedantic"];
+/// How CMake finds the package with the targets of KD SOAP.
+pub const KDSOAP_CMAKE_PACKAGE: &str = "KDSoap CONFIG NAMES KDSoap-qt6 KDSoap-Qt6 KDSoap";
+
 /// The pins of the user, which win over the choices of a project.
 fn environment_pins() -> Option<&'static BTreeMap<String, String>> {
     HEADER_PROVIDERS.as_ref().ok()
@@ -78,6 +86,19 @@ pub fn header_providers(opts: &Options) -> Option<String> {
         .chain(environment_pins().into_iter().flatten())
         .collect();
     (!pins.is_empty()).then(|| serde_json::json!(pins).to_string())
+}
+
+/// Qt tests run without a display and report Qt's own warnings. Without a
+/// platform, Qt aborts before the first test function; without stderr
+/// logging, it sends the reason to the system journal. Variables the user
+/// set win, so `QT_QPA_PLATFORM=xcb easypp test` shows the windows.
+pub const QT_TEST_ENVIRONMENT: [(&str, &str); 2] = [
+    ("QT_QPA_PLATFORM", "offscreen"),
+    ("QT_FORCE_STDERR_LOGGING", "1"),
+];
+
+fn private_module(name: &str) -> Option<&str> {
+    name.strip_prefix("Qt6::")?.strip_suffix("Private")
 }
 
 #[derive(
@@ -134,6 +155,15 @@ impl SysDep {
         match self {
             Self::Pkg(name) => easypp_core::source::MPI_PACKAGES.contains(&name.as_str()),
             Self::Lib { name, .. } => mpi_library(name),
+            _ => false,
+        }
+    }
+
+    /// Whether it belongs to Qt 6. Qt 5 is not supported.
+    pub fn is_qt(&self) -> bool {
+        match self {
+            Self::Pkg(name) => name.starts_with("Qt6"),
+            Self::CMake { qt, .. } => *qt,
             _ => false,
         }
     }
@@ -225,6 +255,25 @@ pub fn sdk_library_dirs<'a>(
     )
 }
 
+// Keep the runtime path when a plugin builds shared libraries even though
+// the request was static, or when we cannot inspect the directory.
+fn archive_only(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        if name.ends_with(".so") || name.contains(".so.") {
+            return false;
+        }
+    }
+    true
+}
+
 fn has_library(dir: &Path, name: &str) -> bool {
     library_file(dir, name).is_some()
 }
@@ -283,8 +332,9 @@ fn header_in_flags(flags: &[String], include: &str) -> Option<PathBuf> {
 }
 
 impl Package {
+    /// Headers never resolve to Qt 5.
     fn supported(&self) -> bool {
-        !crate::qt::is_unsupported_package(&self.name)
+        !self.name.starts_with("Qt5")
     }
 
     fn has_header(&self, include: &str) -> bool {
@@ -1288,7 +1338,7 @@ impl System {
         self.snapshot
             .packages
             .iter()
-            .filter(|package| crate::qt::private_module(&package.name).is_some())
+            .filter(|package| private_module(&package.name).is_some())
             .filter(|package| package.has_header(include))
             .map(|package| &package.name)
             .min_by_key(|name| (name.len(), *name))
@@ -1536,14 +1586,14 @@ impl System {
             }
         }
         // Qt is built with QT_REDUCE_RELOCATIONS: code using it must be -fPIC.
-        if deps.iter().any(crate::qt::is_qt) {
+        if deps.iter().any(SysDep::is_qt) {
             push_unique(&mut out, "-fPIC".into());
         }
         if deps
             .iter()
-            .any(|dep| matches!(dep, SysDep::Pkg(name) if name == crate::soap::GSOAP_C))
+            .any(|dep| matches!(dep, SysDep::Pkg(name) if name == GSOAP_C))
         {
-            for flag in crate::soap::GSOAP_C_FLAGS {
+            for flag in GSOAP_C_FLAGS {
                 push_unique(&mut out, flag.into());
             }
         }
@@ -1622,7 +1672,21 @@ impl System {
                         } else {
                             "-Wl,-rpath"
                         };
-                        for dir in library_search_dirs(&flags).filter(|dir| dir.is_absolute()) {
+                        let expanded = toolchain::expanded_link_flags(&flags);
+                        let direct = linker_arguments(&expanded).filter_map(plugin_shared_dir);
+                        for dir in library_search_dirs(&flags)
+                            .chain(direct)
+                            .filter(|dir| dir.is_absolute())
+                        {
+                            // An archive-only plugin has no runtime directory. Avoid
+                            // embedding the disposable build path in its consumers.
+                            if cfg!(target_os = "linux")
+                                && crate::dependency::static_plugin(name)
+                                && crate::dependency::is_plugin_path(dir)
+                                && archive_only(dir)
+                            {
+                                continue;
+                            }
                             all.push(format!("{option},{}", dir.display()));
                         }
                     } else {
@@ -1778,7 +1842,7 @@ impl System {
             return Ok(flags.clone());
         }
         let package = &self.snapshot.packages[self.by_exact_name[name]];
-        let flags = if let Some(module) = crate::qt::private_module(name) {
+        let flags = if let Some(module) = private_module(name) {
             let (mut cflags, libs) = self.flags_for(&format!("Qt6{module}"));
             let version = package.include_dirs[0].file_name().unwrap();
             let private_includes: Vec<_> = package_include_dirs(&cflags)
@@ -1793,7 +1857,14 @@ impl System {
             cflags.extend(private_includes);
             (cflags, libs)
         } else if self.snapshot.pkg_config {
-            query_pkg_flags(name, pkg_config_command)?
+            let private = crate::dependency::static_plugin(name);
+            query_pkg_flags(name, || {
+                let mut command = pkg_config_command();
+                if private {
+                    command.arg("--static");
+                }
+                command
+            })?
         } else {
             (package.cflags.clone(), package.libs.clone())
         };
@@ -2041,6 +2112,36 @@ pub fn library_search_dirs(flags: &[String]) -> impl Iterator<Item = &Path> {
     linker_arguments(flags).filter_map(|input| match input {
         LinkInput::Search(path) => Some(path),
         _ => None,
+    })
+}
+
+// A .pc file can link a shared object by path without supplying -L.
+// The ELF loader still looks up its SONAME in the runtime search path.
+fn plugin_shared_dir(input: LinkInput<'_>) -> Option<&Path> {
+    let LinkInput::File(file) = input else {
+        return None;
+    };
+    let path = Path::new(file);
+    let name = path.file_name()?.to_str()?;
+    if cfg!(target_os = "linux")
+        && (name.ends_with(".so") || name.contains(".so."))
+        && crate::dependency::is_plugin_path(path)
+    {
+        path.parent()
+    } else {
+        None
+    }
+}
+
+/// Plugin run paths and directly linked shared objects may need relocation.
+#[cfg(target_os = "linux")]
+pub fn links_plugin_runtime(flags: &[String]) -> bool {
+    let flags = toolchain::expanded_link_flags(flags);
+    linker_arguments(&flags).any(|input| match input {
+        LinkInput::RunPath(paths) => {
+            std::env::split_paths(paths).any(|path| crate::dependency::is_plugin_path(&path))
+        }
+        other => plugin_shared_dir(other).is_some(),
     })
 }
 
@@ -2316,11 +2417,25 @@ mod tests {
         assert_eq!(system.named_provider("Threads::Threads"), None);
     }
 
+    fn scripted(files: &[&str], includes: &mut BTreeSet<String>) -> Vec<crate::scripted::Input> {
+        let files: Vec<_> = files.iter().map(PathBuf::from).collect();
+        let scripts = [crate::scripted::Script::built_in()];
+        let component = crate::scripted::Component {
+            base: Path::new("app"),
+            files: &files,
+            installed: &|_| false,
+            soap: &[],
+            meta_objects: &[],
+            known: &Default::default(),
+        };
+        crate::scripted::discover(&scripts, &component, includes).unwrap()
+    }
+
     #[test]
     fn generator_packages_keep_normalized_desktop_names() {
         let snapshot = packages(Path::new("include"), ["gio2.0"]);
         let inputs = crate::codegen::Inputs {
-            gresource: crate::glib::manifests(&["app.gresource.xml".into()]),
+            scripted: scripted(&["app.gresource.xml"], &mut BTreeSet::new()),
             ..Default::default()
         };
         assert_eq!(
@@ -2333,13 +2448,16 @@ mod tests {
     fn generator_packages_keep_first_use_order_across_inputs() {
         let system =
             packages(Path::new("include"), ["protobuf", "grpc++", "gio-2.0"]).into_system();
-        let files = ["app/message.proto", "app/a.proto", "app/b.proto"].map(PathBuf::from);
+        let files = [
+            "app/app.gresource.xml",
+            "app/message.proto",
+            "app/a.proto",
+            "app/b.proto",
+            "app/service.gdbus.xml",
+        ];
         let mut includes = BTreeSet::from(["a.grpc.pb.h".into(), "b.grpc.pb.h".into()]);
         let inputs = crate::codegen::Inputs {
-            protobuf: crate::protobuf::discover(Path::new("app"), &files, &mut includes),
-            gresource: crate::glib::manifests(&["app.gresource.xml".into()]),
-            gdbus: crate::glib::discover_dbus(&["service.gdbus.xml".into()], &mut includes)
-                .unwrap(),
+            scripted: scripted(&files, &mut includes),
             ..Default::default()
         };
         assert_eq!(
@@ -2349,15 +2467,48 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
+    fn qt_resource_alias_does_not_satisfy_kdsoap_package_lookup() {
+        let snapshot = Snapshot {
+            packages: ["qt6-core", "KDSoap::kdsoap"]
+                .map(|name| Package {
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        let system = System::new(snapshot, Default::default(), Default::default());
+        let mut inputs = crate::codegen::Inputs {
+            scripted: scripted(&["app.qrc"], &mut BTreeSet::new()),
+            ..Default::default()
+        };
+        assert_eq!(
+            inputs.packages(&system).unwrap(),
+            [SysDep::Pkg("qt6-core".into())]
+        );
+        // Schemas must be inside the project, which is the current directory.
+        let project = tempfile::tempdir_in(".").unwrap();
+        let wsdl = project.path().join("service.wsdl");
+        fs::write(&wsdl, "<definitions/>").unwrap();
+        let mut includes = BTreeSet::from(["wsdl_service.h".into()]);
+        let bindings = scripted(&[wsdl.to_str().unwrap()], &mut includes);
+        inputs.scripted.extend(bindings);
+        assert!(includes.is_empty());
+        assert_eq!(
+            inputs.packages(&system).unwrap_err(),
+            format!("{} needs the Qt6Core development package", wsdl.display())
+        );
+    }
+
+    #[test]
     fn missing_grpc_package_names_the_service_schema() {
         let system = packages(Path::new("include"), ["protobuf", "grpcpp"]).into_system();
-        let protobuf = crate::protobuf::discover(
-            Path::new("app"),
-            &["app/message.proto".into(), "app/service.proto".into()],
-            &mut BTreeSet::from(["service.grpc.pb.h".into()]),
-        );
         let inputs = crate::codegen::Inputs {
-            protobuf,
+            scripted: scripted(
+                &["app/message.proto", "app/service.proto"],
+                &mut BTreeSet::from(["service.grpc.pb.h".into()]),
+            ),
             ..Default::default()
         };
         assert_eq!(

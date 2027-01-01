@@ -6,7 +6,6 @@ use crate::project::Project;
 use easypp_core::{
     depfile, generated, layout::LIBS_DIR, options::Options, parallel, source::Lang, toolchain,
 };
-use easypp_deps::grammar;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -21,6 +20,7 @@ pub(super) struct CompileUnit<'a> {
     pub source: &'a Path,
     pub input: &'a Path,
     pub flags: &'a [String],
+    pub script_flags: &'a [String],
 }
 
 impl<'a> CompileUnit<'a> {
@@ -29,6 +29,7 @@ impl<'a> CompileUnit<'a> {
             source,
             input: source,
             flags,
+            script_flags: &[],
         }
     }
 }
@@ -171,7 +172,7 @@ pub(super) fn compile_units<'a>(
         let jobs = units
             .filter_map(|unit| source_job(project, opts, unit, None, &mut freshness))
             .collect();
-        return run_jobs(jobs, opts, Some(project));
+        return run_jobs(jobs, opts, project);
     }
     let compiler = module_compiler_stamp(opts)?;
     // Editor tools need every imported header, but only module providers need objects.
@@ -282,23 +283,24 @@ pub fn generated_c_flags(src: &Path) -> &'static [&'static str] {
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub(crate) struct CompileClass {
+pub(crate) struct CompileClass<'a> {
     lang: Lang,
     unrecognized: bool,
     third_party: bool,
-    grammar: bool,
+    /// What the script of a generator asks for when compiling its output.
+    script_flags: &'a [String],
     c_flags: &'static [&'static str],
     generated_binding: bool,
 }
 
-impl CompileClass {
+impl CompileClass<'_> {
     /// A language-only invocation has no source-specific warning or dialect rules.
     pub(crate) fn plain(lang: Lang) -> Self {
         Self {
             lang,
             unrecognized: false,
             third_party: false,
-            grammar: false,
+            script_flags: &[],
             c_flags: &[],
             generated_binding: false,
         }
@@ -306,24 +308,20 @@ impl CompileClass {
 
     pub(crate) fn of(opts: &Options, src: &Path, generated_dir: &Path) -> Self {
         let lang = opts.language(src).expect("only sources are compiled");
-        use easypp_deps::{glib, protobuf, soap};
+        use easypp_deps::scripted;
         let generated = src.strip_prefix(generated_dir).ok();
         let dirs = [
-            soap::OUTPUT_DIR,
-            protobuf::OUTPUT_DIR,
-            glib::DBUS_OUTPUT_DIR,
+            scripted::SOAP_DIR,
+            scripted::PROTOBUF_DIR,
+            scripted::GDBUS_DIR,
+            scripted::LIBRARY_DIR,
         ];
-        let grammar = generated.and_then(Path::parent).is_some_and(|parent| {
-            parent.ends_with("grammar")
-                || (parent.extension().is_some_and(|ext| ext == "bison")
-                    && parent.parent().is_some_and(|dir| dir.ends_with("grammar")))
-        });
         Self {
             lang,
             unrecognized: Lang::unrecognized_cpp(src)
                 || (lang == Lang::Cuda && Lang::of(src) == Some(Lang::Cpp)),
             third_party: src.starts_with("src/thirdparty"),
-            grammar,
+            script_flags: &[],
             c_flags: generated.map(generated_c_flags).unwrap_or_default(),
             // Bindings are in <kind>/<component>/<generator>.
             generated_binding: generated.is_some_and(|path| {
@@ -377,7 +375,10 @@ pub(super) fn compile_flags(
     let mut flags = compile_class_flags(
         project,
         opts,
-        CompileClass::of(opts, src, &opts.dir().join("gen")),
+        CompileClass {
+            script_flags: unit.script_flags,
+            ..CompileClass::of(opts, src, &opts.dir().join("gen"))
+        },
         unit.flags,
         project.modules.is_standard_source(src),
     );
@@ -429,7 +430,7 @@ fn source_class_flags(
     if let Some(target) = &opts.cross {
         cmd.extend(target.flags(lang));
     }
-    if third_party || class.generated_binding {
+    if third_party || (class.generated_binding && class.script_flags.is_empty()) {
         cmd.push("-w".into());
     } else if lang == Lang::Cuda {
         // nvcc's generated host source uses GNU line markers.
@@ -437,10 +438,7 @@ fn source_class_flags(
     } else {
         cmd.extend(WARNINGS.map(String::from));
     }
-    if class.grammar {
-        let flags = grammar::flags(lang);
-        cmd.extend(flags.iter().map(|flag| (*flag).to_owned()));
-    }
+    cmd.extend_from_slice(class.script_flags);
     if opts.release {
         cmd.extend(["-O2".into(), "-DNDEBUG".into()]);
     } else {

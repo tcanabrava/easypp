@@ -1,7 +1,7 @@
 //! Compiler search paths, pkg-config metadata, and the discovery cache snapshot.
 
-use super::{Flags, declared_library_names, library_search_dirs, package_include_dirs};
-use crate::{cmake, dependency::pc_paths};
+use super::{Flags, declared_library_names, host_cache, library_search_dirs, package_include_dirs};
+use crate::{cmake, dependency::pc_paths, scripted};
 use easypp_core::{cond::Platform, cross, generated, process, source::Lang, toolchain};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::{ffi::OsStr, fs};
 
 /// Bump whenever the header-to-library rules change, so cached answers from
 /// older rules are thrown away (it is part of the fingerprint).
-const RULES_VERSION: u32 = 30; // Match package headers in split and system include paths.
+const RULES_VERSION: u32 = 33; // Record the generators of packages.
 
 const FALLBACK_INCLUDE_DIRS: &[&str] = &["/usr/local/include", "/usr/include"];
 const EXTRA_LIB_DIRS: &[&str] = &[
@@ -40,6 +40,9 @@ pub struct Package {
     pub declared_libraries: Vec<String>,
     /// Packages named in Requires.
     pub requires: Vec<String>,
+    /// All variables of a package that ships a generator for easypp.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub generator: BTreeMap<String, String>,
 }
 
 /// Everything learned by asking clang and reading pkg-config files. This is
@@ -84,6 +87,7 @@ impl Snapshot {
         if let Some(cached) = generated::read_cache::<Cached<Self>>(&path)
             && cached.fingerprint == cached.snapshot.fingerprint()
         {
+            host_cache::mark_used(&path);
             return cached.snapshot;
         }
 
@@ -93,7 +97,7 @@ impl Snapshot {
             snapshot: &snapshot,
         };
         if let Ok(content) = generated::encode_cache(&path, &cached) {
-            let _ = generated::write_if_changed(&path, &content);
+            host_cache::write(&path, &content);
         }
         snapshot
     }
@@ -220,7 +224,14 @@ impl Snapshot {
                 .map(Path::to_owned)
                 .filter(|path| !self.include_dirs.contains(path))
                 .collect();
-            let package = parse_pc(&path).map(|(package, _)| package);
+            let parsed = parse_pc(&path);
+            if let Some(private) = parsed
+                .as_ref()
+                .and_then(|(package, version)| qt_private_package(package, version))
+            {
+                self.packages.push(private);
+            }
+            let package = parsed.map(|(package, _)| package);
             self.packages.push(Package {
                 name,
                 include_dirs,
@@ -231,6 +242,8 @@ impl Snapshot {
                     .map(|package| package.declared_libraries.clone())
                     .unwrap_or_default(),
                 requires: package.map(|package| package.requires).unwrap_or_default(),
+                // A generator for the target cannot run on this machine.
+                generator: BTreeMap::new(),
             });
         }
     }
@@ -585,29 +598,12 @@ fn host_cache_path() -> Option<PathBuf> {
         return None;
     }
 
-    let root = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|home| {
-                    home.join(if cfg!(target_os = "macos") {
-                        "Library/Caches"
-                    } else {
-                        ".cache"
-                    })
-                })
-        })?;
+    let directory = host_cache::directory()?;
     let mut key = DefaultHasher::new();
     toolchain::host(Lang::C).identity().hash(&mut key);
     toolchain::host(Lang::Cpp).identity().hash(&mut key);
     toolchain::environment_identity().hash(&mut key);
-    Some(
-        root.join("easypp/toolchains")
-            .join(format!("host-v1-{:016x}.json", key.finish())),
-    )
+    Some(directory.join(format!("host-v1-{:016x}.json", key.finish())))
 }
 
 pub(crate) fn pkg_config_command() -> Command {
@@ -733,6 +729,11 @@ fn parse_pc(path: &Path) -> Option<(Package, String)> {
     let cflags = package_flags(&cflags);
     let include_dirs = existing(package_include_dirs(&cflags).map(Path::to_owned));
     let libs = package_flags(&libs);
+    let generator = if vars.contains_key(scripted::VARIABLE) {
+        vars.into_iter().collect()
+    } else {
+        BTreeMap::new()
+    };
     Some((
         Package {
             name,
@@ -741,6 +742,7 @@ fn parse_pc(path: &Path) -> Option<(Package, String)> {
             declared_libraries: declared_library_names(&libs),
             libs,
             requires: required_packages(&requires),
+            generator,
         },
         version,
     ))

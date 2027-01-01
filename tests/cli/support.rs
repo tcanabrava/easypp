@@ -115,7 +115,7 @@ impl Project {
             command.env_remove(name);
         }
         command
-            .env("XDG_CACHE_HOME", self.dir.join("cache"))
+            .env("EASYPP_CACHE_DIR", self.dir.join("cache"))
             .env("CC", self.dir.join("clang"))
             .env("CXX", "clang++")
             .env("PKG_CONFIG_LIBDIR", self.dir.join("pc"));

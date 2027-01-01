@@ -44,6 +44,8 @@ impl Request {
             rev: self.rev,
             path: None,
             files: Default::default(),
+            build: None,
+            build_options: Default::default(),
             with: Vec::new(),
         };
         if let Some(old) = config.dependencies.sources.get(&name) {
@@ -53,13 +55,15 @@ impl Request {
                 ));
             }
             if let Some(other) = &old.git
-                && !same_repository(other, &url)
+                && !same_repository(root, other, &url)
             {
                 return Err(format!(
                     "easypp.conf already has {name} from {other}. Give this library another name with --name"
                 ));
             }
             source.files = old.files.clone();
+            source.build = old.build.clone();
+            source.build_options = old.build_options.clone();
             source.with = old.with.clone();
         }
         if source.rev.is_none() {
@@ -103,8 +107,19 @@ fn repository_name(url: &str) -> &str {
     url.rsplit(['/', '\\']).next().unwrap_or(url)
 }
 
-fn same_repository(a: &str, b: &str) -> bool {
-    without_suffix(a) == without_suffix(b)
+fn same_repository(root: &Path, a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.starts_with("https://") && b.starts_with("https://") {
+        return without_suffix(a) == without_suffix(b);
+    }
+    // A working tree and a neighbouring bare repository can be unrelated.
+    // Keep file URLs literal, including any URL escapes.
+    if a.contains("://") || b.contains("://") {
+        return false;
+    }
+    matches!((root.join(a).canonicalize(), root.join(b).canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 fn no_release(url: &str, references: &crate::git::References) -> String {
@@ -125,8 +140,8 @@ fn no_release(url: &str, references: &crate::git::References) -> String {
     )
 }
 
-/// The tag with the highest version. Tags with other text, such as release
-/// candidates, do not count.
+/// Prefer the highest dotted version. Fall back to single numbers when
+/// there are no dotted versions. Skip release candidates and unrelated tags.
 fn newest<'a>(tags: impl Iterator<Item = &'a String>, repository: &str) -> Option<&'a str> {
     tags.filter_map(|tag| Some((version(tag, repository)?, tag.as_str())))
         // A single number can be a date or a moving tag.
@@ -167,6 +182,7 @@ mod tests {
             (&["release-2.30.0", "release-2.4.0"], Some("release-2.30.0")),
             (&["Demo-1.9", "demo-1.10", "other-9.0"], Some("demo-1.10")),
             (&["20230101", "v3", "v2.1.0"], Some("v2.1.0")),
+            (&["v2", "v1.2.3"], Some("v1.2.3")),
             (&["v2", "v10"], Some("v10")),
             (&["v1.0-beta", "latest", "v", "1..2", "+1.0", "é"], None),
             (&["99999999999999999999.1"], None),
@@ -199,6 +215,16 @@ mod tests {
         ] {
             assert!(validate_git_url(&full_url(typed)).is_err(), "{typed}");
         }
-        assert!(same_repository("https://host/a.git", "https://host/a/"));
+        let root = Path::new(".");
+        assert!(same_repository(
+            root,
+            "https://host/a.git",
+            "https://host/a/"
+        ));
+        assert!(!same_repository(
+            root,
+            "file:///srv/repo",
+            "file:///srv/repo.git"
+        ));
     }
 }

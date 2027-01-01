@@ -41,3 +41,15 @@ pub fn red(text: &str) -> String {
 pub fn green(text: &str) -> String {
     paint("1;32", text)
 }
+
+/// A byte count for people, e.g. `4.4 GiB`.
+pub fn size(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    for unit in ["B", "KiB", "MiB", "GiB", "TiB"] {
+        if value < 1024.0 {
+            return format!("{value:.1} {unit}");
+        }
+        value /= 1024.0;
+    }
+    format!("{value:.1} PiB")
+}

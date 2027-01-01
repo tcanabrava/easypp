@@ -96,13 +96,16 @@ fn checkout(root: &Path, dest: &Path, source: &SourceDependency) -> io::Result<S
 
 // The default mirrors easypp_core::source::thirdparty_files. A published
 // copy is checked in full, including any unexpected files.
-fn selected(files: Option<&BTreeSet<String>>, name: &str, directory: bool) -> bool {
-    match files {
+fn selected(source: Option<&SourceDependency>, name: &str, directory: bool) -> bool {
+    match source {
         None => name != RECORD,
-        Some(names) if names.is_empty() => {
+        Some(s) if s.files.is_empty() && s.build.is_some() => {
+            !name.eq_ignore_ascii_case(".git") && name != RECORD
+        }
+        Some(s) if s.files.is_empty() => {
             !name.starts_with('.') && (!directory || matches!(name, "include" | "src" | "source"))
         }
-        Some(names) => name == project_config::FILE || names.contains(name),
+        Some(s) => name == project_config::FILE || s.files.contains(name),
     }
 }
 
@@ -180,11 +183,35 @@ fn expand_links(
     Ok(())
 }
 
-fn tree(
-    root: &Path,
-    selection: Option<&BTreeSet<String>>,
-    copy: Option<&Path>,
-) -> io::Result<String> {
+// Upstream builds can invoke scripts from the checkout or the installed
+// prefix. Git distinguishes executable files even when their bytes match.
+pub(super) fn plugin_file_digest(path: &Path) -> io::Result<String> {
+    let digest = generated::digest(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if fs::metadata(path)?.permissions().mode() & 0o111 != 0 {
+            return Ok(format!("executable:{digest}"));
+        }
+    }
+    Ok(digest)
+}
+
+enum Input<'a> {
+    Checkout(&'a SourceDependency),
+    Cached { plugin: bool },
+}
+
+fn tree(root: &Path, input: Input<'_>, copy: Option<&Path>) -> io::Result<String> {
+    let (selection, plugin) = match input {
+        Input::Checkout(source) => (Some(source), source.build.is_some()),
+        Input::Cached { plugin } => (None, plugin),
+    };
+    let file_digest = if plugin {
+        plugin_file_digest
+    } else {
+        generated::digest
+    };
     let mut pending = vec![PathBuf::new()];
     let mut hashes = BTreeMap::new();
     let mut links = BTreeMap::new();
@@ -226,17 +253,17 @@ fn tree(
                 let digest = if let Some(dest) = copy {
                     let output = dest.join(&path);
                     fs::copy(input, &output)?;
-                    generated::digest(&output)?
+                    file_digest(&output)?
                 } else {
-                    generated::digest(&input)?
+                    file_digest(&input)?
                 };
                 hashes.insert(path, Some(digest));
             }
         }
     }
     expand_links(&mut hashes, links, copy)?;
-    if let Some(files) = selection {
-        for file in files {
+    if let Some(source) = selection {
+        for file in &source.files {
             if !hashes.contains_key(Path::new(file)) {
                 return Err(Error::other(format!("missing dependency input {file}")));
             }
@@ -274,10 +301,25 @@ fn read_record(dest: &Path) -> io::Result<Record> {
     Ok(record)
 }
 
+pub(super) fn plugin_source(dir: &Path) -> io::Result<String> {
+    Ok(read_record(dir)?.sha256)
+}
+
+/// Build tools may write into their source tree. Never pass the verified
+/// cache or a pending publication to a plugin.
+pub(super) fn copy_for_plugin(dir: &Path, dest: &Path, expected: &str) -> io::Result<()> {
+    fs::create_dir(dest)?;
+    if tree(dir, Input::Cached { plugin: true }, Some(dest))? != expected {
+        return Err(Error::other("dependency changed during plugin preparation"));
+    }
+    Ok(())
+}
+
 fn verified_copy(dest: &Path) -> io::Result<Record> {
     let saved = read_record(dest)
         .map_err(|e| Error::other(format!("cannot verify {}: {e}", dest.display())))?;
-    if tree(dest, None, None)? != saved.sha256 {
+    let plugin = saved.source.build.is_some();
+    if tree(dest, Input::Cached { plugin }, None)? != saved.sha256 {
         return Err(Error::other(format!(
             "modified dependency at {}. Move it aside and run easypp deps install",
             dest.display()
@@ -303,12 +345,14 @@ fn prepare_one(
     let exists = generated::directory_exists(&dest)?;
     let local = source.path.as_ref().map(|p| root.join(p));
     if exists {
-        let saved = verified_copy(&dest)?;
+        let mut saved = verified_copy(&dest)?;
+        // Changing plugin options never re-resolves a Git tag.
+        saved.source.build_options.clone_from(&source.build_options);
         if &saved.source == source
             && (mode == Mode::Snapshot
                 || match &local {
                     None => true,
-                    Some(dir) => tree(dir, Some(&source.files), None)? == saved.sha256,
+                    Some(dir) => tree(dir, Input::Checkout(source), None)? == saved.sha256,
                 })
         {
             return Ok(None);
@@ -343,7 +387,7 @@ fn prepare_one(
         commit = Some(checkout(root, repo.path(), source)?);
         repo.path().to_owned()
     };
-    let sha256 = tree(&input, Some(&source.files), Some(&stage))?;
+    let sha256 = tree(&input, Input::Checkout(source), Some(&stage))?;
     let record = Record {
         source: source.clone(),
         commit,
@@ -523,6 +567,13 @@ pub(super) struct Staged<'a> {
 }
 
 impl Staged<'_> {
+    pub(super) fn path(&self, name: &str) -> Option<PathBuf> {
+        self.updates
+            .iter()
+            .find(|update| update.name == name)
+            .map(|update| update.scratch.path().join("new"))
+    }
+
     pub(super) fn publish(self, edit: Option<Edit>) -> Result<bool, String> {
         publish(self.root, self.updates, edit).map_err(|e| e.to_string())
     }
@@ -581,10 +632,11 @@ pub fn records(root: &Path) -> Result<BTreeMap<String, Record>, String> {
     project_config::read_with_libraries(root, true)?
         .dependencies
         .sources
-        .into_keys()
-        .map(|name| {
-            let record = read_record(&root.join(MANAGED_SOURCES).join(&name))
+        .into_iter()
+        .map(|(name, source)| {
+            let mut record = read_record(&root.join(MANAGED_SOURCES).join(&name))
                 .map_err(|e| format!("cannot read source dependency {name}: {e}"))?;
+            record.source.build_options = source.build_options;
             Ok((name, record))
         })
         .collect()
@@ -601,6 +653,8 @@ fn failed_publish_restores_all_previous_copies() {
         tag: None,
         rev: None,
         files: BTreeSet::new(),
+        build: None,
+        build_options: Default::default(),
         with: Vec::new(),
     };
     let cache = root.path().join(MANAGED_SOURCES);

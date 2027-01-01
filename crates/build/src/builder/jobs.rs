@@ -26,9 +26,9 @@ pub(super) struct Job {
 pub(super) fn run_jobs(
     jobs: Vec<Job>,
     opts: &Options,
-    compiling: Option<&Project>,
+    compiling: &Project,
 ) -> Result<usize, String> {
-    let runner = JobRunner::new(opts, compiling);
+    let runner = JobRunner::new(opts, Some(compiling));
     parallel::for_each_while(
         jobs.into_iter(),
         opts.jobs,

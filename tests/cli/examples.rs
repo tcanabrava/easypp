@@ -258,6 +258,24 @@ fn examples_build_and_pass_their_tests() {
             continue;
         }
         let project = Project::copy_example(&example);
+        if example == example_path("desktop/generators/player") {
+            // Player reads the library and its generator from ../states/sdk.
+            let states = Project::copy_example(&example.with_file_name("states"));
+            let sdk = project.dir.with_file_name("states").join("sdk");
+            let prefix = sdk.to_str().unwrap();
+            let install = [
+                "install",
+                "--release",
+                "--linkage",
+                "shared",
+                "--prefix",
+                prefix,
+            ];
+            if let Err(failure) = check_example(&states, &[install.to_vec()]) {
+                failures.push(format!("{name}: {failure}"));
+                continue;
+            }
+        }
         let mut removed_target = false;
         if project.exists("src/kernel-module") {
             let release = Command::new("uname").arg("-r").output().unwrap();
@@ -336,6 +354,8 @@ fn examples_build_and_pass_their_tests() {
                 | "thermostat"
                 | "text-video"
                 | "bus-counter"
+                | "states"
+                | "player"
         ) && example != example_path("hpc/cuda/life")
         {
             if have("clang-format") {

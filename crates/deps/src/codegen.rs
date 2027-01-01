@@ -3,53 +3,24 @@
 //!
 //! A generator only decides which inputs it owns and which commands turn them
 //! into files. The build engine runs, tracks and prunes every step the same
-//! way, using the [`Stage`] and [`Role`] recorded here.
+//! way, using the dependencies and the [`Role`] recorded here.
 
 mod generator;
 mod inputs;
 mod tools;
 
-pub use generator::{Generator, Host, Input, Package};
+pub use generator::{Build, Host, Package};
 pub use inputs::{Context, Inputs};
-pub(crate) use tools::find_tool;
+pub(crate) use tools::output_of;
 pub use tools::{Need, Tool, Tools};
 
-use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use easypp_core::source::Lang;
+use std::borrow::Cow;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-/// When a step runs. Every step of a stage may run in parallel, after all
-/// steps of the stages before it.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Stage {
-    /// Intermediate inputs for source generators.
-    Input,
-    /// Headers and translation units that later generators read or include,
-    /// and generators nothing else depends on.
-    Prepare,
-    /// moc, rcc and catalogs, which can need the headers of [`Stage::Prepare`].
-    Generate,
-    /// moc for source files, which can include the moc output of their headers.
-    MocSource,
-    /// Collect moc metadata that other components' generators consume.
-    Collect,
-    /// QML type registration, which reads moc's metatype JSON.
-    Register,
-    /// Resource bundles that embed the outputs of earlier stages.
-    Bundle,
-}
-
-impl Stage {
-    pub const ALL: [Self; 7] = [
-        Self::Input,
-        Self::Prepare,
-        Self::Generate,
-        Self::MocSource,
-        Self::Collect,
-        Self::Register,
-        Self::Bundle,
-    ];
-}
+/// In [`Step::waits_for`], all steps that write a file which others can include.
+pub const HEADERS: &str = "headers";
 
 /// What the primary output of a step is used for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,14 +34,25 @@ pub enum Role {
     Other,
 }
 
-impl Tool {
+/// How a generator writes the list of files it read.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DepfileFormat {
+    #[default]
+    Make,
+    /// A Make rule for resources, whose files can be behind symlinks.
+    Glib,
+    Protoc,
+    Qsb,
+}
+
+impl DepfileFormat {
     /// protoc and qsb write literal paths with different continuation
     /// separators. Only remove line endings, since spaces can be part of a path.
-    pub fn depfile_paths(self, contents: &str) -> Option<Vec<PathBuf>> {
+    pub fn paths(self, contents: &str) -> Option<Vec<PathBuf>> {
         let (start, separator) = match self {
             Self::Protoc => (": ", "\\\n "),
             Self::Qsb => (": \\\n  ", " \\\n  "),
-            _ => return Some(easypp_core::depfile::paths(contents)),
+            Self::Make | Self::Glib => return Some(easypp_core::depfile::paths(contents)),
         };
         let text = contents.replace("\r\n", "\n");
         let (_, paths) = text.trim_end_matches('\n').split_once(start)?;
@@ -87,13 +69,15 @@ pub struct Step {
     /// An external generator, absent for compiler commands.
     pub tool: Option<Tool>,
     /// Label shown while generating, such as `moc` or `rcc (QML)`.
-    pub label: &'static str,
-    pub stage: Stage,
+    pub label: Cow<'static, str>,
+    /// The steps that have to run first although this one names none of their
+    /// outputs: those with such a label, or [`HEADERS`].
+    pub waits_for: Vec<String>,
     pub role: Role,
     /// The input named in progress output.
     pub input: PathBuf,
     pub output: PathBuf,
-    pub cmd: Vec<String>,
+    pub cmd: Vec<OsString>,
     /// Publish standard output instead of having the command write the file.
     pub stdout: bool,
     /// Track extra files emitted beside the primary output in a private directory.
@@ -105,24 +89,7 @@ pub struct Step {
     pub additional_sources: Vec<PathBuf>,
     /// Make-style list of inputs discovered by the generator itself.
     pub depfile: Option<PathBuf>,
-}
-
-pub(crate) fn has_extension(path: &Path, extension: &str) -> bool {
-    path.extension().is_some_and(|ext| ext == extension)
-}
-
-/// Files that generated headers select by name, such as `echo.xml` for `echo_proxy.h`.
-pub(crate) fn by_stem<'a>(
-    files: impl IntoIterator<Item = &'a PathBuf>,
-    extension: &str,
-) -> BTreeMap<&'a str, Vec<&'a PathBuf>> {
-    let mut stems = BTreeMap::<_, Vec<_>>::new();
-    for file in files.into_iter().filter(|f| has_extension(f, extension)) {
-        if let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) {
-            stems.entry(stem).or_default().push(file);
-        }
-    }
-    stems
+    pub depfile_format: DepfileFormat,
 }
 
 /// Command-line text for a path or argument.
@@ -132,20 +99,9 @@ pub fn arg(value: impl AsRef<OsStr>) -> String {
 
 impl Step {
     /// Run `program` on `input` to write `output`. The input is also the first
-    /// dependency; the step defaults to [`Stage::Prepare`] and [`Role::Other`].
-    pub fn new(
-        tool: Tool,
-        program: impl AsRef<OsStr>,
-        input: impl Into<PathBuf>,
-        output: impl Into<PathBuf>,
-    ) -> Self {
-        let mut step = Self::command(tool.name(), program, input, output);
-        step.tool = Some(tool);
-        step
-    }
-
+    /// dependency; the step defaults to [`Role::Other`].
     pub fn command(
-        label: &'static str,
+        label: impl Into<Cow<'static, str>>,
         program: impl AsRef<OsStr>,
         input: impl Into<PathBuf>,
         output: impl Into<PathBuf>,
@@ -153,18 +109,19 @@ impl Step {
         let input = input.into();
         Self {
             tool: None,
-            label,
-            stage: Stage::Prepare,
+            label: label.into(),
+            waits_for: Vec::new(),
             role: Role::Other,
             inputs: vec![input.clone()],
             input,
             output: output.into(),
-            cmd: vec![arg(program)],
+            cmd: vec![program.as_ref().to_owned()],
             stdout: false,
             track_auxiliary: false,
             additional_outputs: Vec::new(),
             additional_sources: Vec::new(),
             depfile: None,
+            depfile_format: DepfileFormat::Make,
         }
     }
 
@@ -172,15 +129,22 @@ impl Step {
         std::iter::once(&self.output).chain(&self.additional_outputs)
     }
 
-    /// Show another name than the tool's while generating.
-    pub fn label(mut self, label: &'static str) -> Self {
-        self.label = label;
+    /// The outputs compiled into the component.
+    pub fn sources(&self) -> impl Iterator<Item = &PathBuf> {
+        let output = (self.role == Role::Source).then_some(&self.output);
+        output.into_iter().chain(&self.additional_sources)
+    }
+
+    pub fn waits_for(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.waits_for.extend(names);
         self
     }
 
-    pub fn stage(mut self, stage: Stage) -> Self {
-        self.stage = stage;
-        self
+    /// Whether `name` in the `waits_for` of another step means this one.
+    pub fn is_called(&self, name: &str) -> bool {
+        let header =
+            |path: &PathBuf| Lang::of(path).is_none() && self.depfile.as_ref() != Some(path);
+        self.label == name || (name == HEADERS && self.outputs().any(header))
     }
 
     pub fn role(mut self, role: Role) -> Self {
@@ -189,7 +153,7 @@ impl Step {
     }
 
     pub fn arg(mut self, value: impl AsRef<OsStr>) -> Self {
-        self.cmd.push(arg(value));
+        self.cmd.push(value.as_ref().to_owned());
         self
     }
 
@@ -198,19 +162,8 @@ impl Step {
         I: IntoIterator,
         I::Item: AsRef<OsStr>,
     {
-        self.cmd.extend(values.into_iter().map(arg));
-        self
-    }
-
-    /// Pass the input as the next argument.
-    pub fn arg_input(mut self) -> Self {
-        self.cmd.push(arg(&self.input));
-        self
-    }
-
-    /// Pass the output after `option`.
-    pub fn arg_output(mut self, option: &str) -> Self {
-        self.cmd.extend([option.to_owned(), arg(&self.output)]);
+        self.cmd
+            .extend(values.into_iter().map(|value| value.as_ref().to_owned()));
         self
     }
 
@@ -239,14 +192,10 @@ impl Step {
         self
     }
 
-    pub fn writes_depfile(mut self, path: PathBuf) -> Self {
+    pub fn writes_depfile(mut self, path: PathBuf, format: DepfileFormat) -> Self {
+        self.depfile_format = format;
         self.additional_outputs.push(path.clone());
         self.depfile = Some(path);
-        self
-    }
-
-    pub fn capture_stdout(mut self) -> Self {
-        self.stdout = true;
         self
     }
 
@@ -254,6 +203,16 @@ impl Step {
         self.track_auxiliary = track;
         self
     }
+}
+
+/// A C++ identifier that no other component has.
+pub fn component_identifier(gen_dir: &Path) -> String {
+    gen_dir
+        .to_string_lossy()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// A file easypp writes itself, such as a resource manifest.
@@ -287,10 +246,6 @@ impl Plan {
 
     pub fn uses(&self, tool: Tool) -> bool {
         self.steps.iter().any(|step| step.tool == Some(tool))
-    }
-
-    pub fn stage(&self, stage: Stage) -> impl Iterator<Item = &Step> {
-        self.steps.iter().filter(move |step| step.stage == stage)
     }
 
     fn outputs(&self, role: Role) -> impl Iterator<Item = &Path> + Clone {
@@ -337,9 +292,9 @@ mod tests {
 
     #[test]
     fn generator_dependencies_preserve_literal_paths_and_handle_line_endings() {
-        for (tool, text) in [
-            (Tool::Protoc, "out: a #b\\\n dir/c \n"),
-            (Tool::Qsb, "out: \\\n  a #b \\\n  dir/c \n"),
+        for (format, text) in [
+            (DepfileFormat::Protoc, "out: a #b\\\n dir/c \n"),
+            (DepfileFormat::Qsb, "out: \\\n  a #b \\\n  dir/c \n"),
         ] {
             for rule in [
                 text.to_owned(),
@@ -347,14 +302,14 @@ mod tests {
                 text.trim_end_matches('\n').to_owned(),
             ] {
                 assert_eq!(
-                    tool.depfile_paths(&rule).unwrap(),
+                    format.paths(&rule).unwrap(),
                     [Path::new("a #b"), Path::new("dir/c ")]
                 );
             }
-            assert!(tool.depfile_paths("out: \n").is_none());
+            assert!(format.paths("out: \n").is_none());
         }
         assert_eq!(
-            Tool::Moc.depfile_paths("out: a\\ b.h\n").unwrap(),
+            DepfileFormat::Make.paths("out: a\\ b.h\n").unwrap(),
             [Path::new("a b.h")]
         );
     }
@@ -363,14 +318,13 @@ mod tests {
     fn builds_commands_and_classifies_outputs() {
         let mut plan = Plan::default();
         plan.push(
-            Step::new(Tool::Uic, "/qt/uic", "a/form.ui", "gen/ui_form.h")
+            Step::command("uic", "/qt/uic", "a/form.ui", "gen/ui_form.h")
                 .arg("a/form.ui")
                 .args(["-o", "gen/ui_form.h"]),
         );
         plan.push(
-            Step::new(Tool::Moc, "/qt/moc", Path::new("a/w.hpp"), "gen/moc_w.cpp")
-                .label("header metadata")
-                .stage(Stage::Generate)
+            Step::command("moc", "/qt/moc", "a/w.hpp", "gen/moc_w.cpp")
+                .waits_for([HEADERS.to_owned()])
                 .role(Role::Source)
                 .depends_on("gen/predefs.h"),
         );
@@ -391,8 +345,11 @@ mod tests {
             plan.resources().collect::<Vec<_>>(),
             [Path::new("gen/loader.cpp")]
         );
-        assert_eq!(plan.stage(Stage::Generate).count(), 1);
-        assert_eq!(plan.steps[1].label, "header metadata");
+        // A command can read any file that is not a source as a header.
+        let called = |name| plan.steps.iter().map(move |step| step.is_called(name));
+        assert_eq!(called(HEADERS).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(called("uic").collect::<Vec<_>>(), [true, false]);
+        plan.steps[1].tool = Some(Tool::Moc);
         assert!(plan.uses(Tool::Moc) && !plan.uses(Tool::Rcc));
     }
 }

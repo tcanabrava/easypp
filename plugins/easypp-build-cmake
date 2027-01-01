@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Reference easypp build plugin for CMake projects that install pkg-config files."""
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def definition(name, value):
+    if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", name):
+        raise ValueError(f"invalid CMake option name {name!r}")
+    if isinstance(value, bool):
+        value = "ON" if value else "OFF"
+    elif not isinstance(value, (str, int, float)):
+        raise ValueError(f"{name} must be a string, number or boolean")
+    return f"-D{name}={value}"
+
+
+def build(request):
+    if request["protocol"] != 1:
+        raise ValueError("expected easypp build protocol 1")
+    prefix = Path(request["prefix"])
+    directory = request["build"]
+    profile = request["profile"].capitalize()
+    defaults = {
+        "CMAKE_INSTALL_PREFIX": str(prefix),
+        "CMAKE_INSTALL_LIBDIR": "lib",
+        "CMAKE_BUILD_TYPE": profile,
+        "BUILD_SHARED_LIBS": request["linkage"] == "shared",
+    }
+    for lang, key in [("C", "cc"), ("CXX", "cxx")]:
+        compiler = [request[key], *request[f"{key}_args"]]
+        defaults[f"CMAKE_{lang}_COMPILER"] = ";".join(compiler)
+
+    options = request["options"]
+    for key in defaults.keys() & options.keys():
+        raise ValueError(f"easypp already sets {key}")
+    paths = request["prefixes"]
+    if paths:
+        if os.environ.get("CMAKE_PREFIX_PATH"):
+            paths.append(os.environ["CMAKE_PREFIX_PATH"])
+        os.environ["CMAKE_PREFIX_PATH"] = os.pathsep.join(paths)
+
+    def cmake(*args):
+        subprocess.run(["cmake", *args], stdout=sys.stderr, check=True)
+
+    cmake("-S", request["source"], "-B", directory,
+          *(definition(k, v) for k, v in defaults.items()),
+          *(definition(k, v) for k, v in options.items()))
+    cmake("--build", directory, "--config", profile, "--parallel", str(request["jobs"]))
+    cmake("--install", directory, "--config", profile)
+    packages = sorted(
+        path.stem
+        for lib in ("lib", "lib64", "share")
+        for path in (prefix / lib / "pkgconfig").glob("*.pc")
+    )
+    if not packages:
+        raise ValueError("CMake project did not install any .pc files under lib, lib64 or share/pkgconfig")
+    return {"protocol": 1, "pkg_config": packages}
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(build(json.load(sys.stdin))))
+    except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"easypp-build-cmake: {error}")

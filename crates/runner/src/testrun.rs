@@ -70,8 +70,13 @@ pub fn snapshot(stage: crate::Stage, opts: &Options, targets: &[&Target]) -> Res
     let mut tests = Vec::with_capacity(targets.len());
     for target in targets {
         let mut environment = Vec::new();
-        if target.build.system.iter().any(easypp_deps::qt::is_qt) {
-            environment.extend(easypp_deps::qt::TEST_ENVIRONMENT);
+        if target
+            .build
+            .system
+            .iter()
+            .any(easypp_deps::system::SysDep::is_qt)
+        {
+            environment.extend(easypp_deps::system::QT_TEST_ENVIRONMENT);
         }
         if stage.gsettings {
             environment.extend(easypp_deps::gsettings::TEST_ENVIRONMENT);

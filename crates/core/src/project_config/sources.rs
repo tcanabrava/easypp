@@ -6,7 +6,7 @@ use super::{
 };
 use crate::layout;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Default, Deserialize)]
@@ -16,6 +16,8 @@ struct Library {
     environment: BTreeMap<String, super::Environment>,
     #[serde(default)]
     target: BTreeMap<String, super::TargetPackages>,
+    #[serde(default)]
+    generators: BTreeSet<String>,
     #[serde(default)]
     compile: Vec<CompileRule>,
     #[serde(default)]
@@ -75,7 +77,7 @@ impl<'a> Sources<'a> {
             for dir in layout::sorted_entries(&root.join(base)) {
                 let relative = dir.strip_prefix(root).unwrap();
                 if dir.is_dir() && !excluded(&sources.config.exclude, relative) {
-                    let dependencies = sources.library(relative, None)?;
+                    let dependencies = sources.library(relative, None, false)?;
                     if !dependencies.is_empty() {
                         sources.libraries.push((relative.to_owned(), dependencies));
                     }
@@ -89,11 +91,12 @@ impl<'a> Sources<'a> {
         &mut self,
         dir: &Path,
         staged: Option<PathBuf>,
+        plugin: bool,
     ) -> Result<SourceDependencies, String> {
         let path = staged.unwrap_or_else(|| self.root.join(dir)).join(FILE);
         let mut library: Library = read_file(&path)?;
         validate_sources(&path, &library.dependencies.sources)?;
-        if !library.options.is_empty() {
+        if !plugin && !library.options.is_empty() {
             if dir.starts_with(layout::LIBS_DIR) {
                 return Err(format!(
                     "{} cannot declare options. Move them to the {FILE} of the project",
@@ -119,10 +122,15 @@ impl<'a> Sources<'a> {
                 packages.entry(kind).or_default().extend(specs);
             }
         }
-        for rule in &mut library.compile {
-            rule.scope = dir.to_owned();
+        // The plugin owns the upstream compile options. Native settings here
+        // would leak macros into consumers without configuring the plugin.
+        if !plugin {
+            for rule in &mut library.compile {
+                rule.scope = dir.to_owned();
+            }
+            self.config.compile.extend(library.compile);
+            self.config.generators.extend(library.generators);
         }
-        self.config.compile.extend(library.compile);
         Ok(library.dependencies.sources)
     }
 
@@ -188,6 +196,24 @@ impl Walk<'_> {
             1 => "this project".into(),
             length => self.chain[length - 2].clone(),
         };
+        // Only the project can select an executable and its options. A library
+        // can refer to the same dependency without repeating the plugin.
+        if self.chain.len() > 1 {
+            if source.build.is_some() {
+                return Err(format!(
+                    "{chain}: only the project easypp.conf can select a build plugin"
+                ));
+            }
+            if let Some(root) = self.direct.get(name) {
+                if root.build.is_some() && !source.with.is_empty() {
+                    return Err(format!(
+                        "{chain}: cannot use with for a build plugin. Set build_options in the project easypp.conf"
+                    ));
+                }
+                source.build.clone_from(&root.build);
+                source.build_options.clone_from(&root.build_options);
+            }
+        }
         let requests = std::mem::take(&mut source.with).into_iter();
         (sources.config.requests.entry(name.to_owned()).or_default()).extend(requests.map(
             |option| OptionRequest {
@@ -215,10 +241,13 @@ impl Walk<'_> {
             let staged = (self.prepare)(name, &source).map_err(|e| format!("{chain}: {e}"))?;
             let dir = Path::new(MANAGED_SOURCES).join(name);
             let children = sources
-                .library(&dir, staged)
+                .library(&dir, staged, source.build.is_some())
                 .map_err(|e| format!("{chain}: {e}"))?;
             for (child, spec) in children {
                 self.visit(sources, &child, spec, Some(&source))?;
+            }
+            if source.build.is_some() {
+                sources.config.plugin_order.push(name.to_owned());
             }
             self.origins.insert(name.to_owned(), chain);
             let resolved = &mut sources.config.dependencies.sources;

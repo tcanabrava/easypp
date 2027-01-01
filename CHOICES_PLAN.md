@@ -1,8 +1,8 @@
 # Project options
 
 A plan for letting a project declare its choices, such as an optional D-Bus
-dependency or a Qt or GTK interface. This is an exception to the
-[1.0 feature freeze](docs/compatibility.md), because almost every program has choices.
+dependency or a Qt or GTK interface. See the
+[compatibility contract](docs/compatibility.md) for the planned 1.0 scope.
 
 **Status:** all steps are done.
 

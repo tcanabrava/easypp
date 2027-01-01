@@ -37,7 +37,9 @@ support for the basic C and C++ workflow. See the
 
 Include a library's header and easypp looks up the compiler and linker flags
 it needs. It can use system libraries through pkg-config, build vendored
-sources, and install dependencies declared by Conan, vcpkg, or Spack. For Qt and KDE
+sources, and install dependencies declared by Conan, vcpkg, or Spack.
+For a Git or local library that needs its own build system, select a
+[build plugin](docs/build.md#build-plugins). For Qt and KDE
 projects, it also runs the code generators those projects need.
 
 See the [Conan example](https://github.com/tcanabrava/easypp-examples/tree/main/default/conan/conan-json/) for a small project using zlib,

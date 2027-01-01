@@ -1,0 +1,43 @@
+pkgname=easypp
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Build small C and C++ projects from their folder layout'
+arch=('x86_64' 'aarch64')
+url='https://github.com/tcanabrava/easypp'
+license=('MIT')
+depends=('gcc' 'pkgconf')
+makedepends=('cargo' 'git')
+# Rust's linker cannot resolve the GCC LTO objects in bundled AWS-LC.
+options=('!debug' '!lto')
+_commit=515c6a5f6d85fbf7d1c4b4a7c653d92030582803
+source=("git+$url.git#commit=$_commit")
+sha256sums=('a6b99f6668b1a18c951027c0be462d30017b7e47cac82086aaeb5f89dde0b0a2')
+
+prepare() {
+    cd "$pkgname"
+    cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+    cd "$pkgname"
+    cargo build --frozen --release --bin easypp --target-dir target
+}
+
+check() {
+    cd "$pkgname"
+    test "$(target/release/easypp --version)" = "easypp $pkgver"
+    local work
+    work=$(mktemp -d "$srcdir/test.XXXXXXXX")
+    target/release/easypp new "$work/hello"
+    test -f "$work/hello/src/bin/hello.cpp"
+}
+
+package() {
+    cd "$pkgname"
+    install -Dm755 target/release/easypp "$pkgdir/usr/bin/easypp"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/easypp/LICENSE"
+    install -d "$pkgdir/usr/share/"{bash-completion/completions,fish/vendor_completions.d,zsh/site-functions}
+    target/release/easypp completions bash > "$pkgdir/usr/share/bash-completion/completions/easypp"
+    target/release/easypp completions fish > "$pkgdir/usr/share/fish/vendor_completions.d/easypp.fish"
+    target/release/easypp completions zsh > "$pkgdir/usr/share/zsh/site-functions/_easypp"
+}

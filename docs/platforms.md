@@ -294,10 +294,38 @@ without running Make, put its `usr/bin` on PATH instead of setting
 `MXE_ROOT`, or pass the target directory as `--sysroot`.
 
 The MXE targets select their own GCC, G++ and pkg-config programs. Choose
-`i686` or `x86_64` and the `.static` or `.shared` variant. The latter
-requires distributing the relevant DLLs. Project libraries remain static.
-Run the resulting `.exe` on Windows or with Wine. Qt and KDE code generation
-remain unavailable for cross builds.
+`i686` or `x86_64` and the `.static` or `.shared` variant. Project libraries
+remain static. Run the resulting `.exe` on Windows or with Wine.
+
+With a `.shared` target, `easypp install` copies the DLLs that the programs
+need from the SDK into `bin/`. It leaves out the DLLs that belong to Windows.
+
+### Qt programs with MXE
+
+Qt 6 Widgets programs build with a `.shared` target:
+
+```toml
+[target."x86_64-w64-mingw32.shared".dependencies]
+mxe = ["qt6-qtbase"]
+```
+
+```sh
+DESTDIR="$PWD/package" easypp install --release --prefix /usr \
+    --target x86_64-w64-mingw32.shared
+wine package/usr/bin/viewer.exe
+```
+
+`moc`, `uic` and `rcc` come from the Qt that MXE builds for the same release,
+not from the Qt of the build machine. The installation also copies the Qt
+plugins that the program can load, including `platforms/qwindows.dll`, which
+every Qt GUI program needs. A plugin that uses another Qt module comes only
+with that module. For example, SVG icons need `qt6-qtsvg` and a program that
+links Qt SVG. Copy the whole `bin/` folder to move the program.
+
+The `.static` targets cannot build Qt programs, because Qt 6 has no
+pkg-config files in static builds. QML modules, KDE code generation and KD SOAP
+remain unavailable for cross builds. Programs open a console window next to
+their own, since easypp links them as console programs.
 
 ## Cross-compiling for Windows with MSVC
 

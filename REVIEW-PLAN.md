@@ -9,7 +9,7 @@ maintainer lifts the hold.
 | --- | --- |
 | Local Linux review | `feature/project-options` after `fa5eec2`, including the dependency preparation fix |
 | Last verified hosted baseline | [`cf6b210` · all seven jobs passed](https://github.com/tcanabrava/easypp/actions/runs/51422128865) |
-| Development version and [example pin](catalog.rev) | `0.1.0` · [`389eadb`](https://github.com/tcanabrava/easypp-examples/tree/389eadb7c8414a68f7f300ef3866c4d35d209b62) |
+| Development version and [example pin](catalog.rev) | `0.1.0` · [`27afed7`](https://github.com/tcanabrava/easypp-examples/tree/27afed7ae47daa7d1996253ec93993d4640b166c) |
 
 Use this file for current status. Keep detailed reproductions and historical
 measurements in the [original plan](docs/1.0-plan.md). See the [code map](CODEMAP.md)
@@ -54,7 +54,7 @@ for stable behavior. Track architecture findings and measurements in the
   counts and deferred work.
 - [ ] Compare the beginner and library author instructions with CLI help
   and error recovery. Review stable and experimental promises before
-  lifting the freeze.
+  publishing Alpha 1.
 - [ ] When access returns, repeat discovery, replay, array reuse and the INQ
   consumer on Iris and Aion. Check per-rank modulefile reads on shared storage
   and run the CUDA example on a GPU allocation.
@@ -181,7 +181,7 @@ for stable behavior. Track architecture findings and measurements in the
   for three libraries. [Component discovery](crates/deps/src/codegen/inputs.rs)
   now resolves each name and lookup rule once, in first-use order.
   The [regression](crates/deps/src/system.rs) failed before the change
-  and passed afterward. A [mixed Qt and KD SOAP test](crates/deps/src/soap.rs)
+  and passed afterward. A [mixed Qt and KD SOAP test](crates/deps/src/system.rs)
   checks that the two generators can still require different lookups for
   `Qt6Core`.
 - [x] **HIGH · Stale generated resources in native builds.** At `51e66f5`,
@@ -208,7 +208,7 @@ for stable behavior. Track architecture findings and measurements in the
 - [x] **HIGH · Missing or duplicated QML resources.** At `ec1c253`, a
   commented-out entry in a Qt manifest excluded `Main.qml` from the
   automatic bundle. An explicit entry in CDATA could also appear in
-  both bundles. [Qt discovery](crates/deps/src/qt.rs) now reads XML events
+  both bundles. [Qt discovery](assets/generators/qt.lua) now reads XML events
   for both resource selection and dependency tracking. The
   [Qt Quick regression](tests/cli/desktop.rs) failed before the fix and
   passed afterward on Linux in native and exported CMake builds.
@@ -610,5 +610,4 @@ artifact in the [candidate record](docs/1.0-plan.md#candidate-record).
 
 - Keep macOS and Windows experimental. Repeat discovery, build and Slurm launch
   on Iris and Aion before claiming stable HPC support.
-- Revisit unrelated global flags after the CLI freeze. Defer
-  installers and new platform support.
+- Revisit unrelated global flags when reviewing the CLI for 1.0.

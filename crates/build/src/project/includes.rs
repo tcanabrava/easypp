@@ -12,7 +12,7 @@ use easypp_core::{
     toolchain::{self, IncludeDirs},
     ui,
 };
-use easypp_deps::{grammar::Kind, system::SysDep};
+use easypp_deps::{scripted, system::SysDep};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -142,7 +142,7 @@ impl Discovery<'_> {
             let lang = self
                 .opts
                 .language(source)
-                .or_else(|| Kind::classify(source).map(|(_, lang)| lang))
+                .or_else(|| scripted::language(&self.scripts, source))
                 .or_else(|| {
                     (has_header_extension(source)
                         && self
@@ -264,9 +264,12 @@ impl Discovery<'_> {
     }
 
     pub(super) fn file_includes(&self, canonical: &Path) -> Vec<String> {
-        self.index
-            .borrow_mut()
-            .includes(canonical, self.opts.known())
+        let read = |path: &Path| {
+            let scanned = self.scripts[0].scan(path, self.opts.cross.as_ref());
+            scanned.unwrap_or_else(|| Some(String::from_utf8_lossy(&fs::read(path).ok()?).into()))
+        };
+        let mut index = self.index.borrow_mut();
+        index.includes(canonical, self.opts.known(), read)
     }
 
     /// A path relative to the project root, for messages.
@@ -490,9 +493,9 @@ impl Discovery<'_> {
                     continue;
                 };
                 // The file generated from this one is in another folder.
-                if (source.extension() == Some(OsStr::new("ui"))
-                    || Kind::from_path(source).is_some())
-                    && search_here
+                if search_here
+                    && (self.scripts[0].scans(source)
+                        || scripted::language(&self.scripts, source).is_some())
                     && let Some(dir) = source.parent()
                     && dir.join(include).is_file()
                 {

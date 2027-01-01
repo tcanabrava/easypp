@@ -27,6 +27,24 @@ fn grammar_include_rules_discover_libraries_through_a_local_header() {
     project.ok(&["run", "--release"]);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn grammars_can_be_in_a_folder_with_another_encoding() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    if !have("flex") {
+        return;
+    }
+    let p = Project::temporary("grammar-encoding");
+    let folder = p.dir.join(OsStr::from_bytes(b"src/bin/demo/raw-\xff"));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("lexer.l"),
+        "%option noyywrap noinput nounput\n%%\n. ;\n%%\nint main(void) { return 0; }\n",
+    )
+    .unwrap();
+    assert!(p.ok(&["run", "--release"]).contains("Generating flex"));
+}
+
 #[test]
 fn frozen_build_checks_the_grammar_rule_and_its_response_files() {
     use std::os::unix::fs::symlink;

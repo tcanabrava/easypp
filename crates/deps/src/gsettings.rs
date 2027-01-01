@@ -1,9 +1,9 @@
-//! Compile the project's GSettings schemas. GLib reads one cache per data
-//! directory, so installed schemas share theirs with other programs.
+//! Install the project's GSettings schemas. GLib reads one cache per data
+//! directory, so installed schemas share theirs with other programs. `glib.lua`
+//! compiles the project's own cache.
 
-use crate::codegen::{Need, Step, Tool, Tools};
-use easypp_core::layout;
-use std::path::{Path, PathBuf};
+use crate::scripted::Input;
+use std::path::Path;
 use std::process::Command;
 
 /// The schema directory inside `share/`.
@@ -13,12 +13,6 @@ pub const CACHE: &str = "glib-2.0/schemas/gschemas.compiled";
 /// Tests keep their settings in memory, so they neither change the user's
 /// settings nor each other's. A variable the user set wins.
 pub const TEST_ENVIRONMENT: [(&str, &str); 1] = [("GSETTINGS_BACKEND", "memory")];
-
-#[derive(Debug)]
-pub struct Schemas {
-    directory: PathBuf,
-    files: Vec<PathBuf>,
-}
 
 /// Files that `glib-compile-schemas` reads from its directory.
 pub fn is_schema_file(path: &Path) -> bool {
@@ -31,68 +25,10 @@ pub fn is_schema_file(path: &Path) -> bool {
         })
 }
 
-pub fn files_in(directory: &Path) -> Vec<PathBuf> {
-    let mut files = layout::sorted_entries(directory);
-    files.retain(|path| is_schema_file(path) && path.is_file());
-    files
-}
-
-impl Schemas {
-    pub fn directory(&self) -> &Path {
-        &self.directory
-    }
-
-    pub fn files(&self) -> &[PathBuf] {
-        &self.files
-    }
-
-    pub fn step(&self, share: &Path, tools: &Tools) -> Step {
-        command(
-            tools.path(Tool::GlibCompileSchemas),
-            &self.directory,
-            &share.join(CACHE),
-        )
-        // The directory itself changes when a schema is added or removed.
-        .dependencies(self.files.iter().chain([&self.directory]).cloned())
-    }
-}
-
-pub fn command(program: &Path, directory: &Path, output: &Path) -> Step {
-    Step::new(Tool::GlibCompileSchemas, program, directory, output)
-        // Without this, GLib skips a broken file and reports success.
-        .arg("--strict")
-        .arg("--targetdir")
-        .arg(output.parent().unwrap())
-        .arg_input()
-}
-
-pub fn discover() -> Result<Option<Schemas>, String> {
-    let data = Path::new("data");
-    let nested = data.join(DIRECTORY);
-    let (top, inner) = (files_in(data), files_in(&nested));
-    let (directory, files) = match (top.first(), inner.first()) {
-        (Some(first), Some(second)) => {
-            return Err(format!(
-                "{} and {} are in different folders. Keep all GSettings schemas in {} or in {}",
-                first.display(),
-                second.display(),
-                data.display(),
-                nested.display()
-            ));
-        }
-        (Some(_), None) => (data.to_path_buf(), top),
-        _ => (nested, inner),
-    };
-    // Enumerations and overrides alone belong to the schemas of another package.
-    let defines = |path: &PathBuf| path.to_string_lossy().ends_with(".gschema.xml");
-    Ok(files
-        .iter()
-        .any(defines)
-        .then_some(Schemas { directory, files }))
-}
-
-pub fn needs(schemas: Option<&Schemas>) -> Option<Need<'static>> {
-    schemas.map(|_| Need::new(Tool::GlibCompileSchemas, "GSettings schemas"))
+/// The schemas among the project's data files.
+pub fn find(data: &[Input]) -> Option<&Input> {
+    data.iter()
+        .find(|input| input.outputs() == [Path::new(CACHE)])
 }
 
 /// Rebuild the cache of an installed schema directory. It covers the schemas
@@ -106,7 +42,7 @@ pub fn refresh(directory: &Path) -> Result<(), String> {
             reason.trim()
         )
     };
-    let output = Command::new(Tool::GlibCompileSchemas.name())
+    let output = Command::new("glib-compile-schemas")
         .arg(directory)
         .output()
         .map_err(|e| error(format!("glib-compile-schemas: {e}")))?;

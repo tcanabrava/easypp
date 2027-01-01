@@ -16,7 +16,9 @@ mod shared;
 pub use self::compile::{C_STD, CPP_STD, NO_FUNCTION_CHECK, WARNINGS, generated_c_flags};
 pub(crate) use self::compile::{CompileClass, source_flags};
 use self::compile::{CompileMode, CompileUnit, compile_units, header_unit};
-pub use self::library_identity::{MachOPaths, runtime_dlls};
+pub use self::library_identity::{
+    MachOPaths, RuntimeDlls, cross_runtime_dlls, dll_imports, runtime_dlls,
+};
 pub use self::plan::{BuildPlan, COMPILE_DB, FirmwareCommands, qml_typeinfo_path};
 use self::plan::{Component, moc_predefines_path, run_codegen};
 pub(crate) use self::plan::{gen_dir, lib_key, target_key};
@@ -629,15 +631,8 @@ fn prune(plan: &BuildPlan<'_>) -> usize {
     let (project, opts) = (plan.project, plan.opts);
     let mut expected: HashSet<PathBuf> = HashSet::new();
     expected.extend(project.generated.written_files().cloned());
-    expected.extend(
-        project
-            .gettext
-            .iter()
-            .map(|catalog| generated_share(opts).join(catalog.destination())),
-    );
-    if project.gsettings.is_some() {
-        expected.insert(generated_share(opts).join(easypp_deps::gsettings::CACHE));
-    }
+    let data = project.data.iter().flat_map(|input| input.outputs());
+    expected.extend(data.map(|path| generated_share(opts).join(path)));
     if plan
         .components()
         .any(|c| c.plan.uses(easypp_deps::codegen::Tool::Moc))

@@ -4,12 +4,14 @@ pub mod git_source;
 mod manifests;
 mod mxe;
 mod packages;
+mod plugins;
 pub mod sources;
 pub use manifests::vcpkg_program;
 
 use crate::conan;
 use easypp_core::project_config::{Configuration, Sources};
 use easypp_core::{generated, options::Options, project_config, ui};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
@@ -99,6 +101,10 @@ struct Configured {
     kind: Kind,
     project_prefix: Option<PathBuf>,
     metadata_dirs: Vec<PathBuf>,
+    plugins: Vec<plugins::Plugin>,
+    plugin_dirs: Vec<PathBuf>,
+    installations: BTreeMap<String, PluginInstallation>,
+    static_plugins: bool,
 }
 
 // One project per process. Watch replaces this between discovery passes,
@@ -113,6 +119,10 @@ static CONFIGURED: RwLock<Configured> = RwLock::new(Configured {
     mxe_packages: Vec::new(),
     project_prefix: None,
     metadata_dirs: Vec::new(),
+    plugins: Vec::new(),
+    plugin_dirs: Vec::new(),
+    installations: BTreeMap::new(),
+    static_plugins: false,
 });
 
 fn declared_sources<'a>(root: &'a Path, environment: Option<&str>) -> Result<Sources<'a>, String> {
@@ -249,6 +259,10 @@ fn configure_packages(
         mxe_packages,
         project_prefix,
         metadata_dirs,
+        plugins: plugins::declarations(config),
+        plugin_dirs: Vec::new(),
+        installations: BTreeMap::new(),
+        static_plugins: !opts.shared,
     };
     Ok(kind)
 }
@@ -271,11 +285,12 @@ pub fn project_prefix() -> Option<PathBuf> {
     CONFIGURED.read().unwrap().project_prefix.clone()
 }
 
-/// A prefix extends PKG_CONFIG_PATH. Only the package manager's own files
-/// get priority over other providers sharing the same include directory.
+/// Plugin and manager packages take priority over other providers sharing
+/// an include directory. A project prefix only extends PKG_CONFIG_PATH.
 pub fn pkg_config_dirs() -> impl Iterator<Item = PathBuf> {
     let config = CONFIGURED.read().unwrap();
-    let mut dirs = config.metadata_dirs.clone();
+    let mut dirs = config.plugin_dirs.clone();
+    dirs.extend_from_slice(&config.metadata_dirs);
     if let Some(prefix) = &config.project_prefix {
         dirs.extend(prefix_dirs(prefix));
     }
@@ -283,8 +298,13 @@ pub fn pkg_config_dirs() -> impl Iterator<Item = PathBuf> {
 }
 
 pub fn metadata_files() -> Vec<PathBuf> {
-    let dirs = CONFIGURED.read().unwrap().metadata_dirs.clone();
-    let mut files: Vec<_> = dirs.iter().flat_map(|dir| pc_files(dir)).collect();
+    let config = CONFIGURED.read().unwrap();
+    let mut files: Vec<_> = config
+        .plugin_dirs
+        .iter()
+        .chain(&config.metadata_dirs)
+        .flat_map(|dir| pc_files(dir))
+        .collect();
     files.sort();
     files.dedup();
     files
@@ -301,6 +321,12 @@ pub fn watch_inputs(root: &Path, opts: &Options) -> Vec<PathBuf> {
     if let Some((file, _)) = &config.manifest {
         files.push(file.clone());
     }
+    files.extend(
+        config
+            .plugins
+            .iter()
+            .filter_map(|plugin| easypp_core::process::executable_in_path(&plugin.program)),
+    );
     let conan_dir = conan::package_dir(&config.dirs, opts);
     // Installed Conan packages can select Conan without a project manifest.
     match config.kind {
@@ -330,12 +356,48 @@ pub fn pc_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
     pc_paths(dir).filter(|path| path.is_file())
 }
 
+pub use plugins::PluginInstallation;
+
+/// Plugin identity and verified prefix as selected during preparation.
+pub fn plugin_installations() -> BTreeMap<String, PluginInstallation> {
+    CONFIGURED.read().unwrap().installations.clone()
+}
+
+pub fn is_plugin_path(path: &Path) -> bool {
+    CONFIGURED
+        .read()
+        .unwrap()
+        .installations
+        .values()
+        .any(|plugin| path.starts_with(&plugin.prefix))
+}
+
+pub fn static_plugin(package: &str) -> bool {
+    let config = CONFIGURED.read().unwrap();
+    config.static_plugins && plugin_package(&config, package)
+}
+
+fn plugin_package(config: &Configured, package: &str) -> bool {
+    if config.plugin_dirs.is_empty() {
+        return false;
+    }
+    let file = format!("{package}.pc");
+    config
+        .plugin_dirs
+        .iter()
+        .any(|dir| dir.join(&file).is_file())
+}
+
 pub fn provider(package: &str) -> Option<&'static str> {
     let config = CONFIGURED.read().unwrap();
+    if plugin_package(&config, package) {
+        return Some("build plugin");
+    }
+    let file = format!("{package}.pc");
     config
         .metadata_dirs
         .iter()
-        .any(|dir| dir.join(format!("{package}.pc")).is_file())
+        .any(|dir| dir.join(&file).is_file())
         .then(|| name(config.kind))
 }
 
@@ -370,7 +432,7 @@ pub fn require_installed(root: &Path, opts: &Options) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    plugins::prepare(root, opts, false, None)
 }
 
 pub fn ensure_installed(root: &Path, opts: &Options) -> Result<(), String> {
@@ -384,7 +446,7 @@ pub fn ensure_installed(root: &Path, opts: &Options) -> Result<(), String> {
         );
         install_manager(root, opts, &[], kind() == Kind::Conan)?;
     }
-    Ok(())
+    plugins::prepare(root, opts, true, None)
 }
 
 /// What `deps add` declares.
@@ -455,6 +517,7 @@ pub fn install(
     if manager != Kind::None || !(has_sources || has_modules) || !packages.is_empty() {
         install_manager(root, opts, packages, build_missing)?;
     }
+    plugins::prepare(root, opts, true, Some(&staged))?;
     let changed = staged.publish(edit)?;
     if let Some(added) = added {
         let (verb, place) = if changed {

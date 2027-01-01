@@ -21,6 +21,7 @@ use crate::{
     cache::{Cache, IncludeIndex},
 };
 use easypp_core::{
+    cross,
     layout::{
         BIN_DIR, ExecutableSelection, FIRMWARE_DIR, KERNEL_DIR, LIBS_DIR, NameFilter, PROJECT_DIRS,
         TESTS_DIR, THIRDPARTY_DIR, sorted_entries,
@@ -31,7 +32,7 @@ use easypp_core::{
     toolchain, ui,
 };
 use easypp_deps::{
-    codegen, dependency, gettext, glib, grammar, gsettings, qt,
+    codegen, dependency, glib, gsettings, scripted,
     system::{Flags, SysDep, System},
 };
 use std::cell::{OnceCell, RefCell};
@@ -130,12 +131,12 @@ impl BuildInputs {
                 };
                 (src.as_path(), lang)
             })
-            .chain(self.codegen.qt.moc_headers().map(|path| (path, Lang::Cpp)))
+            .chain(self.codegen.moc_headers().map(|path| (path, Lang::Cpp)))
             .chain(
                 self.codegen
-                    .grammar
+                    .scripted
                     .iter()
-                    .map(|g| (g.path.as_path(), g.lang)),
+                    .filter_map(|input| Some((input.path(), input.language()?))),
             )
     }
 
@@ -308,8 +309,8 @@ pub struct Project {
     pub generated: Generated,
     /// The code generators some component or catalog needs.
     pub tools: codegen::Tools,
-    pub gettext: Vec<gettext::Catalog>,
-    pub gsettings: Option<gsettings::Schemas>,
+    /// gettext catalogs and GSettings schemas.
+    pub data: Vec<scripted::Input>,
     pub modules: crate::modules::Modules,
     pub(crate) executables: ExecutableSelection,
 }
@@ -393,6 +394,23 @@ impl Project {
         self.selected_inputs(self.targets())
     }
 
+    /// Everything that a Lua script describes.
+    pub fn scripted_inputs(&self) -> impl Iterator<Item = &scripted::Input> {
+        self.codegen_inputs()
+            .flat_map(|inputs| &inputs.scripted)
+            .chain(&self.data)
+    }
+
+    pub fn schemas(&self) -> Option<&scripted::Input> {
+        gsettings::find(&self.data)
+    }
+
+    pub fn catalogs(&self) -> impl Iterator<Item = &scripted::Input> {
+        let schemas = self.schemas().map(scripted::Input::outputs);
+        let data = self.data.iter();
+        data.filter(move |input| Some(input.outputs()) != schemas)
+    }
+
     pub fn codegen_inputs(&self) -> impl Iterator<Item = &codegen::Inputs> {
         self.build_inputs().map(|build| &build.codegen)
     }
@@ -404,7 +422,7 @@ impl Project {
     /// Libraries whose metatypes must be available to a named QML module.
     pub fn qml_dependencies(&self) -> BTreeSet<&str> {
         self.build_inputs()
-            .filter(|build| build.codegen.qt.qml_module().is_some())
+            .filter(|build| build.codegen.qml_module().is_some())
             .flat_map(|build| &build.libs)
             .map(String::as_str)
             .collect()
@@ -441,12 +459,8 @@ impl Project {
 }
 
 /// Discovers the project at `root` (the current directory), using the cache
-/// unless disabled. The cache is released before returning.
-pub fn load(root: &Path, opts: &Options) -> Result<Project, String> {
-    load_selected(root, opts, &BuildSelection::USERSPACE, Generation::Skip)
-}
-
-/// Run the selected generators once, before any backend discovers its sources.
+/// unless disabled. The cache is released before returning. The selected
+/// generators run once, before any backend discovers its sources.
 pub fn load_selected(
     root: &Path,
     opts: &Options,
@@ -651,12 +665,25 @@ fn discover(
         None => System::detect(opts.cross.as_ref()),
     }
     .with_choices(opts);
-    let index = cache.as_mut().map(|c| c.take_index()).unwrap_or_default();
+    if opts.cross.is_some() && !configuration.generators.is_empty() {
+        return Err(
+            "The generators of installed libraries are not available for cross targets.".into(),
+        );
+    }
+    let mut scripts = vec![scripted::Script::built_in()];
+    for package in &configuration.generators {
+        scripts.push(scripted::Script::load(package, &system)?);
+    }
+    let index = cache
+        .as_mut()
+        .map(|c| c.take_index(|path| scripts[0].scans(path)))
+        .unwrap_or_default();
 
     let (mut bins, mut tests) = executable_inventory(
         &executables,
         &generated,
         &configuration.exclude,
+        &scripts[..1],
         &mut inventory,
     )?;
     let generated_root = generated.library_root();
@@ -667,6 +694,7 @@ fn discover(
         system_includes: &system_includes,
         generated: &generated,
         config: &configuration,
+        scripts,
         generated_root,
         canonical_generated_root: generated_root.and_then(|path| path.canonicalize().ok()),
         library_dirs: libs
@@ -848,8 +876,7 @@ fn discover(
         ui::warn(&format!("could not update the build cache: {e}"));
     }
 
-    let gettext = gettext::discover()?;
-    let gsettings = gsettings::discover()?;
+    let data = scripted::discover_data(&discovery.scripts[0])?;
     let components = libs
         .values()
         .map(|lib| (lib.name.as_str(), &lib.build))
@@ -858,9 +885,6 @@ fn discover(
                 .chain(&tests)
                 .map(|t| (t.name.as_str(), &t.build)),
         );
-    if opts.cross.is_some() && components.clone().any(|(_, build)| build.codegen.uses_qt()) {
-        return Err("Qt and KDE code generation are not available for cross targets.".into());
-    }
     let mut dependencies = components.clone().flat_map(|(_, build)| &build.system);
     let package_abi = abi::package_flags(&system, dependencies.clone());
     let uses_hip = dependencies.clone().any(|dep| *dep == SysDep::HipRuntime);
@@ -868,18 +892,16 @@ fn discover(
         .then(|| crate::hip::Toolkit::discover(opts))
         .transpose()?;
     let uses_cuda = dependencies.clone().any(|dep| *dep == SysDep::CudaRuntime);
-    let uses_qt = dependencies.any(qt::is_qt);
-    let tools = codegen::Tools::resolve(
+    let uses_qt = dependencies.any(SysDep::is_qt);
+    let mut tools = codegen::Tools::resolve(
         components
-            .flat_map(|(name, build)| build.codegen.needs().map(move |need| (name, need)))
-            .chain(gettext::needs(&gettext).map(|need| ("po", need)))
-            .chain(gsettings::needs(gsettings.as_ref()).map(|need| ("data", need))),
+            .clone()
+            .flat_map(|(name, build)| build.codegen.needs().map(move |need| (name, need))),
         uses_qt,
+        opts.cross.as_ref(),
     )?;
-    let sdk_metatypes = tools
-        .find(codegen::Tool::QmlTypeRegistrar)
-        .and_then(qt::sdk_metatypes_directory);
-    let metatypes = sdk_metatypes.as_deref();
+    let scripted = components.flat_map(|(_, build)| &build.codegen.scripted);
+    tools.add_programs(scripted.chain(&data))?;
     for name in &lib_order {
         let lib = &libs[name];
         let mode = if !opts.shared && lib.private_libs().next().is_some() {
@@ -914,7 +936,7 @@ fn discover(
         build.libs = all;
         build.compile_libs = compile;
         build.compile_system = compile_system;
-        discovery.prepare_flags(build, &lib.dir, Some(name), &lib.abi_flags, metatypes);
+        discovery.prepare_flags(build, &lib.dir, Some(name), &lib.abi_flags);
     }
     for target in bins.iter_mut().chain(&mut tests) {
         let build = &mut target.build;
@@ -927,7 +949,7 @@ fn discover(
                 &package_abi,
             )
             .map_err(|e| format!("{}: {e}", target.name))?;
-        discovery.prepare_flags(build, &target.entry, None, &abi, metatypes);
+        discovery.prepare_flags(build, &target.entry, None, &abi);
     }
 
     for build in (libs.values().map(|lib| &lib.build))
@@ -981,8 +1003,7 @@ fn discover(
         package_abi,
         generated,
         tools,
-        gettext,
-        gsettings,
+        data,
         modules,
         executables,
     })
@@ -997,6 +1018,8 @@ struct Discovery<'a> {
     system_includes: &'a [PathBuf],
     generated: &'a Generated,
     config: &'a project_config::Configuration,
+    /// Flex and Bison, then the generators of installed libraries.
+    scripts: Vec<scripted::Script>,
     generated_root: Option<&'a Path>,
     canonical_generated_root: Option<PathBuf>,
     /// Library name to its relative and canonical directories.
@@ -1020,7 +1043,6 @@ impl Discovery<'_> {
         entry: &Path,
         library: Option<&str>,
         abi: &[String],
-        sdk_metatypes: Option<&Path>,
     ) {
         // Sort compiler inputs, preserving first-use order for the linker.
         let visible = build.compile_system.iter().cloned().collect();
@@ -1032,10 +1054,10 @@ impl Discovery<'_> {
         }
 
         let link = library.is_none() || self.opts.shared;
-        let qml = sdk_metatypes.filter(|_| build.codegen.qt.qml_module().is_some());
+        let qml = build.codegen.qml_module().is_some();
         let deps = if link {
             build.linked_system(self.opts.shared)
-        } else if qml.is_some() {
+        } else if qml {
             // Static QML archives still need Qt module names for qmltyperegistrar.
             &build.compile_system
         } else {
@@ -1048,8 +1070,8 @@ impl Discovery<'_> {
                 flags.push(export.into());
             }
         }
-        if let Some(directory) = qml {
-            build.codegen.qt.set_sdk_metatypes(directory, &flags);
+        if qml {
+            build.codegen.link_flags.clone_from(&flags);
         }
         if link {
             build.link_flags = flags;
@@ -1118,15 +1140,23 @@ impl Discovery<'_> {
         build: &mut BuildInputs,
         mut scan: includes::Scan,
     ) -> Result<(BTreeSet<String>, Vec<SysDep>), String> {
-        build.codegen = codegen::Inputs::discover(
-            entry,
-            &self.inventory[entry],
-            scan.moc,
+        let files = &self.inventory[entry];
+        build.codegen.scripted = scripted::discover(
+            &self.scripts,
+            &scripted::Component {
+                base: entry,
+                files,
+                installed: &|header| self.system.has_header(header),
+                soap: &self.config.soap,
+                meta_objects: &scan.moc,
+                known: self.opts.known(),
+            },
             &mut scan.external,
-            self.system,
-            &self.config.soap,
-            self.opts.known(),
         )?;
+        // Say this before asking for the packages of a Qt that cannot be there.
+        if let Some(target) = &self.opts.cross {
+            check_cross_generators(target, &build.codegen).map_err(|e| format!("{name}: {e}"))?;
+        }
         build.codegen.quote_dirs = scan.quote_dirs;
         build.codegen.angle_dirs = scan.angle_dirs;
         build.header_libraries = self.header_libraries(scan.external, name)?;
@@ -1189,6 +1219,7 @@ fn collect_targets<T>(
     generated: &Generated,
     exclude: &[project_config::SourcePattern],
     root: &Path,
+    scripts: &[scripted::Script],
     mut select: impl FnMut(String, PathBuf, Vec<PathBuf>) -> T,
 ) -> Result<Vec<T>, String> {
     let dir = root.join(match kind {
@@ -1209,7 +1240,7 @@ fn collect_targets<T>(
         let files = component_files(&entry, generated, exclude, root);
         if !files
             .iter()
-            .any(|path| Lang::of(path).is_some() || grammar::Kind::from_path(path).is_some())
+            .any(|path| Lang::of(path).is_some() || scripted::language(scripts, path).is_some())
         {
             ui::warn(&format!(
                 "ignoring {}: it contains no C/C++ sources or Flex/Bison grammars",
@@ -1233,6 +1264,7 @@ fn executable_inventory(
     executables: &ExecutableSelection,
     generated: &Generated,
     exclude: &[project_config::SourcePattern],
+    scripts: &[scripted::Script],
     inventory: &mut Inventory,
 ) -> Result<(Vec<Target>, Vec<Target>), String> {
     let mut collect = |enabled: bool, kind| {
@@ -1245,6 +1277,7 @@ fn executable_inventory(
             generated,
             exclude,
             Path::new(""),
+            scripts,
             |name, entry, files| {
                 let build = BuildInputs::from_files(&files);
                 inventory.insert(entry.clone(), files);
@@ -1278,7 +1311,10 @@ fn preview_names(
     let mut exclude = project_config::read(root)?.exclude;
     exclude.extend(opts.switched_off().iter().map(|off| off.path.clone()));
     let (generated, generation) = generator_hook::declared_files(root, opts, kind == Kind::Bin)?;
-    let names = collect_targets(kind, filter, &generated, &exclude, root, |name, _, _| name)?;
+    // A program of nothing but grammars counts. Others need a C or C++ source.
+    let scripts = [scripted::Script::built_in()];
+    let select = |name, _, _| name;
+    let names = collect_targets(kind, filter, &generated, &exclude, root, &scripts, select)?;
     Ok((names, generation))
 }
 
@@ -1297,6 +1333,35 @@ pub fn debug_target(
 
 pub fn test_names(root: &Path, opts: &Options, filter: &NameFilter) -> Result<Vec<String>, String> {
     preview_names(root, opts, Kind::Test, filter).map(|(names, _)| names)
+}
+
+/// MXE's shared SDKs are the only cross targets with a Qt that easypp can
+/// find, and with Qt tools of the same release.
+fn check_cross_generators(target: &cross::Target, inputs: &codegen::Inputs) -> Result<(), String> {
+    // These generators and their libraries come only from the build machine.
+    if inputs.uses(codegen::Tool::KConfigCompiler) || inputs.uses(codegen::Tool::KdWsdl2Cpp) {
+        return Err("KDE and KD SOAP code generation are not available for cross targets.".into());
+    }
+    if !inputs.uses_qt() {
+        return Ok(());
+    }
+    if target.mxe.is_none() {
+        return Err(format!(
+            "Qt code generation is not available for {}. Among the cross targets, only MXE's shared ones support it, such as x86_64-w64-mingw32.shared.",
+            target.triple
+        ));
+    }
+    if !target.uses_mxe_dlls() {
+        return Err(format!(
+            "Qt 6 has no pkg-config files in {}. Use {}.shared.",
+            target.triple,
+            target.triple.trim_end_matches(".static")
+        ));
+    }
+    if inputs.qml_module().is_some() {
+        return Err("QML modules are not available for cross targets.".into());
+    }
+    Ok(())
 }
 
 /// A package can define the macro of an option, most likely because easypp
